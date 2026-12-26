@@ -1,0 +1,17 @@
+[package]
+name = "sb10-control"
+description = "Sutton & Barto, Chapter 10 (on-policy control with approximation) examples"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+skeg-lab-core.workspace = true
+skeg-lab-plot.workspace = true
+skeg-lab-rl.workspace = true
+skeg-lab-examples = { path = "../common" }
+anyhow.workspace = true
+rand.workspace = true
+
+[lints]
+workspace = true

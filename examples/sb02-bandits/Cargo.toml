@@ -1,0 +1,16 @@
+[package]
+name = "sb02-bandits"
+description = "Sutton & Barto, Chapter 2 (multi-armed bandits) examples"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+skeg-lab-plot.workspace = true
+skeg-lab-rl.workspace = true
+skeg-lab-examples = { path = "../common" }
+anyhow.workspace = true
+rand.workspace = true
+
+[lints]
+workspace = true

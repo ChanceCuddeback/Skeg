@@ -7172,6 +7172,163 @@ dependencies = [
 ]
 
 [[package]]
+name = "sb01-tic-tac-toe"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "rand 0.10.5",
+ "skeg-lab-examples",
+ "skeg-lab-plot",
+ "skeg-lab-rl",
+]
+
+[[package]]
+name = "sb02-bandits"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "rand 0.10.5",
+ "skeg-lab-examples",
+ "skeg-lab-plot",
+ "skeg-lab-rl",
+]
+
+[[package]]
+name = "sb03-mdp"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "skeg-lab-examples",
+ "skeg-lab-plot",
+ "skeg-lab-rl",
+]
+
+[[package]]
+name = "sb04-dp"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "skeg-lab-examples",
+ "skeg-lab-plot",
+ "skeg-lab-rl",
+]
+
+[[package]]
+name = "sb05-monte-carlo"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "rand 0.10.5",
+ "skeg-lab-examples",
+ "skeg-lab-plot",
+ "skeg-lab-rl",
+]
+
+[[package]]
+name = "sb06-td"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "rand 0.10.5",
+ "skeg-lab-examples",
+ "skeg-lab-plot",
+ "skeg-lab-rl",
+]
+
+[[package]]
+name = "sb07-n-step"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "rand 0.10.5",
+ "skeg-lab-examples",
+ "skeg-lab-plot",
+ "skeg-lab-rl",
+]
+
+[[package]]
+name = "sb08-planning"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "rand 0.10.5",
+ "skeg-lab-core",
+ "skeg-lab-examples",
+ "skeg-lab-plot",
+ "skeg-lab-rl",
+]
+
+[[package]]
+name = "sb09-prediction"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "rand 0.10.5",
+ "skeg-lab-core",
+ "skeg-lab-examples",
+ "skeg-lab-plot",
+ "skeg-lab-rl",
+]
+
+[[package]]
+name = "sb10-control"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "rand 0.10.5",
+ "skeg-lab-core",
+ "skeg-lab-examples",
+ "skeg-lab-plot",
+ "skeg-lab-rl",
+]
+
+[[package]]
+name = "sb11-off-policy"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "rand 0.10.5",
+ "skeg-lab-core",
+ "skeg-lab-examples",
+ "skeg-lab-plot",
+ "skeg-lab-rl",
+]
+
+[[package]]
+name = "sb12-traces"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "rand 0.10.5",
+ "skeg-lab-core",
+ "skeg-lab-examples",
+ "skeg-lab-plot",
+ "skeg-lab-rl",
+]
+
+[[package]]
+name = "sb13-policy-gradient"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "rand 0.10.5",
+ "skeg-lab-core",
+ "skeg-lab-examples",
+ "skeg-lab-plot",
+ "skeg-lab-rl",
+]
+
+[[package]]
+name = "sb14-conditioning"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "skeg-lab-examples",
+ "skeg-lab-plot",
+ "skeg-lab-rl",
+]
+
+[[package]]
 name = "scoped-tls"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7534,6 +7691,7 @@ name = "skeg-lab-rl"
 version = "0.1.1"
 dependencies = [
  "rand 0.10.5",
+ "rand_distr 0.6.0",
  "skeg-lab-control",
  "skeg-lab-core",
  "skeg-lab-dynamics",
