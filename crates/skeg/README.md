@@ -36,6 +36,7 @@ A model starts in the project that needs it. If a second one wants it as well, i
 |---|---|---|
 | `pid` | PID with limits, anti-windup and a smoothed derivative | you have one measurement, one actuator and no model |
 | `feedback` | state feedback (LQR) and LQG | you have a model |
+| `allocate` | shares out what you want among actuators with limits | several actuators do several things at once, such as the motors of a drone |
 | `kalman` | Kalman filter for several sensors at different rates, extended for nonlinear models, aware of your commands | you want to know what you cannot measure directly |
 | `learn` | learns how noisy each sensor is while a Kalman filter runs | you do not know the noise, or it changes, and do not want to tune it by hand |
 | `ukf` | unscented Kalman filter | the model is strongly curved, or you do not want to work out its derivatives |

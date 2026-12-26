@@ -2,6 +2,8 @@
 #![no_std]
 
 #[cfg(feature = "nalgebra")]
+pub mod allocate;
+#[cfg(feature = "nalgebra")]
 pub mod design;
 mod either;
 mod elapsed;
