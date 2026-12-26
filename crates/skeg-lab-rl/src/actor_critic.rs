@@ -592,8 +592,12 @@ impl ScalarLqr {
     ///
     /// The discount only rescales the plant: the problem is the undiscounted one for
     /// `√γ a` and `√γ b`. Its Riccati equation for the cost coefficient `p`,
-    /// `p = q + a² p − (a b p)² / (r + b² p)`, is a quadratic with one root `p ≥ 0`.
+    /// `p = q + a² p − (a b p)² / (r + b² p)`, is a quadratic with one root `p > 0` for
+    /// `q > 0`. Without a state cost, doing nothing is free and the gain is 0.
     pub fn optimal_gain(&self, gamma: f64) -> f64 {
+        if self.q <= 0.0 {
+            return 0.0;
+        }
         let (a2, b2) = (gamma * self.a * self.a, gamma * self.b * self.b);
         // b² p² + (r − a² r − q b²) p − q r = 0.
         let half = 0.5 * (self.r - a2 * self.r - self.q * b2);
@@ -603,16 +607,21 @@ impl ScalarLqr {
 
     /// The constants `(p, c)` of the expected discounted cost `p x² + c` from state
     /// `x` under `u = −k x + σ ε`, for an episode that is never cut off. Infinite if
-    /// the closed loop grows faster than the discount shrinks it.
+    /// the closed loop grows faster than the discount shrinks it, or if `gamma` is 1
+    /// and noise keeps costing something for ever.
     pub fn cost(&self, k: f64, sigma: f64, gamma: f64) -> (f64, f64) {
         let pole = self.a - self.b * k;
         let contraction = 1.0 - gamma * pole * pole;
-        if contraction <= 0.0 {
+        let per_step = self.q + self.r * k * k;
+        let p = if per_step <= 0.0 {
+            0.0
+        } else if contraction <= 0.0 {
             return (f64::INFINITY, f64::INFINITY);
-        }
-        let p = (self.q + self.r * k * k) / contraction;
+        } else {
+            per_step / contraction
+        };
         let spread = (self.b * sigma).powi(2) + self.noise.powi(2);
-        let c = (self.r * sigma * sigma + gamma * p * spread) / (1.0 - gamma);
+        let c = discounted_sum(self.r * sigma * sigma + gamma * p * spread, gamma);
         (p, c)
     }
 
@@ -631,9 +640,19 @@ impl ScalarLqr {
         let dp = 2.0 * (self.r * k - gamma * pole * self.b * p) / contraction;
         // Discounted sum of the squared disturbances that enter the state.
         let spread = (self.b * sigma).powi(2) + self.noise.powi(2);
-        let excitation = self.start * self.start / 3.0 + gamma * spread / (1.0 - gamma);
-        let dc = 2.0 * sigma * (self.r + gamma * p * self.b * self.b) / (1.0 - gamma);
+        let excitation = self.start * self.start / 3.0 + discounted_sum(gamma * spread, gamma);
+        let slope = 2.0 * sigma * (self.r + gamma * p * self.b * self.b);
+        let dc = discounted_sum(slope, gamma);
         (-dp * excitation, -dc)
+    }
+}
+
+/// `Σₜ γᵗ amount = amount / (1 − γ)`, which is 0 for nothing at all even if `γ = 1`.
+fn discounted_sum(amount: f64, gamma: f64) -> f64 {
+    if amount.abs() > 0.0 {
+        amount / (1.0 - gamma)
+    } else {
+        0.0
     }
 }
 
@@ -923,6 +942,150 @@ mod tests {
         }
     }
 
+    /// Remembers what the wrapped environment did.
+    struct Recorder<E> {
+        env: E,
+        first: Vec<f64>,
+        steps: Vec<(usize, Step)>,
+    }
+
+    impl<E: Environment<Action = usize>> Environment for Recorder<E> {
+        type Action = usize;
+
+        fn observation_dim(&self) -> usize {
+            self.env.observation_dim()
+        }
+
+        fn reset<R: Rng + ?Sized>(&mut self, rng: &mut R) -> Vec<f64> {
+            self.steps.clear();
+            self.first = self.env.reset(rng);
+            self.first.clone()
+        }
+
+        fn step(&mut self, action: usize) -> Step {
+            let step = self.env.step(action);
+            self.steps.push((action, step.clone()));
+            step
+        }
+    }
+
+    /// `Σₜ Eₜ x(sₜ)` and `Σₜ γᵗ Eₜ ∇ ln π(aₜ | sₜ)` with the λ-return errors
+    /// `Eₜ = δₜ + decay Eₜ₊₁`: what traces must add up to while nothing changes. The
+    /// two sums have their own decay; `offset` is subtracted from every reward.
+    fn forward_view(
+        rec: &Recorder<MdpEnv>,
+        policy: &LinearSoftmax<OneHot>,
+        w: &[f64],
+        (gamma, offset): (f64, f64),
+        (decay_w, decay_theta): (f64, f64),
+    ) -> (Vec<f64>, Vec<f64>) {
+        let value = |obs: &[f64]| w[obs[0] as usize];
+        let mut critic = vec![0.0; w.len()];
+        let mut actor = vec![0.0; policy.params().len()];
+        let mut score = FeatureVec::new();
+        let (mut e_w, mut e_theta) = (0.0, 0.0);
+        for t in (0..rec.steps.len()).rev() {
+            let obs = if t == 0 {
+                &rec.first
+            } else {
+                &rec.steps[t - 1].1.observation
+            };
+            let (action, step) = &rec.steps[t];
+            let next = if step.terminated {
+                0.0
+            } else {
+                value(&step.observation)
+            };
+            let delta = step.reward - offset + gamma * next - value(obs);
+            e_w = delta + decay_w * e_w;
+            e_theta = delta + decay_theta * e_theta;
+            critic[obs[0] as usize] += e_w;
+            policy.score(obs, action, &mut score);
+            let discount = gamma.powi(i32::try_from(t).expect("short"));
+            add_scaled(&mut actor, discount * e_theta, &score);
+        }
+        (critic, actor)
+    }
+
+    fn assert_change(new: &[f64], old: &[f64], step: f64, want: &[f64], what: &str) {
+        for ((n, o), w) in new.iter().zip(old).zip(want) {
+            let got = (n - o) / step;
+            assert!((got - w).abs() < 1e-4, "{what}: {got} vs {w}");
+        }
+    }
+
+    #[test]
+    fn traces_add_up_to_the_forward_view() {
+        // Tiny steps keep policy and critic where they are during the run.
+        let (step, gamma) = (1e-8, 0.9);
+        let start = |features| {
+            let mut policy = LinearSoftmax::new(features, 2);
+            policy.theta = vec![0.3, -0.2, 0.8, 0.0, -0.5, 0.4, 0.1, 0.0];
+            policy
+        };
+        let features = OneHot { n_states: 4 };
+        let w = vec![0.7, -0.4, 1.1, 5.0];
+        let mut rng = StdRng::seed_from_u64(4);
+
+        let policy = start(features);
+        let config = ActorCriticConfig {
+            alpha_w: step,
+            alpha_theta: step,
+            lambda_w: 0.8,
+            lambda_theta: 0.5,
+            gamma,
+        };
+        let mut rec = Recorder {
+            env: MdpEnv::new(small_episodic(), 0),
+            first: Vec::new(),
+            steps: Vec::new(),
+        };
+        let mut long_episodes = 0;
+        for _ in 0..20 {
+            let mut agent = ActorCritic::new(policy.clone(), features, config);
+            agent.w.clone_from(&w);
+            long_episodes += u32::from(agent.episode(&mut rec, &mut rng).steps > 3);
+            let decays = (gamma * config.lambda_w, gamma * config.lambda_theta);
+            let (critic, actor) = forward_view(&rec, &policy, &w, (gamma, 0.0), decays);
+            assert_change(&agent.w, &w, step, &critic, "critic");
+            assert_change(&agent.policy.theta, &policy.theta, step, &actor, "actor");
+        }
+        assert!(long_episodes > 0, "traces need episodes with several steps");
+
+        // The continuing learner: no discount, and rewards relative to r̄ (fixed here).
+        let o = |prob, next, reward| Outcome { prob, next, reward };
+        let mut ring = FiniteMdp::new(4, 2);
+        for s in 0..4 {
+            ring.set(s, 0, vec![o(1.0, (s + 1) % 4, s as f64)]);
+            ring.set(s, 1, vec![o(0.5, s, 1.0), o(0.5, (s + 2) % 4, -1.0)]);
+        }
+        let config = ContinuingConfig {
+            alpha_w: step,
+            alpha_theta: step,
+            alpha_reward: 0.0,
+            lambda_w: 0.8,
+            lambda_theta: 0.5,
+        };
+        let mut rec = Recorder {
+            env: MdpEnv::new(ring, 0),
+            first: Vec::new(),
+            steps: Vec::new(),
+        };
+        let mut agent = ContinuingActorCritic::new(policy.clone(), features, config);
+        agent.w.clone_from(&w);
+        agent.average_reward = 0.6;
+        agent.run(&mut rec, 25, &mut rng);
+        let (critic, actor) = forward_view(&rec, &policy, &w, (1.0, 0.6), (0.8, 0.5));
+        assert_change(&agent.w, &w, step, &critic, "continuing critic");
+        assert_change(
+            &agent.policy.theta,
+            &policy.theta,
+            step,
+            &actor,
+            "continuing actor",
+        );
+    }
+
     #[test]
     fn without_traces_the_method_is_one_step_actor_critic() {
         let config = ActorCriticConfig {
@@ -1002,6 +1165,22 @@ mod tests {
         }
         assert!((env.optimal_gain(gamma) - k).abs() < 1e-12);
         assert!((env.cost(k, 0.0, gamma).0 - p).abs() < 1e-10);
+    }
+
+    #[test]
+    fn lqr_edge_cases_have_finite_costs() {
+        // No state cost: doing nothing is free, even though the plant is unstable.
+        let free = ScalarLqr::new(1.2, 1.0, 0.0, 1.0);
+        assert!(free.optimal_gain(0.9).abs() < 1e-15);
+        assert_eq!(free.cost(0.0, 0.0, 0.9), (0.0, 0.0));
+        // No discount: finite without noise, infinite with it.
+        let plant = ScalarLqr::new(1.1, 0.5, 1.0, 0.5);
+        let k = plant.optimal_gain(1.0);
+        let (p, c) = plant.cost(k, 0.0, 1.0);
+        assert!(p.is_finite() && c.abs() < 1e-15);
+        let (dk, _) = plant.gradient(k, 0.0, 1.0);
+        assert!(dk.abs() < 1e-9, "dJ/dk = {dk} at the optimum");
+        assert!(plant.cost(k, 0.1, 1.0).1.is_infinite());
     }
 
     #[test]

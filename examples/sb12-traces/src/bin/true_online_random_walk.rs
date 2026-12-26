@@ -10,7 +10,7 @@
 //!   largest difference between the two weight vectors at the end of any episode.
 //! * **right**: TD(λ) with accumulating traces on the same walks (Fig. 12.6). It
 //!   follows the left panel while α is small, and blows up when both α and λ are
-//!   large. True online TD(λ) stays usable there.
+//!   large. True online TD(λ) degrades much more slowly there, except at λ = 1.
 //!
 //! The features are one-hot, so this is a table; the learners do not know that.
 //!

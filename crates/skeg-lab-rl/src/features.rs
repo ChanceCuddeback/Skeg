@@ -260,13 +260,22 @@ impl FeatureMap for CoarseCoding {
 /// Exactly [`tilings`](Self::tilings) features are 1, whatever the state, so the
 /// natural step size is `α = 1 / (τ · tilings)` to learn a value in about `τ`
 /// visits. The shifts are asymmetric, multiples of `(1, 3, 5, …)`, which avoids
-/// the diagonal artifacts of shifting all dimensions alike. Tiles are stored
-/// directly, without hashing. States outside the box use the nearest tile.
+/// the diagonal artifacts of shifting all dimensions alike. (Multiples that share a
+/// factor with the number of tilings are left out, or some grids would coincide.)
+/// Tiles are stored directly, without hashing. States outside the box count as the
+/// nearest point of the box; in the unshifted grid, its upper end has a tile of its own.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TileCoding {
     bounds: Vec<(f64, f64)>,
     tiles: Vec<usize>,
     tilings: usize,
+    /// Per dimension, the shift from one tiling to the next in units of a tile over
+    /// `tilings`.
+    displacements: Vec<usize>,
+}
+
+fn gcd(a: usize, b: usize) -> usize {
+    if b == 0 { a } else { gcd(b, a % b) }
 }
 
 impl TileCoding {
@@ -286,6 +295,11 @@ impl TileCoding {
             bounds: bounds.to_vec(),
             tiles: tiles.to_vec(),
             tilings,
+            displacements: (1..)
+                .step_by(2)
+                .filter(|&d| gcd(d, tilings) == 1)
+                .take(tiles.len())
+                .collect(),
         }
     }
 
@@ -310,8 +324,9 @@ impl FeatureMap for TileCoding {
         let size = self.tiling_size();
         for t in 0..self.tilings {
             let mut index = 0;
-            for (j, (u, &n)) in unit(&self.bounds, state).zip(&self.tiles).enumerate() {
-                let shift = (t * (2 * j + 1) % self.tilings) as f64 / self.tilings as f64;
+            let scaled = unit(&self.bounds, state).zip(&self.tiles);
+            for ((u, &n), &d) in scaled.zip(&self.displacements) {
+                let shift = (t * d % self.tilings) as f64 / self.tilings as f64;
                 let tile = (u.clamp(0.0, 1.0) * n as f64 + shift) as usize;
                 index = index * (n + 1) + tile.min(n);
             }
@@ -460,6 +475,26 @@ mod tests {
         assert_eq!(shared(0.42 + 0.025), 7);
         assert_eq!(shared(0.42 + 0.1), 4);
         assert_eq!(shared(0.42 + 0.21), 0);
+    }
+
+    #[test]
+    fn every_tiling_has_its_own_shift_in_every_dimension() {
+        for tilings in [1, 3, 6, 8, 9, 15] {
+            let map = TileCoding::new(&[(0.0, 1.0); 3], &[1; 3], tilings);
+            for j in 0..3 {
+                // Moving across one tile, the tilings must switch one after the other.
+                let on = |k: usize| {
+                    let mut s = [0.0; 3];
+                    s[j] = (k as f64 + 0.5) / tilings as f64;
+                    let start = map.features(&[0.0; 3]);
+                    let moved = map.features(&s);
+                    start.iter().zip(&moved).filter(|(a, b)| a != b).count()
+                };
+                let switched: Vec<usize> = (0..tilings).map(on).collect();
+                let want: Vec<usize> = (0..tilings).collect();
+                assert_eq!(switched, want, "{tilings} tilings, dimension {j}");
+            }
+        }
     }
 
     #[test]

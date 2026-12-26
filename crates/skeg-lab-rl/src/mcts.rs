@@ -95,8 +95,8 @@ impl<M: GenerativeModel> GenerativeModel for &M {
 impl GenerativeModel for FiniteMdp {
     type State = usize;
 
-    fn actions(&self, _state: &usize) -> Vec<usize> {
-        (0..self.num_actions()).collect()
+    fn actions(&self, state: &usize) -> Vec<usize> {
+        self.legal_actions(*state).collect()
     }
 
     /// # Panics
@@ -554,6 +554,43 @@ mod tests {
                 .expect("root action")
                 .value;
             assert!((v - value).abs() < 0.1, "{piles:?}: {v}");
+        }
+    }
+
+    #[test]
+    fn discounts_delayed_rewards_and_skips_illegal_actions() {
+        // 0.6 now against 1 after two more steps, worth γ² = 0.25: only a search and
+        // rollouts that discount prefer the first. Action 2 is illegal everywhere.
+        let sure = |next, reward| {
+            vec![Outcome {
+                prob: 1.0,
+                next,
+                reward,
+            }]
+        };
+        let mut mdp = FiniteMdp::new(4, 3);
+        mdp.set(0, 0, sure(3, 0.6));
+        mdp.set(0, 1, sure(1, 0.0));
+        for a in 0..2 {
+            mdp.set(1, a, sure(2, 0.0));
+            mdp.set(2, a, sure(3, 1.0));
+        }
+        for s in 0..3 {
+            mdp.set_illegal(s, 2);
+        }
+        mdp.set_terminal(3);
+        let config = MctsConfig {
+            gamma: 0.5,
+            ..MctsConfig::default()
+        };
+        // One simulation per action tests the rollouts, many test the tree.
+        for simulations in [2, 2000] {
+            let mut tree = Mcts::new(&mdp, 0, config);
+            tree.search(simulations, &mut StdRng::seed_from_u64(0));
+            let stats = tree.stats();
+            assert_eq!(stats.len(), 2);
+            assert!((stats[0].value - 0.6).abs() < 1e-12);
+            assert!((stats[1].value - 0.25).abs() < 1e-12, "{stats:?}");
         }
     }
 

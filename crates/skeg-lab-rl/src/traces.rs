@@ -349,7 +349,8 @@ impl TraceLearner for TdLambda {
 }
 
 fn replace(z: &mut SparseTrace, x: &[(usize, f64)]) {
-    for &(i, xi) in x {
+    // A dense basis also lists its zeros, and those are not visits.
+    for &(i, xi) in x.iter().filter(|(_, xi)| xi.abs() > 0.0) {
         z.set(i, xi);
     }
 }
@@ -1503,6 +1504,111 @@ mod tests {
 
     fn weights(dim: usize) -> Vec<f64> {
         (0..dim).map(|i| 0.3 - 0.2 * i as f64).collect()
+    }
+
+    #[test]
+    fn traces_add_up_to_the_forward_view() {
+        // While the weights stand still, the updates of an episode sum to
+        // Σ (Gₜ − w · xₜ) xₜ with the λ-return of §12.8 and §12.9. A tiny step size
+        // makes them stand still. γ, λ and the ratio differ at every step, so a
+        // coefficient from the wrong step shows.
+        const DIM: usize = 4;
+        let alpha = 1e-7;
+        let mut rng = StdRng::seed_from_u64(21);
+        let mut episode = random_episode(
+            12,
+            DIM,
+            false,
+            |rng| (rng.random_range(0.5..1.0), rng.random_range(0.2..1.0)),
+            |rng| rng.random_range(0.0..2.0),
+            &mut rng,
+        );
+        // Expected next features need not be those of the next step.
+        for s in &mut episode {
+            s.next = (0..DIM).map(|i| (i, rng.random_range(-1.0..1.0))).collect();
+        }
+        let w = weights(DIM);
+
+        // `state_values`: the ratio also weights the step's own error.
+        let forward_view = |state_values: bool| {
+            let mut sum = vec![0.0; DIM];
+            // The error Gₜ₊₁ − w · xₜ₊₁, times the ratio of step t + 1 for action values.
+            let mut later = 0.0;
+            for s in episode.iter().rev() {
+                let target = s.reward + s.gamma * (dot(&w, &s.next) + s.lambda * later);
+                let error = target - dot(&w, &s.x);
+                later = s.rho * error;
+                add_scaled(&mut sum, if state_values { later } else { error }, &s.x);
+            }
+            sum
+        };
+        let check = |learner: &mut dyn TraceLearner, state_values: bool, what: &str| {
+            learner.start_episode();
+            for s in &episode {
+                learner.step(&s.step());
+            }
+            let change: Vec<f64> = learner
+                .weights()
+                .iter()
+                .zip(&w)
+                .map(|(new, old)| (new - old) / alpha)
+                .collect();
+            assert_close(&change, &forward_view(state_values), 1e-4, what);
+        };
+        let kind = LinearTrace::Accumulating;
+        check(&mut TdLambda::new(w.clone(), alpha, kind), true, "TD");
+        check(&mut GtdLambda::new(w.clone(), alpha, 0.0), true, "GTD");
+        check(&mut HtdLambda::new(w.clone(), alpha, 0.0), true, "HTD");
+        check(
+            &mut ActionTdLambda::new(w.clone(), alpha),
+            false,
+            "action TD",
+        );
+        check(&mut GqLambda::new(w.clone(), alpha, 0.0), false, "GQ");
+    }
+
+    #[test]
+    fn gradient_corrections_match_a_worked_example() {
+        // Three off-policy steps with a nonzero second weight vector, worked out
+        // separately with NumPy from the equations in the doc comments.
+        let pair = |a: f64, b: f64| vec![(0, a), (1, b)];
+        let step = |x, reward, next, gamma, lambda, rho| Owned {
+            x,
+            reward,
+            next,
+            gamma,
+            lambda,
+            rho,
+        };
+        let steps = [
+            step(pair(1.0, 0.5), 1.0, pair(0.5, -1.0), 0.9, 0.6, 0.5),
+            step(pair(-0.5, 1.0), -0.5, pair(1.0, 1.0), 0.8, 0.3, 1.5),
+            step(pair(0.2, -1.0), 2.0, pair(0.0, 0.4), 0.7, 0.5, 0.8),
+        ];
+        let check = |learner: &mut dyn TraceLearner, want: [f64; 2], what: &str| {
+            learner.start_episode();
+            for s in &steps {
+                learner.step(&s.step());
+            }
+            assert_close(learner.weights(), &want, 1e-10, what);
+        };
+        let w = vec![0.3, -0.2];
+        let want = [0.368_676_558_960, -0.256_237_640_471];
+        check(&mut GtdLambda::new(w.clone(), 0.1, 0.2), want, "GTD");
+        let want = [0.445_743_184_539, -0.273_798_367_923];
+        check(&mut GqLambda::new(w.clone(), 0.1, 0.2), want, "GQ");
+        let want = [0.374_231_925_920, -0.253_306_742_232];
+        check(&mut HtdLambda::new(w, 0.1, 0.2), want, "HTD");
+    }
+
+    #[test]
+    fn a_listed_zero_does_not_clear_a_replacing_trace() {
+        let mut td = TdLambda::new(vec![0.0; 2], 0.1, LinearTrace::Replacing);
+        td.start_episode();
+        let (first, second) = ([(0, 1.0), (1, 1.0)], [(0, 0.0), (1, 1.0)]);
+        td.step(&TraceStep::new(&first, 0.0, &second, 1.0, 0.5));
+        td.step(&TraceStep::new(&second, 0.0, &[], 1.0, 0.5));
+        assert!((td.trace().get(0) - 0.5).abs() < 1e-12);
     }
 
     #[test]

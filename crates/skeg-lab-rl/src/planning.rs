@@ -31,6 +31,7 @@ use crate::env::{DiscreteActions, DiscreteStates, Environment, Step};
 use crate::gridworld::{Cell, GridWorld};
 use crate::mcts::{ActionStats, GenerativeModel, simulate};
 use crate::mdp::{FiniteMdp, Outcome};
+use crate::policy::argmax_random_tie;
 use crate::tabular::{QTable, Training, epsilon_greedy};
 
 // ---------------------------------------------------------------------------
@@ -497,9 +498,10 @@ impl PairQueue {
     /// Remove and return the pair with the highest priority.
     fn pop(&mut self) -> Option<usize> {
         while let Some(Entry { priority, pair }) = self.heap.pop() {
-            // Priorities of a queued pair only rise, so an outdated entry is lower than
-            // the current one, or belongs to a pair that has left the queue.
-            if priority >= self.current[pair] && self.current[pair] > 0.0 {
+            // Only the entry with the current priority counts. Others were outdated by a
+            // higher one, or belong to an earlier stay of the pair in the queue. Queued
+            // priorities are positive, so a pair that has left (0) matches none.
+            if priority.total_cmp(&self.current[pair]).is_eq() {
                 self.current[pair] = 0.0;
                 return Some(pair);
             }
@@ -530,11 +532,21 @@ pub struct ChangingMaze {
 impl ChangingMaze {
     /// `maze` with `changes`, as `(row, col, new cell)`, applied after `change_at` steps.
     pub fn new(maze: GridWorld, change_at: usize, changes: Vec<(usize, usize, Cell)>) -> Self {
-        Self {
+        let mut changing = Self {
             maze,
             change_at,
             changes,
             clock: 0,
+        };
+        changing.change_if_due();
+        changing
+    }
+
+    fn change_if_due(&mut self) {
+        if self.clock == self.change_at {
+            for &(row, col, cell) in &self.changes {
+                self.maze.set(row, col, cell);
+            }
         }
     }
 
@@ -597,11 +609,7 @@ impl Environment for ChangingMaze {
     fn step(&mut self, action: usize) -> Step {
         let step = self.maze.step(action);
         self.clock += 1;
-        if self.clock == self.change_at {
-            for &(row, col, cell) in &self.changes {
-                self.maze.set(row, col, cell);
-            }
-        }
+        self.change_if_due();
         step
     }
 }
@@ -733,8 +741,13 @@ pub fn random_mdp<R: Rng + ?Sized>(
 /// Expected Q-learning update from the model:
 /// `Q(s, a) ← Σ P(s', r | s, a) [r + γ maxₐ' Q(s', a')]`.
 ///
-/// Terminal states must keep the value 0.
+/// Terminal states must keep the value 0. An illegal action gets `−∞`, so that no greedy
+/// choice falls on it.
 pub fn expected_update(mdp: &FiniteMdp, q: &mut QTable, gamma: f64, s: usize, a: usize) {
+    if !mdp.is_legal(s, a) {
+        *q.get_mut(s, a) = f64::NEG_INFINITY;
+        return;
+    }
     let value = mdp
         .outcomes(s, a)
         .iter()
@@ -757,7 +770,8 @@ pub enum UpdateOrder {
 }
 
 /// Do `updates` undiscounted expected updates on `mdp` in the given order, from
-/// `Q = 0`, and call `after(k, q)` after the `k`-th.
+/// `Q = 0`, and call `after(k, q)` after the `k`-th. Illegal actions are never taken or
+/// updated; their value is `−∞` from the start.
 ///
 /// On-policy updates go where the current policy goes, which helps early and skips
 /// states that do not matter from `start`. Later they repeat what is already right,
@@ -777,11 +791,16 @@ pub fn expected_updates<R: Rng + ?Sized>(
     assert!(!mdp.is_terminal(start), "the start state is terminal");
     let n_actions = mdp.num_actions();
     let mut q = QTable::new(mdp.num_states(), n_actions, 0.0);
+    let pairs = (0..mdp.num_states()).flat_map(|s| (0..n_actions).map(move |a| (s, a)));
+    for (s, a) in pairs.filter(|&(s, a)| !mdp.is_legal(s, a)) {
+        *q.get_mut(s, a) = f64::NEG_INFINITY;
+    }
     match order {
         UpdateOrder::Uniform => {
             let pairs = (0..mdp.num_states())
                 .filter(|&s| !mdp.is_terminal(s))
-                .flat_map(|s| (0..n_actions).map(move |a| (s, a)));
+                .flat_map(|s| (0..n_actions).map(move |a| (s, a)))
+                .filter(|&(s, a)| mdp.is_legal(s, a));
             for (k, (s, a)) in (1..=updates).zip(pairs.cycle()) {
                 expected_update(mdp, &mut q, 1.0, s, a);
                 after(k, &q);
@@ -790,7 +809,12 @@ pub fn expected_updates<R: Rng + ?Sized>(
         UpdateOrder::OnPolicy { epsilon } => {
             let mut s = start;
             for k in 1..=updates {
-                let a = epsilon_greedy(&q, s, epsilon, rng);
+                let a = if rng.random_bool(epsilon) {
+                    let legal: Vec<usize> = mdp.legal_actions(s).collect();
+                    legal[rng.random_range(0..legal.len())]
+                } else {
+                    argmax_random_tie(q.row(s), rng)
+                };
                 expected_update(mdp, &mut q, 1.0, s, a);
                 after(k, &q);
                 let t = mdp.sample(&s, a, rng);
@@ -1184,11 +1208,39 @@ mod tests {
         assert_eq!(q.pop(), Some(0));
         q.raise(2, 1.5);
         assert_eq!(q.pop(), Some(1));
-        // A pair that comes back with a low priority must not be served by its old entry.
+        // A pair that comes back with a low priority must not be served by its old
+        // entry (0, 1.0), which is still in the heap and would go first.
+        q.pop();
+        q.raise(0, 1.0);
+        q.raise(0, 3.0);
+        assert_eq!(q.pop(), Some(0));
+        q.raise(2, 0.5);
         q.raise(0, 0.25);
         assert_eq!(q.pop(), Some(2));
         assert_eq!(q.pop(), Some(0));
         assert_eq!(q.pop(), None);
+    }
+
+    #[test]
+    fn a_change_at_time_zero_is_there_from_the_start() {
+        let env = ChangingMaze::new(GridWorld::new(1, 3, (0, 0)), 0, vec![(0, 1, Cell::Wall)]);
+        assert_eq!(env.maze.cell(1), Cell::Wall);
+    }
+
+    #[test]
+    fn expected_updates_never_take_an_illegal_action() {
+        // The only legal action costs 1, so an illegal one worth 0 would look better.
+        let mut mdp = FiniteMdp::new(2, 2);
+        let next = 1;
+        let (prob, reward) = (1.0, -1.0);
+        mdp.set(0, 0, vec![Outcome { prob, next, reward }]);
+        mdp.set_illegal(0, 1);
+        mdp.set_terminal(1);
+        for order in [UpdateOrder::Uniform, UpdateOrder::OnPolicy { epsilon: 0.5 }] {
+            let mut rng = StdRng::seed_from_u64(0);
+            let q = expected_updates(&mdp, 0, order, 50, &mut rng, |_, _| ());
+            assert_eq!(q.row(0), [-1.0, f64::NEG_INFINITY], "{order:?}");
+        }
     }
 
     #[test]

@@ -453,11 +453,11 @@ impl BanditAgent for GradientAgent {
         let baseline = match &mut self.baseline {
             None => 0.0,
             Some((rule, average)) => {
-                let before = if average.count() == 0 {
-                    reward
-                } else {
-                    average.value()
-                };
+                if average.count() == 0 {
+                    // The first reward is its own baseline, and the average starts there.
+                    *average = Estimate::new(reward);
+                }
+                let before = average.value();
                 average.update(reward, *rule);
                 before
             }
@@ -628,6 +628,23 @@ mod tests {
                     "{baseline:?}, arm {a}: {step} vs {}",
                     alpha * slope
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn equal_rewards_teach_a_gradient_bandit_with_a_baseline_nothing() {
+        for rule in [
+            StepSize::SampleAverage,
+            StepSize::Constant(0.1),
+            StepSize::Unbiased(0.1),
+        ] {
+            let mut agent = GradientAgent::new(2, 0.1, Some(rule));
+            for t in 0..20 {
+                agent.learn(0, t % 2, 4.0);
+            }
+            for p in agent.probs() {
+                assert!((p - 0.5).abs() < 1e-12, "{rule:?}: {:?}", agent.probs());
             }
         }
     }

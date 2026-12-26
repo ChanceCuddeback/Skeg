@@ -8,9 +8,10 @@
 //! and the policy moves away from whatever it just tried.
 //!
 //! * **Left**: steps per episode. Both learners end a little below the dashed line, a rule
-//!   that pushes in the direction of motion. Traces make no visible difference here, each
-//!   method with step sizes picked by hand from a few: they were needed on the short corridor,
-//!   where the critic was blind, but these features tell the states apart.
+//!   that pushes in the direction of motion. Traces speed up the first episodes but do not
+//!   change where learning ends, each method with step sizes picked by hand from a few. They
+//!   were needed on the short corridor, where the critic was blind, but these features tell
+//!   the states apart.
 //! * **Middle**: the learned policy, as the mean throttle from full reverse (blue) to full
 //!   forward (red). It is much like the rule: push the way the car already moves.
 //!   In white areas the actions are equally likely, mostly because the car never went there.

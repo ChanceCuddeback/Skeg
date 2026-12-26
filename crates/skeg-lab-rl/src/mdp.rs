@@ -646,6 +646,9 @@ pub fn policy_iteration_steps(
     for _ in 0..max_iter {
         let mut policy = current.policy.clone();
         for (s, action) in policy.iter_mut().enumerate() {
+            if mdp.is_terminal(s) {
+                continue;
+            }
             let (best, best_q) = mdp.greedy(&current.values, gamma, s);
             // Only switch on a strict improvement, so ties cannot cycle.
             if best_q > mdp.q_value(&current.values, gamma, s, *action) + tol {

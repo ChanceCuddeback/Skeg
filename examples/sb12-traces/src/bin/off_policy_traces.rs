@@ -19,8 +19,8 @@
 //!   HTD(0) settle at TD's poor solution, emphatic TD(0) at its own.
 //!
 //! Traces have a second enemy, variance. Once around the ring multiplies the mean square
-//! of the trace by `(γλ)⁶ / 0.25`, which exceeds 1 for λ > 0.88: there the methods with
-//! ratios in the trace blow up at any constant step size, so the dots stop at λ = 0.8. The
+//! of the trace by `(γλ)⁶ / 0.25`, which exceeds 1 for λ > 0.88. The trace then has infinite
+//! variance and learning needs far smaller steps, so the dots stop at λ = 0.8. The
 //! followon trace of emphatic TD has no λ in it and has infinite variance here for every
 //! λ. It gets by with a step size ten times smaller, and is summarized by medians.
 //! A constant step size also leaves a small bias in GTD(0): its dot moves to the line

@@ -207,7 +207,7 @@ pub struct DifferentialSolution {
 ///
 /// `epsilon = 0` gives the optimal policy. A positive `epsilon` gives what on-policy
 /// learning with ε-greedy exploration can reach at best: the operator then uses
-/// `(1 − ε) maxₐ q + ε meanₐ q`.
+/// `(1 − ε) maxₐ q + ε meanₐ q`, over the legal actions.
 ///
 /// Stops when all states grow by the same amount to within `tol`, or after `max_iter`
 /// sweeps. Every policy must lead to one recurrent, aperiodic class of states.
@@ -235,8 +235,11 @@ pub fn relative_value_iteration(
         let backed_up: Vec<f64> = (0..n_states)
             .map(|s| {
                 let (_, best) = mdp.greedy(&h, 1.0, s);
-                let sum: f64 = (0..n_actions).map(|a| mdp.q_value(&h, 1.0, s, a)).sum();
-                (1.0 - epsilon) * best + epsilon * sum / n_actions as f64
+                let legal = mdp.legal_actions(s);
+                let (sum, count) = legal.fold((0.0, 0), |(sum, count), a| {
+                    (sum + mdp.q_value(&h, 1.0, s, a), count + 1)
+                });
+                (1.0 - epsilon) * best + epsilon * sum / f64::from(count)
             })
             .collect();
         // The growth in one sweep brackets the average reward from both sides.

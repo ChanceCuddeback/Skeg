@@ -417,7 +417,8 @@ fn batch(
 
 /// Batch TD(0) prediction (S&B §6.3): sum `r + γ V(s') − V(s)` over every step of
 /// every episode with `V` held fixed, apply `α` times the sums, and repeat.
-/// Converges to [`certainty_equivalence`]. Returns the number of sweeps.
+/// Converges to [`certainty_equivalence`] if every state is left at least once.
+/// Returns the number of sweeps.
 ///
 /// Values of states that do not occur in `episodes` are left alone.
 pub fn batch_td(episodes: &[Episode], values: &mut [f64], cfg: &BatchConfig) -> usize {
@@ -445,7 +446,11 @@ pub fn batch_mc(episodes: &[Episode], values: &mut [f64], cfg: &BatchConfig) -> 
 
 /// The certainty-equivalence values: estimate transition probabilities and mean
 /// rewards by counting, then solve the Bellman equations of that model exactly. This
-/// is where [`batch_td`] ends up. States that are never left get value 0.
+/// is where [`batch_td`] ends up. States that are never left get value 0, where
+/// `batch_td` keeps their initial value.
+///
+/// With `gamma = 1` the equations have no unique solution if the data contain a loop
+/// that no episode leaves; the values are then not finite.
 ///
 /// With `N(s, s')` observed transitions, `N(s)` departures and total reward `R(s)`,
 /// the equations are `N(s) V(s) − γ Σ N(s, s') V(s') = R(s)`.

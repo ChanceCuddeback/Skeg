@@ -407,6 +407,16 @@ mod tests {
             let best = exact.average_reward;
             assert!(gain > best - 0.05, "n = {n}: {gain} vs {best}");
             assert!(gain < best + 0.02, "n = {n}: {gain} beats the best, {best}");
+            // The estimate scatters, but must scatter around what is earned.
+            let mut estimate = 0.0;
+            for _ in 0..100 {
+                agent.run(&mut env, 1000, &mut rng);
+                estimate += agent.average_reward / 100.0;
+            }
+            assert!(
+                (estimate - gain).abs() < 0.15,
+                "n = {n}: {estimate} vs {gain}"
+            );
         }
     }
 
