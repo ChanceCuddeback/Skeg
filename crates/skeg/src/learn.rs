@@ -64,7 +64,7 @@
 //!
 //! # What it does not do
 //!
-//! - **Errors that last are not noise.** For something whose errors you know to last, use [`correct_only`](NoiseLearner::correct_only), so that it learns nothing from it. If a sensor is off in the same way for minutes, its readings agree with each other. The learner takes it for a good one, and the filter
+//! - **Errors that last are not noise.** For something whose errors last for a few readings, use [`correct_about`](NoiseLearner::correct_about), so that nothing else gets the blame. For a rough model, use [`correct_only`](NoiseLearner::correct_only), so that it learns nothing from it. If a sensor is off in the same way for minutes, its readings agree with each other. The learner takes it for a good one, and the filter
 //!   follows it. Only a model of that error or another sensor can help.
 //! - It learns how large the noise is, and not its shape: which axes are related, or how it depends on time.
 //! - It takes no part in the timing errors of [`Kalman`](crate::kalman::Kalman), which has fixed noise. This is a part for filters of your own.
@@ -247,6 +247,49 @@ impl<T: Real, const N: usize, const S: usize> NoiseLearner<T, N, S> {
             noises.iter().all(|(source, _)| *source < S),
             "there are only {S} sources"
         );
+        self.correct_and_learn(known, gate, residual, jacobian, noises, [true; S])
+    }
+
+    /// Like [`correct`](Self::correct), but learns only about the sources in `about`, and takes the figures of all others for right.
+    ///
+    /// For a sensor whose errors last for a few readings, such as a barometer in gusts. With [`correct`](Self::correct), the learner takes them for motion, and
+    /// then it no longer believes in the motion that it knows. Usually, `about` has the source of this very reading, and that of the drift of its offset, if that is a part of the state.
+    ///
+    /// How noisy the sensor itself is, it still judges only by how much its readings scatter. So it does not see errors that last, and if no other sensor is there for long, the figures of the others get worse as well.
+    ///
+    /// # Panics
+    ///
+    /// If a source is not below `S`.
+    pub fn correct_about<const M: usize, X: Manifold<T, N>>(
+        &mut self,
+        known: &RootEstimate<T, N, X>,
+        gate: Option<T>,
+        residual: SVector<T, M>,
+        jacobian: SMatrix<T, M, N>,
+        noises: &[(usize, SMatrix<T, M, M>)],
+        about: &[usize],
+    ) -> Learned<T, N, X> {
+        assert!(
+            noises
+                .iter()
+                .map(|(source, _)| source)
+                .chain(about)
+                .all(|source| *source < S),
+            "there are only {S} sources"
+        );
+        let about = core::array::from_fn(|source| about.contains(&source));
+        self.correct_and_learn(known, gate, residual, jacobian, noises, about)
+    }
+
+    fn correct_and_learn<const M: usize, X: Manifold<T, N>>(
+        &mut self,
+        known: &RootEstimate<T, N, X>,
+        gate: Option<T>,
+        residual: SVector<T, M>,
+        jacobian: SMatrix<T, M, N>,
+        noises: &[(usize, SMatrix<T, M, M>)],
+        about: [bool; S],
+    ) -> Learned<T, N, X> {
         let reading = Reading {
             residual,
             jacobian,
@@ -255,7 +298,7 @@ impl<T: Real, const N: usize, const S: usize> NoiseLearner<T, N, S> {
         };
         let (mut next, verdict, judged) = self.follow(known, gate, &reading);
         if let Some((slope, information)) = judged {
-            self.learn(slope, information);
+            self.learn(slope, information, about);
             next = self.doubted(&next);
         }
         Learned {
@@ -318,8 +361,8 @@ impl<T: Real, const N: usize, const S: usize> NoiseLearner<T, N, S> {
         T::one() / FloatCore::min(recent, self.memory)
     }
 
-    /// Takes a step towards the figures that explain the readings best.
-    fn learn(&mut self, slope: SVector<T, S>, information: SMatrix<T, S, S>) {
+    /// Takes a step towards the figures that explain the readings best. What it is not `about` stays as it is.
+    fn learn(&mut self, slope: SVector<T, S>, information: SMatrix<T, S, S>, about: [bool; S]) {
         self.count += T::one();
         let forgotten = self.forgotten();
         // What it forgets, the first guess takes over. So what nothing says anything about returns to that.
@@ -344,6 +387,15 @@ impl<T: Real, const N: usize, const S: usize> NoiseLearner<T, N, S> {
             let held = self.start[i] / hidden;
             curvature[(i, i)] += held - self.start[i];
             pull[i] -= self.logs[i] * held * forgotten;
+        }
+        for i in (0..S).filter(|i| !about[*i]) {
+            // Without a pull of its own and without the others, it does not move.
+            curvature.row_mut(i).fill(T::zero());
+            curvature.column_mut(i).fill(T::zero());
+            curvature[(i, i)] = T::one();
+            pull[i] = T::zero();
+            all.set_row(i, &self.information.row(i));
+            all.set_column(i, &self.information.column(i));
         }
         let Some(solver) = curvature.cholesky() else {
             return;
