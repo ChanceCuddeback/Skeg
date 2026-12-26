@@ -12,7 +12,6 @@ skeg-lab-rl.workspace = true
 skeg-lab-examples = { path = "../common" }
 anyhow.workspace = true
 rand.workspace = true
-rand_distr.workspace = true
 
 [lints]
 workspace = true

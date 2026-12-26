@@ -1,18 +1,47 @@
-//! Reinforcement learning (Brunton & Kutz, 2nd ed., Ch. 11).
+//! Reinforcement learning (Brunton & Kutz, 2nd ed., Ch. 11; Sutton & Barto, 2nd ed.).
+//!
+//! # Foundations
 //!
 //! * [`env`](mod@env): the agent–environment loop as traits, Gymnasium-style.
 //! * [`mdp`]: finite MDPs solved by dynamic programming (value and policy
 //!   iteration) when the model is known.
+//! * [`policy`]: stochastic tabular policies.
+//! * [`features`]: feature maps for linear function approximation, incl. tile coding.
 //! * [`tabular`]: model-free control from samples: Monte Carlo, SARSA, Q-learning.
 //! * [`td`]: multi-step prediction: n-step TD, the λ-return, TD(λ) with traces.
 //! * [`policy_gradient`]: REINFORCE with a linear-softmax policy.
 //! * [`hjb`]: optimal nonlinear control from the HJB equation on a grid, the
 //!   continuous-time counterpart of the Bellman equation.
+//! * [`replay`], [`schedule`]: experience replay and ε schedules for deep RL.
+//!
+//! # Sutton & Barto, chapter by chapter
+//!
+//! | Chapter | Modules |
+//! |---|---|
+//! | 1 Introduction | [`tictactoe`] |
+//! | 2 Bandits | [`bandit`] |
+//! | 3–4 MDPs, dynamic programming | [`mdp`], [`mdps`] |
+//! | 5 Monte Carlo | [`monte_carlo`], [`blackjack`], [`racetrack`] |
+//! | 6 Temporal differences | [`td`], [`tabular`], [`td_control`], [`windy_grid`] |
+//! | 7 n-step methods | [`td`], [`tabular`], [`n_step`] |
+//! | 8 Planning | [`planning`], [`mcts`] |
+//! | 9 Prediction with approximation | [`features`], [`prediction`] |
+//! | 10 Control with approximation | [`control`], [`mountain_car`], [`queuing`] |
+//! | 11 Off-policy with approximation | [`off_policy`] |
+//! | 12 Eligibility traces | [`td`], [`tabular`], [`traces`] |
+//! | 13 Policy gradients | [`policy_gradient`], [`actor_critic`] |
+//! | 14 Psychology | [`conditioning`] |
+//!
+//! The items of the chapter modules are not re-exported here, because some share a
+//! name: `off_policy::EmphaticTd` is the one-step method, `traces::EmphaticTd` the
+//! one with traces.
+//!
+//! # Other environments
+//!
 //! * [`gridworld`]: grid worlds usable both as MDPs and as environments.
 //! * [`cartpole`]: cart-pole balancing on the book's cart-pendulum model.
 //! * [`corridor`]: the short corridor, where the optimal policy is stochastic.
 //! * [`random_walk`]: the random walk, with known true values for prediction.
-//! * [`replay`], [`schedule`]: experience replay and ε schedules for deep RL.
 //!
 //! This crate has no neural-network dependency. Deep agents (DQN, REINFORCE,
 //! A2C) live in the chapter examples, which bring their own tensor library.

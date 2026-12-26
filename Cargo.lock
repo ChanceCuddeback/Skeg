@@ -7177,8 +7177,6 @@ version = "0.1.1"
 dependencies = [
  "anyhow",
  "rand 0.10.5",
- "rand_distr 0.6.0",
- "skeg-lab-core",
  "skeg-lab-examples",
  "skeg-lab-plot",
  "skeg-lab-rl",
@@ -7190,8 +7188,6 @@ version = "0.1.1"
 dependencies = [
  "anyhow",
  "rand 0.10.5",
- "rand_distr 0.6.0",
- "skeg-lab-core",
  "skeg-lab-examples",
  "skeg-lab-plot",
  "skeg-lab-rl",
@@ -7202,9 +7198,6 @@ name = "sb03-mdp"
 version = "0.1.1"
 dependencies = [
  "anyhow",
- "rand 0.10.5",
- "rand_distr 0.6.0",
- "skeg-lab-core",
  "skeg-lab-examples",
  "skeg-lab-plot",
  "skeg-lab-rl",
@@ -7215,9 +7208,6 @@ name = "sb04-dp"
 version = "0.1.1"
 dependencies = [
  "anyhow",
- "rand 0.10.5",
- "rand_distr 0.6.0",
- "skeg-lab-core",
  "skeg-lab-examples",
  "skeg-lab-plot",
  "skeg-lab-rl",
@@ -7229,8 +7219,6 @@ version = "0.1.1"
 dependencies = [
  "anyhow",
  "rand 0.10.5",
- "rand_distr 0.6.0",
- "skeg-lab-core",
  "skeg-lab-examples",
  "skeg-lab-plot",
  "skeg-lab-rl",
@@ -7242,8 +7230,6 @@ version = "0.1.1"
 dependencies = [
  "anyhow",
  "rand 0.10.5",
- "rand_distr 0.6.0",
- "skeg-lab-core",
  "skeg-lab-examples",
  "skeg-lab-plot",
  "skeg-lab-rl",
@@ -7255,8 +7241,6 @@ version = "0.1.1"
 dependencies = [
  "anyhow",
  "rand 0.10.5",
- "rand_distr 0.6.0",
- "skeg-lab-core",
  "skeg-lab-examples",
  "skeg-lab-plot",
  "skeg-lab-rl",
@@ -7268,7 +7252,6 @@ version = "0.1.1"
 dependencies = [
  "anyhow",
  "rand 0.10.5",
- "rand_distr 0.6.0",
  "skeg-lab-core",
  "skeg-lab-examples",
  "skeg-lab-plot",
@@ -7281,7 +7264,6 @@ version = "0.1.1"
 dependencies = [
  "anyhow",
  "rand 0.10.5",
- "rand_distr 0.6.0",
  "skeg-lab-core",
  "skeg-lab-examples",
  "skeg-lab-plot",
@@ -7294,7 +7276,6 @@ version = "0.1.1"
 dependencies = [
  "anyhow",
  "rand 0.10.5",
- "rand_distr 0.6.0",
  "skeg-lab-core",
  "skeg-lab-examples",
  "skeg-lab-plot",
@@ -7307,7 +7288,6 @@ version = "0.1.1"
 dependencies = [
  "anyhow",
  "rand 0.10.5",
- "rand_distr 0.6.0",
  "skeg-lab-core",
  "skeg-lab-examples",
  "skeg-lab-plot",
@@ -7320,7 +7300,6 @@ version = "0.1.1"
 dependencies = [
  "anyhow",
  "rand 0.10.5",
- "rand_distr 0.6.0",
  "skeg-lab-core",
  "skeg-lab-examples",
  "skeg-lab-plot",
@@ -7333,7 +7312,6 @@ version = "0.1.1"
 dependencies = [
  "anyhow",
  "rand 0.10.5",
- "rand_distr 0.6.0",
  "skeg-lab-core",
  "skeg-lab-examples",
  "skeg-lab-plot",
@@ -7345,9 +7323,6 @@ name = "sb14-conditioning"
 version = "0.1.1"
 dependencies = [
  "anyhow",
- "rand 0.10.5",
- "rand_distr 0.6.0",
- "skeg-lab-core",
  "skeg-lab-examples",
  "skeg-lab-plot",
  "skeg-lab-rl",

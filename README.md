@@ -17,7 +17,9 @@ The rest of this page is about `skeg-lab`.
 # skeg-lab: Data-Driven Science & Engineering
 
 Working through Brunton & Kutz, *Data-Driven Science and Engineering*, as a
-reusable Rust library plus one example package per chapter.
+reusable Rust library plus one example package per chapter. The reinforcement-learning
+part also follows Sutton & Barto, *Reinforcement Learning: An Introduction* (2nd ed.),
+Chapters 1 to 14, in the example packages named `sbNN-*`.
 
 ## Layout
 
@@ -72,6 +74,11 @@ crates/
                         projection, quadrature-weighted POD), POD-Galerkin ROMs of
                         `u_t = L u + γ|u|²u` with the cubic term as an offline tensor,
                         Gauss–Hermite functions, center-of-mass alignment of translating data
+  skeg-lab-rl/          Ch 11 (2nd ed.) and Sutton & Barto: MDPs and dynamic programming, bandits,
+                        Monte Carlo, TD and n-step methods, Dyna, MCTS, linear function
+                        approximation, off-policy gradient and emphatic TD, eligibility traces,
+                        actor-critic, models of conditioning; HJB on a grid. The crate docs map
+                        chapters to modules
   skeg-lab-plot/        Figure grids of line plots (linear/log axes, bars), 3-D line/point plots, box plots
                         (matplotlib's quartiles, whiskers and fliers) and matrix images
                         (incl. listed colormaps such as the book's CC2), animated GIFs (plotters)
@@ -111,6 +118,31 @@ examples/
   ch12-interp/    gappy_reconstruction (12.1); gappy_convergence (12.2);
                   condition_placement (12.3); variance_placement (12.4);
                   deim_harmonic (12.5); deim_nls (12.6, with Q-DEIM)
+  sbNN-*          Sutton & Barto, one package per chapter:
+    sb01-tic-tac-toe/  learning_curve, exploratory_updates
+    sb02-bandits/      testbed, epsilon_greedy, optimistic, ucb, gradient, parameter_study,
+                       nonstationary, nonstationary_parameter_study, contextual
+    sb03-mdp/          recycling_robot, gridworld_values
+    sb04-dp/           iterative_policy_evaluation, jacks_car_rental, gamblers_problem
+    sb05-monte-carlo/  blackjack_values, blackjack_optimal, off_policy_estimation,
+                       infinite_variance, racetrack
+    sb06-td/           random_walk, batch_updating, windy_gridworld, expected_sarsa_cliff,
+                       maximization_bias
+    sb07-n-step/       q_sigma, control_variates
+    sb08-planning/     dyna_maze, changing_mazes, prioritized_sweeping, expected_vs_sample,
+                       trajectory_sampling, rtdp, mcts
+    sb09-prediction/   state_aggregation, td_state_aggregation, fourier_vs_polynomial,
+                       coarse_coding, tile_coding, lstd
+    sb10-control/      mountain_car, mountain_car_n_step, access_control
+    sb11-off-policy/   baird, baird_tdc, baird_emphatic, tsitsiklis_van_roy,
+                       value_error_geometry, a_split
+    sb12-traces/       true_online_random_walk, mountain_car_lambda, sarsa_lambda_comparison,
+                       off_policy_traces
+    sb13-policy-gradient/  actor_critic_corridor, actor_critic_mountain_car, gaussian_lqr,
+                       continuing_actor_critic
+    sb14-conditioning/ blocking, second_order, temporal_primacy, isi, cr_timing
+                  Cliff walking (Fig. 6.4), n-step TD (7.2), the λ-return and TD(λ)
+                  (12.3, 12.6) and REINFORCE (13.1, 13.2) are in `ch11-rl`
 reference/
   databook_python/  git submodule: the book's Python notebooks and DATA/
 py/               Python scripts that export reference arrays (.npy) for comparison tests
@@ -173,6 +205,9 @@ cargo run -p ch11-rom --bin soliton_rom           # Figs 11.4–11.5 + NLS POD-G
 cargo run -p ch11-rom --bin spiral                # Figs 11.9–11.13
 cargo run -p ch12-interp --bin condition_placement    # Figs 12.8–12.11 -> output/ch12/*.png
 cargo run -p ch12-interp --bin deim_nls               # Fig 12.16: NLS POD–DEIM ROM, Q-DEIM
+cargo run --release -p sb04-dp --bin jacks_car_rental      # Sutton & Barto Fig 4.2 -> output/sb04/*.png
+cargo run --release -p sb10-control --bin mountain_car     # Figs 10.1–10.2
+cargo run --release -p sb11-off-policy --bin baird         # Fig 11.2: off-policy divergence
 ```
 
 Examples read the book's data from the submodule (`skeg_lab_examples::data_path`).
@@ -334,6 +369,26 @@ Without it, the Chapter 1 image examples fall back to a synthetic image.
     EM gets close to the book's fit (AIC −792.65 vs −792.81). scikit-learn started
     from the true split reaches 0.45/0.55 and AIC −789.7.
 
+### Where the Sutton & Barto figures differ
+
+The results are checked against exact solutions (linear solves, dynamic programming,
+enumeration) wherever the problem allows it. Most figures use fewer runs than the book;
+each binary prints how many. Setups that the book leaves open are our choices, and the
+header of each binary names them. The main differences:
+
+- **Eq. 7.17 with σ = 1** is not n-step SARSA update by update: its control variate adds
+  a term that is zero only on average. `Backup::QSigma` has a switch for it.
+- **Residual gradient (Examples 11.2 and 11.3)**: the naive version finds 3/4 and 1/4 on the
+  A-split problem. With double sampling it finds the true values there, and fails only on
+  the A-presplit problem.
+- **Off-policy Monte Carlo control (Sec. 5.7)** can stay wrong forever when the greedy
+  policy loops, because it learns only from the greedy tail of finished episodes. `racetrack`
+  therefore uses on-policy control for its main result.
+- **Dyna maze (Example 8.1)**: a random walk needs 869 steps on average to finish the first
+  episode (exact), about half of what the book reports.
+- **Racetrack**: the tracks resemble those of Fig. 5.5 but are not guaranteed to be the same.
+- **Chapter 14**: the parameters are ours, and the docs cite sections, not figure numbers.
+
 ## Comparing against the Python reference
 
 ```sh
@@ -464,6 +519,7 @@ let x10 = svd.reconstruct(10);
 
 1. Put reusable algorithms in the matching `crates/skeg-lab-*` crate, with unit tests.
 2. Create `examples/chNN-topic/` (copy `ch01-svd/Cargo.toml`), one binary per figure in `src/bin/`.
+   Sutton & Barto chapters are named `sbNN-topic`.
 3. Write figures to `skeg_lab_examples::output_path("chNN", "name.png")`.
 4. Optional: add `py/chNN_*_reference.py` exporting `.npy` arrays, add it to the
    `export-ref` task in `pixi.toml`, and compare in an `#[ignore]` test.
