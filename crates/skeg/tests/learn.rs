@@ -299,3 +299,50 @@ fn a_bad_guess_does_not_leave_it_sure_of_something_wrong() {
     let ratio = typical(ratios.into_iter());
     assert!((0.5..1.6).contains(&ratio), "{ratio}");
 }
+
+#[test]
+fn it_learns_nothing_from_what_it_should_not() {
+    // A second sensor that is off by 2 all the time, and claims so. The first one has a noise of 0.5.
+    let mut world = World::new(21);
+    let mut filter = Filter::<f64>::new(1.0);
+    for i in 0..3000 {
+        world.step();
+        filter.step();
+        let reading = world.read(0);
+        filter.read(0, reading, None);
+        if i % 2 == 0 {
+            let jacobian = RowVector2::new(1.0, 0.0);
+            let residual =
+                Vector1::new(world.state[0] + 2.0) - jacobian * filter.known.estimate().mean;
+            let before = filter.learner.clone();
+            let learner = &mut filter.learner;
+            let noise = Matrix1::new(4.0);
+            filter.known = learner
+                .correct_only(&filter.known, None, residual, jacobian, noise)
+                .known;
+            for source in 0..4 {
+                let same = (filter.learner.scale(source) - before.scale(source)).abs();
+                assert!(same < 1e-15);
+            }
+        }
+    }
+    let off = filter.off(&TRUTH);
+    assert!((0.8..1.2).contains(&off[1]), "{off:?}");
+}
+
+#[test]
+fn a_correction_without_learning_is_a_usual_one() {
+    use skeg::kalman::{Offset, Prediction};
+    let mut filter = Filter::<f64>::new(1.0);
+    run(&mut World::new(4), &mut filter, 100);
+    let (residual, jacobian) = (Vector1::new(0.7), RowVector2::new(0.4, -1.0));
+    let noise = Matrix1::new(0.3);
+    let usual = Prediction::from_root(&filter.known)
+        .correct(residual, jacobian, noise, &mut Offset::default())
+        .known();
+    let known = filter.known;
+    let learned = filter
+        .learner
+        .correct_only(&known, None, residual, jacobian, noise);
+    assert_eq!(learned.known, usual);
+}
