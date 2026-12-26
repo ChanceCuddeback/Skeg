@@ -17,18 +17,39 @@
 //! This crate has no neural-network dependency. Deep agents (DQN, REINFORCE,
 //! A2C) live in the chapter examples, which bring their own tensor library.
 
+pub mod actor_critic;
+pub mod bandit;
+pub mod blackjack;
 pub mod cartpole;
+pub mod conditioning;
+pub mod control;
 pub mod corridor;
 pub mod env;
+pub mod features;
 pub mod gridworld;
 pub mod hjb;
+pub mod mcts;
 pub mod mdp;
+pub mod mdps;
+pub mod monte_carlo;
+pub mod mountain_car;
+pub mod n_step;
+pub mod off_policy;
+pub mod planning;
+pub mod policy;
 pub mod policy_gradient;
+pub mod prediction;
+pub mod queuing;
+pub mod racetrack;
 pub mod random_walk;
 pub mod replay;
 pub mod schedule;
 pub mod tabular;
 pub mod td;
+pub mod td_control;
+pub mod tictactoe;
+pub mod traces;
+pub mod windy_grid;
 
 pub use cartpole::CartPole;
 pub use corridor::ShortCorridor;

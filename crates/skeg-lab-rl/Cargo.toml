@@ -1,18 +1,19 @@
 [package]
 name = "skeg-lab-rl"
-description = "Reinforcement learning: MDPs and dynamic programming, tabular Monte Carlo/SARSA/Q-learning, grid worlds, cart-pole (Brunton & Kutz, 2nd ed., Ch. 11)"
+description = "Reinforcement learning: MDPs and dynamic programming, bandits, tabular, multi-step and planning methods, linear function approximation, eligibility traces, policy gradients (Sutton & Barto; Brunton & Kutz, 2nd ed., Ch. 11)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+skeg-lab-core.workspace = true
 skeg-lab-dynamics.workspace = true
 rand.workspace = true
+rand_distr.workspace = true
 
 [dev-dependencies]
 skeg-lab-control.workspace = true
-skeg-lab-core.workspace = true
 
 [lints]
 workspace = true

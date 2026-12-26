@@ -1,0 +1,18 @@
+[package]
+name = "sb04-dp"
+description = "Sutton & Barto, Chapter 4 (dynamic programming) examples"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+skeg-lab-core.workspace = true
+skeg-lab-plot.workspace = true
+skeg-lab-rl.workspace = true
+skeg-lab-examples = { path = "../common" }
+anyhow.workspace = true
+rand.workspace = true
+rand_distr.workspace = true
+
+[lints]
+workspace = true
