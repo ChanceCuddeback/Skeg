@@ -20,12 +20,16 @@ pub mod learn;
 #[cfg(feature = "nalgebra")]
 pub mod manifold;
 #[cfg(feature = "nalgebra")]
+pub mod mesh;
+#[cfg(feature = "nalgebra")]
 pub mod optimize;
 pub mod pid;
 #[cfg(feature = "nalgebra")]
 pub mod polynomial;
 #[cfg(feature = "nalgebra")]
 pub mod real;
+#[cfg(feature = "nalgebra")]
+pub mod region;
 #[cfg(feature = "nalgebra")]
 mod root;
 #[cfg(all(feature = "nalgebra", feature = "postcard-schema"))]
@@ -34,6 +38,8 @@ mod schema;
 pub mod seek;
 #[cfg(feature = "nalgebra")]
 pub mod sim;
+#[cfg(feature = "nalgebra")]
+pub mod tune;
 #[cfg(feature = "nalgebra")]
 pub mod ukf;
 mod uncertain;

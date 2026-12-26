@@ -1,0 +1,19 @@
+[package]
+name = "ua-trajopt"
+description = "Underactuated Robotics: trajectory optimization"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.89"
+publish = false
+
+[dependencies]
+skeg.workspace = true
+skeg-lab-core.workspace = true
+skeg-lab-optimal.workspace = true
+skeg-lab-plot.workspace = true
+skeg-lab-examples = { path = "../common" }
+anyhow.workspace = true
+rand.workspace = true
+
+[lints]
+workspace = true

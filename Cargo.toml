@@ -24,6 +24,7 @@ skeg-lab-plot = { path = "crates/skeg-lab-plot" }
 skeg-lab-sparse = { path = "crates/skeg-lab-sparse" }
 skeg-lab-regression = { path = "crates/skeg-lab-regression" }
 skeg-lab-rl = { path = "crates/skeg-lab-rl" }
+skeg-lab-optimal = { path = "crates/skeg-lab-optimal" }
 skeg-lab-nn = { path = "crates/skeg-lab-nn" }
 skeg-lab-interp = { path = "crates/skeg-lab-interp" }
 skeg-lab-rom = { path = "crates/skeg-lab-rom" }
