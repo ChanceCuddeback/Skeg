@@ -64,7 +64,7 @@
 //!
 //! # What it does not do
 //!
-//! - **Errors that last are not noise.** If a sensor is off in the same way for minutes, its readings agree with each other. The learner takes it for a good one, and the filter
+//! - **Errors that last are not noise.** For something whose errors you know to last, use [`correct_only`](NoiseLearner::correct_only), so that it learns nothing from it. If a sensor is off in the same way for minutes, its readings agree with each other. The learner takes it for a good one, and the filter
 //!   follows it. Only a model of that error or another sensor can help.
 //! - It learns how large the noise is, and not its shape: which axes are related, or how it depends on time.
 //! - It takes no part in the timing errors of [`Kalman`](crate::kalman::Kalman), which has fixed noise. This is a part for filters of your own.
@@ -247,31 +247,14 @@ impl<T: Real, const N: usize, const S: usize> NoiseLearner<T, N, S> {
             noises.iter().all(|(source, _)| *source < S),
             "there are only {S} sources"
         );
-        let noise = noises
-            .iter()
-            .fold(SMatrix::zeros(), |sum, (_, noise)| sum + noise);
-        let correction = Prediction::from_root(known).with_gate(gate).correct(
-            residual,
-            jacobian,
-            noise,
-            &mut Offset::default(),
-        );
-        let verdict = correction.fused().verdict;
-        let mut next = correction.known();
         let reading = Reading {
             residual,
             jacobian,
             noises,
+            other: SMatrix::zeros(),
         };
-        let judged = reading.judge(known, verdict.accepted, &mut self.traces);
+        let (mut next, verdict, judged) = self.follow(known, gate, &reading);
         if let Some((slope, information)) = judged {
-            if verdict.accepted && !X::FLAT {
-                let mean = known.estimate().mean;
-                let transport = mean.transport(&next.estimate().mean.minus(&mean));
-                for trace in &mut self.traces {
-                    trace.change(&transport);
-                }
-            }
             self.learn(slope, information);
             next = self.doubted(&next);
         }
@@ -279,6 +262,54 @@ impl<T: Real, const N: usize, const S: usize> NoiseLearner<T, N, S> {
             known: next,
             verdict,
         }
+    }
+
+    /// Corrects what the filter knows with a reading, but learns nothing from it.
+    ///
+    /// For what is off in a way that is no noise: a rough model, or a sensor whose errors last. The learner would blame others for that. `noise` is the covariance of the reading. As nothing finds out
+    /// whether it is right, choose it rather too large. The rest is as for [`correct`](Self::correct).
+    pub fn correct_only<const M: usize, X: Manifold<T, N>>(
+        &mut self,
+        known: &RootEstimate<T, N, X>,
+        gate: Option<T>,
+        residual: SVector<T, M>,
+        jacobian: SMatrix<T, M, N>,
+        noise: SMatrix<T, M, M>,
+    ) -> Learned<T, N, X> {
+        let reading = Reading {
+            residual,
+            jacobian,
+            noises: &[],
+            other: noise,
+        };
+        let (known, verdict, _) = self.follow(known, gate, &reading);
+        Learned { known, verdict }
+    }
+
+    /// Corrects, and takes the traces along. What the reading says about each source, if it makes sense.
+    fn follow<const M: usize, X: Manifold<T, N>>(
+        &mut self,
+        known: &RootEstimate<T, N, X>,
+        gate: Option<T>,
+        reading: &Reading<'_, T, M, N>,
+    ) -> (RootEstimate<T, N, X>, Verdict<T>, Option<Judged<T, S>>) {
+        let correction = Prediction::from_root(known).with_gate(gate).correct(
+            reading.residual,
+            reading.jacobian,
+            reading.noise(),
+            &mut Offset::default(),
+        );
+        let verdict = correction.fused().verdict;
+        let next = correction.known();
+        let judged = reading.judge(known, verdict.accepted, &mut self.traces);
+        if judged.is_some() && verdict.accepted && !X::FLAT {
+            let mean = known.estimate().mean;
+            let transport = mean.transport(&next.estimate().mean.minus(&mean));
+            for trace in &mut self.traces {
+                trace.change(&transport);
+            }
+        }
+        (next, verdict, judged)
     }
 
     /// Which part of what it knows makes room for a new reading.
@@ -387,9 +418,20 @@ struct Reading<'a, T, const M: usize, const N: usize> {
     residual: SVector<T, M>,
     jacobian: SMatrix<T, M, N>,
     noises: &'a [(usize, SMatrix<T, M, M>)],
+    /// Noise that belongs to none of the sources.
+    other: SMatrix<T, M, M>,
 }
 
+/// How the logarithm of the likelihood changes with that of each variance, and how much is known about them.
+type Judged<T, const S: usize> = (SVector<T, S>, SMatrix<T, S, S>);
+
 impl<T: Real, const M: usize, const N: usize> Reading<'_, T, M, N> {
+    /// All of its noise.
+    fn noise(&self) -> SMatrix<T, M, M> {
+        let noises = self.noises.iter();
+        noises.fold(self.other, |sum, (_, noise)| sum + noise)
+    }
+
     /// How the logarithm of its likelihood changes with the logarithm of each variance, and how much it says about them. Takes the traces through the correction as well.
     /// `None` if it makes no sense.
     fn judge<X: Manifold<T, N>, const S: usize>(
@@ -397,17 +439,18 @@ impl<T: Real, const M: usize, const N: usize> Reading<'_, T, M, N> {
         known: &RootEstimate<T, N, X>,
         accepted: bool,
         traces: &mut [Trace<T, N>; S],
-    ) -> Option<(SVector<T, S>, SMatrix<T, S, S>)> {
+    ) -> Option<Judged<T, S>> {
         let Self {
             residual,
             jacobian,
             noises,
+            ..
         } = self;
         let part = |source: usize| {
             let own = noises.iter().filter(|(i, _)| *i == source);
             own.fold(SMatrix::<T, M, M>::zeros(), |sum, (_, noise)| sum + noise)
         };
-        let noise = (0..S).fold(SMatrix::zeros(), |sum, i| sum + part(i));
+        let noise = self.noise();
         let seen = jacobian * known.root();
         let shared = seen * known.root().transpose();
         let expected = symmetric(seen * seen.transpose() + noise).cholesky()?;
@@ -499,6 +542,7 @@ mod tests {
                 residual,
                 jacobian,
                 noises: &[(1 + i % 2, noise)],
+                other: SMatrix::zeros(),
             };
             let (part, _) = reading.judge(&known, true, &mut traces).unwrap();
             if i >= N {
