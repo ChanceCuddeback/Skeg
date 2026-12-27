@@ -10,7 +10,7 @@ use skeg_lab_optimal::{
     flatness::{Airframe, PiecewisePolynomial, Pin, SmoothPath, planar},
     glider::Glider,
     nalgebra::{DVector, SMatrix, SVector, Vector1, Vector2, Vector4, matrix},
-    nlp::{AugmentedLagrangian, Program, residuals},
+    nlp::{AugmentedLagrangian, InteriorPoint, Program, Solver, residuals},
     skeg::sim::rk4,
     systems::{Acrobot, CartPole, DoubleIntegrator, Pendulum, PlanarQuadrotor},
     transcription::{Guess, Limits, LinearPlan, Norm, Plan, Problem, Rule, segment_errors},
@@ -145,6 +145,74 @@ fn pendulum_and_cart_pole_swing_up_like_drakes() {
         .collocate(&Guess::line(SVector::zeros(), goal, 4.0))
         .unwrap();
     assert!(better.cost < 0.96 * plan.cost, "{}", better.cost);
+}
+
+/// A thin barrier from the start, which stays close to a good guess.
+fn thin() -> Solver {
+    Solver::InteriorPoint(InteriorPoint {
+        barrier: 1e-6,
+        ..InteriorPoint::default()
+    })
+}
+
+#[test]
+fn the_interior_point_method_agrees_with_drake_as_well() {
+    let mut problem = pendulum();
+    problem.solver = thin();
+    let plan = problem.collocate(&answer("pendulum", 4)).unwrap();
+    compare("pendulum", &problem, &plan);
+
+    let goal = Vector4::new(0.0, PI, 0.0, 0.0);
+    let mut problem = swing(CartPole::default(), goal, (2.0, 8.0), INF, 1.0);
+    problem.solver = thin();
+    let plan = problem.collocate(&answer("cart_pole", 2)).unwrap();
+    compare("cart_pole", &problem, &plan);
+
+    let goal = Vector4::new(PI, 0.0, 0.0, 0.0);
+    let mut problem = swing(Acrobot::default(), goal, (1.0, 4.0), 8.0, 1.0);
+    problem.solver = thin();
+    let plan = problem.collocate(&answer("acrobot", 1)).unwrap();
+    compare("acrobot", &problem, &plan);
+}
+
+#[test]
+fn the_interior_point_method_succeeds_from_most_starts() {
+    let goal = Vector4::new(0.0, PI, 0.0, 0.0);
+    let mut problem = swing(CartPole::default(), goal, (2.0, 8.0), INF, 1.0);
+    problem.solver = Solver::InteriorPoint(InteriorPoint::default());
+    let mut solved = 0;
+    for knots in [31, 41, 51, 71] {
+        problem.mesh = Problem::new(CartPole::default(), knots, (1.0, 1.0)).mesh;
+        for duration in [3.2, 4.0, 5.0] {
+            let guess = Guess::line(SVector::zeros(), goal, duration);
+            solved += usize::from(problem.collocate(&guess).is_ok());
+        }
+    }
+    println!("{solved} of 12 starts");
+    // Without its caution after long steps, it gets lost from a third of them.
+    assert!(solved >= 11, "{solved}");
+}
+
+#[test]
+fn fine_meshes_do_not_stop_the_interior_point_method() {
+    // 506 unknowns. Drake's IPOPT comes to the cost 30166.37 as well, in minutes, and does not notice that it is done.
+    let goal = Vector4::new(0.0, PI, 0.0, 0.0);
+    let mut problem = swing(CartPole::default(), goal, (2.0, 8.0), INF, 1.0);
+    problem.mesh = Problem::new(CartPole::default(), 101, (1.0, 1.0)).mesh;
+    problem.solver = Solver::InteriorPoint(InteriorPoint::default());
+    let guess = Guess::line(SVector::zeros(), goal, 4.0);
+    let plan = problem.collocate(&guess).unwrap();
+    println!(
+        "101 knots: {} iterations, cost {}",
+        plan.optimum.iterations, plan.cost
+    );
+    let direct = problem.direct(Rule::Collocation);
+    let optimum = &plan.optimum;
+    let check = residuals(&direct, &optimum.x, &optimum.multipliers);
+    assert!(check.feasibility < 1e-8);
+    assert!(check.stationarity < 1e-7 * (1.0 + optimum.multipliers.amax()));
+    // There are several minima, and rounding can decide which one it finds.
+    assert!(plan.cost < 1.05 * 30_166.37, "{}", plan.cost);
 }
 
 #[test]

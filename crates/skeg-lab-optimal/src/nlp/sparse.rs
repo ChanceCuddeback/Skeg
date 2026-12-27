@@ -82,19 +82,19 @@ pub(super) fn size(v: &DVector<f64>) -> f64 {
 }
 
 /// Whether both limits are the same, so that nothing is left to choose.
-fn is_given((low, high): Range) -> bool {
+pub(super) fn is_given((low, high): Range) -> bool {
     low >= high
 }
 
 /// Added to the diagonal, so that no pivot is 0. Refinement takes its effect out again.
-const TRACE: f64 = 1e-10;
+pub(super) const TRACE: f64 = 1e-10;
 
 /// The matrix `[P + D, Aᵀ; A, 0]` without the unknowns that are given.
-struct Kkt {
+pub(super) struct Kkt {
     /// Everything but the diagonal `D`.
     entries: Vec<Entry>,
     factors: Factors,
-    is_free: Vec<bool>,
+    pub(super) is_free: Vec<bool>,
     /// The largest entry of `P`, or 1. Rounding is relative to it.
     size: f64,
     unknowns: usize,
@@ -103,29 +103,48 @@ struct Kkt {
     trace: f64,
 }
 
+/// The largest size of an entry, or 1.
+fn largest(entries: &[Entry]) -> f64 {
+    entries
+        .iter()
+        .map(|entry| entry.2.abs())
+        .fold(1.0, f64::max)
+}
+
 impl Kkt {
-    fn new(p: &[Entry], a: &[Entry], limits: &[Range], rows: usize) -> Self {
+    pub(super) fn new(p: &[Entry], a: &[Entry], limits: &[Range], rows: usize) -> Self {
         let unknowns = limits.len();
         let is_free: Vec<bool> = limits.iter().map(|&range| !is_given(range)).collect();
-        let entries: Vec<Entry> = p
-            .iter()
-            .filter(|&&(i, j, _)| is_free[i] && is_free[j])
-            .copied()
-            .chain(
-                a.iter()
-                    .filter(|&&(_, j, _)| is_free[j])
-                    .map(|&(row, j, value)| (unknowns + row, j, value)),
-            )
-            .collect();
+        let entries = Self::entries(p, a, unknowns, &is_free);
         Self {
             factors: Factors::new(unknowns + rows, &entries),
             entries,
             is_free,
-            size: p.iter().map(|entry| entry.2.abs()).fold(1.0, f64::max),
+            size: largest(p),
             unknowns,
             rows,
             trace: TRACE,
         }
+    }
+
+    fn entries(p: &[Entry], a: &[Entry], unknowns: usize, is_free: &[bool]) -> Vec<Entry> {
+        let of_p = p.iter().filter(|&&(i, j, _)| is_free[i] && is_free[j]);
+        let of_a = a.iter().filter(|&&(_, j, _)| is_free[j]);
+        of_p.copied()
+            .chain(of_a.map(|&(row, j, value)| (unknowns + row, j, value)))
+            .collect()
+    }
+
+    /// Takes other numbers. If they are in the same places as before, there is no need to look for an order again.
+    pub(super) fn refresh(&mut self, p: &[Entry], a: &[Entry], limits: &[Range]) {
+        let next = Self::entries(p, a, limits.len(), &self.is_free);
+        let same = |(old, new): (&Entry, &Entry)| (old.0, old.1) == (new.0, new.1);
+        if next.len() != self.entries.len() || !self.entries.iter().zip(&next).all(same) {
+            *self = Self::new(p, a, limits, self.rows);
+            return;
+        }
+        self.entries = next;
+        self.size = largest(p);
     }
 
     /// Changes to the method that is slower for a trajectory, but can choose its pivots.
@@ -135,7 +154,7 @@ impl Kkt {
     }
 
     /// Factors it with `diagonal` as `D`. Returns whether the cost curves upward along all rows.
-    fn factor(&mut self, diagonal: &DVector<f64>, trace: f64) -> bool {
+    pub(super) fn factor(&mut self, diagonal: &DVector<f64>, trace: f64) -> bool {
         self.trace = trace;
         let all = DVector::from_fn(self.unknowns + self.rows, |i, _| {
             if i >= self.unknowns {
@@ -158,7 +177,7 @@ impl Kkt {
     /// Solves for `(dx, dy)` with the last factorization. Where `x` is given, `right` has to be 0.
     ///
     /// If the answer is poor, it factors again, with a choice of pivots, and stays with that.
-    fn solve(&mut self, diagonal: &DVector<f64>, right: &DVector<f64>) -> DVector<f64> {
+    pub(super) fn solve(&mut self, diagonal: &DVector<f64>, right: &DVector<f64>) -> DVector<f64> {
         let (v, error) = self.refine(diagonal, right);
         if self.factors.has_pivoting() || error <= 1e-10 * (1.0 + size(right)) {
             return v;
@@ -390,7 +409,7 @@ fn interior_point(
 }
 
 /// How far `v` can go along `d` before an entry turns negative.
-fn longest(v: &DVector<f64>, d: &DVector<f64>) -> f64 {
+pub(super) fn longest(v: &DVector<f64>, d: &DVector<f64>) -> f64 {
     v.iter()
         .zip(d.iter())
         .filter(|&(_, d)| *d < 0.0)
