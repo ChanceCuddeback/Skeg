@@ -257,7 +257,7 @@ fn tiny<T: Real, const K: usize, const M: usize>(weighted: &SMatrix<T, K, M>) ->
 /// The step for which `|effect * step - missing|² + |tiny * step - away|²` is smallest, without those that are `held`.
 ///
 /// (Householder reflections turn the effect into a triangle, one column after the other. That needs no squares of the effect, which would cost half of the digits.)
-fn solve<T: Real, const K: usize, const M: usize>(
+pub(crate) fn solve<T: Real, const K: usize, const M: usize>(
     effect: &SMatrix<T, K, M>,
     missing: &SVector<T, K>,
     away: &SVector<T, M>,

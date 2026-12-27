@@ -401,7 +401,7 @@ impl<S: Real, const D: usize> DivAssign for Slope<S, D> {
 }
 
 /// Numbers that know how things change with each of them.
-pub(super) fn varying<S: Real, const D: usize>(values: &SVector<S, D>) -> SVector<Slope<S, D>, D> {
+pub(crate) fn varying<S: Real, const D: usize>(values: &SVector<S, D>) -> SVector<Slope<S, D>, D> {
     SVector::from(Slope::inputs((*values).into()))
 }
 
@@ -417,7 +417,7 @@ pub(super) fn add<S: Real, const R: usize, const D: usize>(
 }
 
 /// The slopes as a matrix, with a row for each value.
-pub(super) fn jacobian<S: Real, const R: usize, const D: usize>(
+pub(crate) fn jacobian<S: Real, const R: usize, const D: usize>(
     values: &SVector<Slope<S, D>, R>,
 ) -> SMatrix<S, R, D> {
     SMatrix::from_fn(|row, column| values[row].slopes[column])
