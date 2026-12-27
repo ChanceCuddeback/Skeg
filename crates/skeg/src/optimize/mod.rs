@@ -27,13 +27,16 @@
 //!
 //! A pointing task fits that well, and `tests/orientation.rs` has one. Something that tumbles does not.
 
+pub mod ilqr;
 mod limits;
+pub mod linear;
 mod mhe;
 mod mpc;
 mod number;
 mod panoc;
 mod plan;
 mod problem;
+pub mod sampling;
 pub mod sets;
 
 pub use limits::{Limit, Status};

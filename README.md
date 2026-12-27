@@ -19,7 +19,9 @@ The rest of this page is about `skeg-lab`.
 Working through Brunton & Kutz, *Data-Driven Science and Engineering*, as a
 reusable Rust library plus one example package per chapter. The reinforcement-learning
 part also follows Sutton & Barto, *Reinforcement Learning: An Introduction* (2nd ed.),
-Chapters 1 to 14, in the example packages named `sbNN-*`.
+Chapters 1 to 14, in the example packages named `sbNN-*`. Nonlinear optimal control
+follows Russ Tedrake's lecture notes [*Underactuated Robotics*](https://underactuated.mit.edu),
+in `skeg-lab-optimal` and the example packages named `ua-*`.
 
 ## Layout
 
@@ -79,6 +81,11 @@ crates/
                         approximation, off-policy gradient and emphatic TD, eligibility traces,
                         actor-critic, models of conditioning; HJB on a grid. The crate docs map
                         chapters to modules
+  skeg-lab-optimal/     Underactuated Robotics: plans, proofs and simulations for nonlinear
+                        systems, on `nalgebra` like `skeg`. Dynamic programming, LQR and tracking,
+                        regions of attraction by sums of squares, trajectory optimization,
+                        LQR-trees, robust and stochastic control, identification, walking. What
+                        runs in the loop is in `skeg`. The crate docs map topics to modules
   skeg-lab-plot/        Figure grids of line plots (linear/log axes, bars), 3-D line/point plots, box plots
                         (matplotlib's quartiles, whiskers and fliers) and matrix images
                         (incl. listed colormaps such as the book's CC2), animated GIFs (plotters)
@@ -143,6 +150,24 @@ examples/
     sb14-conditioning/ blocking, second_order, temporal_primacy, isi, cr_timing
                   Cliff walking (Fig. 6.4), n-step TD (7.2), the λ-return and TD(λ)
                   (12.3, 12.6) and REINFORCE (13.1, 13.2) are in `ch11-rl`
+  ua-*            Underactuated Robotics, one package per topic:
+    ua-lqr/            double_integrator, balance, discrete_vs_continuous, manifold_lqr,
+                       trajectory_stabilization
+    ua-mpc/            linear_mpc, explicit_mpc, minimum_time, recursive_feasibility,
+                       linear_mpc_timing, ilqr_swing_up, ilqr_realtime
+    ua-dp/             double_integrator_mesh, mesh_refinement, pendulum_swing_up,
+                       neural_value_iteration, policy_on_chip
+    ua-swing-up/       pendulum_energy_shaping, cart_pole_swing_up, acrobot_swing_up
+    ua-lyapunov/       cubic_region, van_der_pol_region, lqr_region, pendulum_global,
+                       common_lyapunov
+    ua-trajopt/        double_integrator_plans, pendulum_dircol, cart_pole_dircol, acrobot_dircol,
+                       shooting_vs_collocation, perching, quadrotor_flatness
+    ua-feedback-planning/  rrt, funnel, lqr_trees, switching_on_chip
+    ua-policy-search/  lqr_landscape, gradient_methods, signal_to_noise, sampling_swing_up,
+                       tune_online
+    ua-robust/         hinf_vs_lqr, tube_mpc, quadrotor_in_wind, acrobot_with_encoders,
+                       metastable, identify_cart_pole, adaptive_pendulum, iterative_learning
+    ua-legs/           rimless_wheel, compass_gait, slip, van_der_pol_orbit, zmp_walking
 reference/
   databook_python/  git submodule: the book's Python notebooks and DATA/
 py/               Python scripts that export reference arrays (.npy) for comparison tests
@@ -153,8 +178,9 @@ output/           generated figures and reference arrays (not committed)
 
 Dependency direction: `skeg-lab-core` ← `skeg-lab-decomp` ← `skeg-lab-sparse`, `skeg-lab-decomp`,
 `skeg-lab-dynamics` and `skeg-lab-control` ← `skeg-lab-sysid`, `skeg-lab-core` ← `skeg-lab-control` ← `skeg-lab-mlc`, and `skeg-lab-core` ←
-`skeg-lab-dynamics` ← `skeg-lab-spectral` (the spectral PDEs implement `Dynamics`) ← `skeg-lab-rom`; everything
-else depends only on `skeg-lab-core`; `skeg-lab` depends on all of them.
+`skeg-lab-dynamics` ← `skeg-lab-spectral` (the spectral PDEs implement `Dynamics`) ← `skeg-lab-rom`; `skeg-lab-optimal` depends on `skeg`, `skeg-lab-control` and `skeg-lab-nn`; everything
+else depends only on `skeg-lab-core`. `skeg-lab` depends on all of them but `skeg-lab-rl` and
+`skeg-lab-optimal`, which you add on their own.
 
 ## Setup
 
@@ -208,6 +234,9 @@ cargo run -p ch12-interp --bin deim_nls               # Fig 12.16: NLS POD–DEI
 cargo run --release -p sb04-dp --bin jacks_car_rental      # Sutton & Barto Fig 4.2 -> output/sb04/*.png
 cargo run --release -p sb10-control --bin mountain_car     # Figs 10.1–10.2
 cargo run --release -p sb11-off-policy --bin baird         # Fig 11.2: off-policy divergence
+cargo run --release -p ua-mpc --bin ilqr_realtime          # ~40 s: a pole planned anew every 25 ms -> output/ua-mpc/*.png
+cargo run --release -p ua-feedback-planning --bin lqr_trees
+cargo run --release -p ua-lyapunov --bin van_der_pol_region
 ```
 
 Examples read the book's data from the submodule (`skeg_lab_examples::data_path`).
@@ -389,6 +418,14 @@ header of each binary names them. The main differences:
 - **Racetrack**: the tracks resemble those of Fig. 5.5 but are not guaranteed to be the same.
 - **Chapter 14**: the parameters are ours, and the docs cite sections, not figure numbers.
 
+### What is not there from Underactuated Robotics
+
+- Planning that needs integer programs (footsteps, graphs of convex sets), control of a whole
+  humanoid, contact with several unknown contact points, and imitation learning.
+- The semidefinite and nonlinear solvers are for small problems, with a few states. They replace
+  neither Clarabel nor SNOPT. The largest region of attraction in the tests has four states.
+- Times per control step in the examples are from a desktop computer. Nothing has been timed on a chip.
+
 ## Comparing against the Python reference
 
 ```sh
@@ -477,6 +514,16 @@ extrema selections exactly. The modes themselves agree to 1e-4 (both take 9th-or
 FFT derivatives, which amplify rounding). The NLS snapshots agree with SciPy's DOP853
 at rtol 1e-11 to 1e-7, and the DEIM ROM to 4e-8; the DEIM and Q-DEIM points match.
 
+The scripts in `py/underactuated` compute the answers for `skeg-lab-optimal` and for the planners
+in `skeg` with Drake 1.60, its solvers (SNOPT, IPOPT, Clarabel, CSDP, OSQP) and SciPy. The answers are small text files
+in `tests/reference`, so these tests are not ignored and need no Python. To compute them again
+and compare:
+
+```sh
+pip install drake==1.60.0 underactuated==2026.9.8 scipy
+python py/underactuated/lqr_reference.py --check
+```
+
 The notebooks follow the 2019 first edition; section numbers may differ from
 the second edition. They convert images with `np.mean(A, -1)`; use
 `image_io::GrayMethod::Mean` to match.
@@ -519,7 +566,7 @@ let x10 = svd.reconstruct(10);
 
 1. Put reusable algorithms in the matching `crates/skeg-lab-*` crate, with unit tests.
 2. Create `examples/chNN-topic/` (copy `ch01-svd/Cargo.toml`), one binary per figure in `src/bin/`.
-   Sutton & Barto chapters are named `sbNN-topic`.
+   Sutton & Barto chapters are named `sbNN-topic`, topics of Underactuated Robotics `ua-topic`.
 3. Write figures to `skeg_lab_examples::output_path("chNN", "name.png")`.
 4. Optional: add `py/chNN_*_reference.py` exporting `.npy` arrays, add it to the
    `export-ref` task in `pixi.toml`, and compare in an `#[ignore]` test.

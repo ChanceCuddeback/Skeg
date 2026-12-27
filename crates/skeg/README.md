@@ -44,6 +44,12 @@ A model starts in the project that needs it. If a second one wants it as well, i
 | `health` | notices sensors that drift, scatter or freeze | you run a `kalman` filter |
 | `filter` | Butterworth filters | readings come at a fixed rate, and a delay is fine |
 | `optimize` | model predictive control, moving horizon estimation, and a solver (PANOC) for any smooth problem with limits | something has limits that you must plan for or that you know about, and you have computing time. It works in small portions, so that it can run next to a loop with hard deadlines |
+| `optimize::linear` | model predictive control for linear models, with nearly everything computed in advance | the model is linear, the cost is quadratic, and each limit is a lowest or a highest value |
+| `optimize::ilqr` | plans by solving an LQR around the last plan (iterative LQR). Hands out gains with each plan, for a fast loop in between | the model is smooth and only the inputs have limits |
+| `optimize::sampling` | plans by trying many variations (MPPI, CEM) | the cost has jumps, or you have no derivatives, and you have a lot of computing time |
+| `mesh` | a table over a grid, with values in between | `skeg-lab-optimal` found a policy or a cost by dynamic programming |
+| `region` | when to hand over from one controller to the next, by regions of attraction and funnels | you have several controllers that each work somewhere (LQR-trees) |
+| `tune` | improves the numbers of a controller, trial by trial | you can repeat a task and measure how good it was |
 | `seek` | extremum seeking | you can measure how good it is, but not why |
 | `polynomial` | runs a model found with `SINDy` | `skeg-lab` found one in your data |
 | `design` | sampling, LQR and steady Kalman gains | you need the numbers for the above |

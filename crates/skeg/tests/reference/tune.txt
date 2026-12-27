@@ -1,0 +1,6 @@
+# Written by py/underactuated/policy_search_reference.py. Do not edit.
+first = 0.5 0.6
+first_cost = 1.59614774402497
+best = 1.98943441935281 2.08300341689804
+best_cost = 1.0733736067332
+riccati = 2.00027952709965 2.09777760328703
