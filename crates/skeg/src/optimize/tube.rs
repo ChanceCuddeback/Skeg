@@ -17,10 +17,13 @@
 //! For a short plan with ranges, an `ExactMpc` [with a tube](super::exact::ExactMpc::with_tube) gets closer to its limits.
 //! For a system that is not linear, there is [`Careful`].
 //!
+//! All of this needs a new plan in each step. If the chip can run out of time, or if there may be no plan at all, use a
+//! [backup](TubeMpc::with_backup): then there is always a next step that keeps all limits.
+//!
 //! ```
 //! use skeg::{Controller, Elapsed, design::{DesignError, lqr, sample}};
 //! use skeg::nalgebra::{Matrix1, Matrix2, RowVector2, Vector2};
-//! use skeg::optimize::{exact::ExactMpc, linear::LinearTask, sets::Range, tube::{Tube, TubeMpc}};
+//! use skeg::optimize::{exact::ExactMpc, linear::LinearTask, sets::Range, tube::{Rest, Tube, TubeMpc}};
 //!
 //! // A cart, driven by its acceleration. There is a wall at 1 m, and gusts push with up to 0.2 m/s².
 //! let model = sample(&Matrix2::new(0.0, 1.0, 0.0, 0.0), &Vector2::new(0.0, 1.0), 0.1);
@@ -33,7 +36,9 @@
 //! let mut planner = ExactMpc::<f64, 2, 1, 20, 40, 1>::new(careful, 0.1)?.cast::<f32>();
 //! // It should wait right at the wall.
 //! planner.set_target(Vector2::new(1.0, 0.0), Matrix1::zeros());
-//! let mut control = TubeMpc::new(planner, tube.cast(), Range::within(2.0));
+//! // From the first plan on, there is always a next one. It can get 1 mm too far for that.
+//! let rest = Rest::new(&task, *tube.gain())?;
+//! let mut control = TubeMpc::new(planner, tube.cast(), Range::within(2.0)).with_backup(rest.cast(), 1e-3);
 //!
 //! let (a, b) = (model.transition.cast::<f32>(), model.input.cast::<f32>());
 //! let mut state = Vector2::zeros();
@@ -42,7 +47,7 @@
 //!     let decision = control.step(&state, time).expect("a valid state");
 //!     let gust = if n % 40 < 20 { 0.2 } else { -0.2 };
 //!     state = a * state + b * (decision.input.add_scalar(gust));
-//!     assert!(state[0] <= 1.0);
+//!     assert!(state[0] <= 1.001 && control.has_backup());
 //!     time = Elapsed::seconds(0.1);
 //! }
 //! assert!(state[0] > 0.8);
@@ -448,8 +453,10 @@ pub struct TubeMpcState<S, P, I, const N: usize, const M: usize> {
 ///
 /// `P` is the planner and `U` the set of allowed inputs.
 ///
-/// Step it at the rate of the planner. The time beyond that of the planner is one product of a small matrix, or about one
-/// pass of a `LinearMpc` with a [backup](Self::with_backup).
+/// Step it at the rate of the planner. The time beyond that of the planner is one product of a small matrix. A
+/// [backup](Self::with_backup) needs about as much as half a round of a `LinearMpc`: 0.1 ms on a Cortex-M4F at 168 MHz for a
+/// rocket with 6 states, 3 inputs and 20 steps. That is in the last portion of a step. If the plan is bad, it takes longer: the
+/// longest last portion there took 0.45 ms instead of 0.21 ms.
 ///
 /// # What it promises
 ///
