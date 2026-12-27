@@ -18,12 +18,17 @@
 //!
 //! // A valley with walls of limited height: x' = −x + x³ and noise. Past ±1, it runs away.
 //! let (h, sigma) = (0.1, 0.5);
-//! let cells = Cells::new(Vector1::new(-1.5), Vector1::new(1.5), [200]);
+//! let cells = Cells::new(Vector1::new(-1.5), Vector1::new(1.5), [400]);
 //! let step = |x: &Vector1<f64>| x + (x.map(|x| x.powi(3)) - x) * h;
 //! let chain = Chain::new(cells, step, Vector1::new(h * sigma), Edge::Lose);
 //!
-//! let steps = 1.0 / chain.metastable().expect("it can leave").rate;
-//! assert!(steps * h > 1e9, "it stays for more than 30 years");
+//! let seconds = h / chain.metastable().expect("it can leave").rate;
+//!
+//! // For small noise there is a formula (Kramers). The walls are 1/4 higher than the bottom.
+//! let variance = h * sigma * sigma; // per second
+//! let kramers = std::f64::consts::PI / 2_f64.sqrt() * (2.0 * 0.25 / variance).exp();
+//! assert!(kramers > 1e9, "it stays for more than 30 years");
+//! assert!((seconds / kramers - 1.0).abs() < 0.05);
 //! ```
 //!
 //! # Rare events
