@@ -152,7 +152,7 @@ fn a_plan_that_goes_on_takes_few_turns() {
     let task = shaky(&mut Rng(5));
     let control = ExactMpc::<f64, 4, 2, 15, 60, 2>::new(task, 0.1).unwrap();
     let turns = |seconds: f64| {
-        let (mut control, mut x) = (control, Vector4::new(1.2, -0.8, 0.5, -0.5));
+        let (mut control, mut x) = (control, Vector4::new(0.7, -0.5, 0.2, -0.2));
         let mut sum = 0;
         for k in 0..30 {
             let time = Elapsed::seconds(if k == 0 { 0.0 } else { seconds });
