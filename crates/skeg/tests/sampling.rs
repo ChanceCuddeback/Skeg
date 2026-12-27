@@ -414,11 +414,16 @@ fn it_keeps_other_limits_if_it_can() {
     let calls = Cell::new(0);
     for combine in RULES {
         let task = Counted {
-            wall: 0.12,
+            wall: 0.05,
             ..free(&calls)
         };
-        // It rolls toward the wall, and full brakes stop it after 8 cm.
-        let start = Vector2::new(0.0, 0.4);
+        // It rolls toward the wall, and full brakes stop it after 4.5 cm.
+        let start = Vector2::new(0.0, 0.3);
+        // Without a wall, it would not brake that hard.
+        let mut careless = control(free(&calls), combine).with_samples(100, 5);
+        careless.step(&start, Elapsed::START).unwrap();
+        let furthest = careless.plan().states().row(0).max();
+        assert!(furthest > 0.055, "{combine:?}: {furthest}");
         let mut control = control(task, combine).with_samples(100, 5);
         let mut state = start;
         let mut time = Elapsed::START;
@@ -426,7 +431,7 @@ fn it_keeps_other_limits_if_it_can() {
             let choice = control.step(&state, time).unwrap();
             assert!(choice.excess < 1e-3, "{combine:?}: {choice:?}");
             state = Cart { limit: 1.0 }.next(&state, &choice.input);
-            assert!(state[0] < 0.121);
+            assert!(state[0] < 0.051);
             time = Elapsed::seconds(0.1);
         }
         // From here, it cannot, and says so.

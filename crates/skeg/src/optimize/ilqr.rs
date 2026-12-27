@@ -1345,6 +1345,7 @@ mod tests {
     use nalgebra::{Vector1, Vector2};
 
     use super::*;
+    use crate::optimize::Number;
 
     #[test]
     fn a_system_is_solved_in_any_order() {
@@ -1376,5 +1377,101 @@ mod tests {
         assert!(best.detour.amax() < 1e-9);
         // A step of a third of the slope would already be too far for the first one.
         assert!((best.remaining - 3.0).abs() < 1e-12);
+    }
+
+    /// Two cones and a plane, which depend on everything in straight lines.
+    #[derive(Clone, Copy)]
+    struct Cones;
+
+    impl<S: Real> Task<S, 3, 2, 6> for Cones {
+        fn next<T: Number<S>>(&self, x: &SVector<T, 3>, _: &Vector2<T>) -> SVector<T, 3> {
+            *x
+        }
+        fn cost<T: Number<S>>(&self, _: usize, _: &SVector<T, 3>, u: &Vector2<T>) -> T {
+            u[0].squared() + u[1].squared()
+        }
+        fn final_cost<T: Number<S>>(&self, x: &SVector<T, 3>) -> T {
+            x[0].squared()
+        }
+        fn allowed(&self) -> impl Set<S, 2> {
+            crate::optimize::sets::Everything
+        }
+        fn excess<T: Number<S>>(
+            &self,
+            _: usize,
+            x: &SVector<T, 3>,
+            u: &Vector2<T>,
+        ) -> SVector<T, 6> {
+            let factor = |i: usize| T::constant((i as f64 * 2.3 + 0.4).sin());
+            SVector::from_fn(|row, _| {
+                x.iter()
+                    .chain(u.iter())
+                    .enumerate()
+                    .fold(T::zero(), |sum, (i, x)| sum + *x * factor(5 * row + i))
+            })
+        }
+        fn limit(&self, row: usize) -> Limit {
+            [
+                Limit::NotAbove,
+                Limit::Side,
+                Limit::Axis,
+                Limit::Side,
+                Limit::Side,
+                Limit::Axis,
+            ][row]
+        }
+    }
+
+    /// Inside, below the tip and beside a cone, the bends are how the slopes change.
+    #[test]
+    fn cones_bend_the_cost_in_the_right_way() {
+        let mut control = Ilqr::<f64, _, 3, 2, 1, 6>::new(Cones, 0.1).with_limits(0.01, 7.0);
+        control.work.prices = control.memory.prices;
+        let slopes = |z: &SVector<f64, 5>| {
+            let (x, u) = (
+                z.fixed_rows::<3>(0).into_owned(),
+                z.fixed_rows::<2>(3).into_owned(),
+            );
+            let mut later = Later {
+                slope: SVector::zeros(),
+                bend: SMatrix::zeros(),
+            };
+            let direct = control.limits(0, &x, &u, &mut later);
+            let mut slope = SVector::<f64, 5>::zeros();
+            slope.fixed_rows_mut::<3>(0).copy_from(&later.slope);
+            slope.fixed_rows_mut::<2>(3).copy_from(&direct.u);
+            let mut bend = SMatrix::<f64, 5, 5>::zeros();
+            bend.fixed_view_mut::<3, 3>(0, 0).copy_from(&later.bend);
+            bend.fixed_view_mut::<2, 3>(3, 0).copy_from(&direct.ux);
+            bend.fixed_view_mut::<3, 2>(0, 3)
+                .copy_from(&direct.ux.transpose());
+            bend.fixed_view_mut::<2, 2>(3, 3).copy_from(&direct.uu);
+            (slope, bend)
+        };
+        // In how many points each cone was inside, below its tip, and in between.
+        let mut seen = [[0; 3]; 2];
+        for i in 0..200 {
+            let z = SVector::<f64, 5>::from_fn(|j, _| {
+                (f64::from(i) * 1.9 + (j * j) as f64).sin() * 2.0
+            });
+            let bend = slopes(&z).1;
+            let excess = Task::<f64, 3, 2, 6>::excess(
+                &Cones,
+                0,
+                &z.fixed_rows::<3>(0).into_owned(),
+                &z.fixed_rows::<2>(3).into_owned(),
+            );
+            for (cone, (first, row)) in [(1, 2), (3, 5)].into_iter().enumerate() {
+                let (side, up) = (length(&excess, first, row), excess[row]);
+                seen[cone][usize::from(side > up) + usize::from(side > up && side > -up)] += 1;
+            }
+            for j in 0..5 {
+                let mut step = SVector::<f64, 5>::zeros();
+                step[j] = 1e-7;
+                let change = (slopes(&(z + step)).0 - slopes(&(z - step)).0) / 2e-7;
+                assert!((change - bend.column(j)).amax() < 1e-5, "{i} {j}: {excess}");
+            }
+        }
+        assert!(seen.iter().flatten().all(|times| *times > 10), "{seen:?}");
     }
 }
