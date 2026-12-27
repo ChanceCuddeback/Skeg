@@ -561,7 +561,36 @@ fn a_starved_rocket_stays_in_its_cone() {
     }
 }
 
-/// Then the target makes no sense for a while, so the planner has nothing at all.
+/// The planner of a cart breaks down at any time, close to the wall as well, and the worst gusts come right after that.
+#[test]
+fn an_exact_planner_may_break_down_anywhere() {
+    let tube = cart_tube(0.2);
+    let worst = worst_gusts(&tube, 60);
+    let rest = Rest::new(&cart_task(), *tube.gain()).unwrap().cast();
+    let grown = planner(cart_task()).with_tube(&tube.cast()).unwrap();
+    let control = TubeMpc::new(grown, tube.cast(), Range::within(2.0)).with_backup(rest, 1e-3);
+    let mut most = 0.0_f64;
+    for end in 1..60 {
+        let mut control = control;
+        let mut state = Vector2::<f64>::zeros();
+        for k in 0..end + 60 {
+            if k == end {
+                let nowhere = Vector2::new(f32::MAX, 0.0);
+                control.planner_mut().set_target(nowhere, Vector1::zeros());
+            }
+            let time = Elapsed::seconds(if k == 0 { 0.0 } else { DT as f32 });
+            let input = control.step(&state.cast(), time).unwrap().input[0];
+            let gust = if k < end { 1.0 } else { worst[k - end] };
+            state = cart().transition * state + cart().input * (f64::from(input) + 0.2 * gust);
+            most = most.max(state[0]);
+        }
+        assert!(control.rescues() == 60 && control.surprises() == 0, "{end}");
+    }
+    println!("{most} m at most");
+    assert!(most <= 1.0 + 1.1e-3 && most > 0.98, "{most}");
+}
+
+/// The target makes no sense for a while, so the planner has nothing at all.
 #[test]
 fn a_planner_that_fails_is_no_problem() {
     let tube = cart_tube(0.2);

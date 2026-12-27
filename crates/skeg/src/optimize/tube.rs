@@ -1037,6 +1037,56 @@ mod tests {
             .is_some()
     }
 
+    /// An `ExactMpc` with a tube leaves as much room as the gusts can need by then, and in the end all of it.
+    #[test]
+    fn there_is_room_for_gusts_after_the_end_of_a_plan() {
+        let rates = Matrix2::new(0.0, 1.0, 0.0, 0.0);
+        let model = sample(&rates, &Vector2::new(0.0, 1.0), 0.1);
+        let (error, effort) = (Matrix2::identity(), Matrix1::new(0.1));
+        let gain = lqr(&model, &error, &effort).unwrap();
+        let along = Vector2::new(1.0, 0.0);
+        let task = LinearTask::new(model, error, effort, Range::within(2.0))
+            .unwrap()
+            .with_outputs(along.transpose(), Range::within(1.0));
+        let tube = Tube::new(model, gain, model.input * 0.2).unwrap();
+        let planner = ExactMpc::<f64, 2, 1, 10, 20, 1>::new(task, 0.1).unwrap();
+        let planner = planner.with_tube(&tube).unwrap();
+        let at = |place: f64| Vector2::new(place, 0.0);
+        let (push, wall) = (
+            2.0 - tube.reach(&gain.transpose()),
+            1.0 - tube.reach(&along),
+        );
+        for step in [0, 3, 9, 10, 50] {
+            let (push, wall) = if step < 10 {
+                let room = |along| tube.growth(&along).nth(step).unwrap();
+                let next = tube.growth(&along).nth(step + 1).unwrap();
+                (2.0 - room(gain.transpose()), 1.0 - next)
+            } else {
+                (push, wall)
+            };
+            let strongest = planner.brake(Matrix1::new(9.0), step)[0];
+            assert!(
+                (strongest - push).abs() < 1e-12,
+                "{step}: {strongest} {push}"
+            );
+            assert!(planner.is_kept(&at(wall - 1e-9), step, 0.0), "{step}");
+            assert!(!planner.is_kept(&at(wall + 1e-9), step, 0.0), "{step}");
+            assert!(planner.is_kept(&at(wall + 0.009), step, 0.01), "{step}");
+            assert!(!planner.is_kept(&at(-wall - 0.011), step, 0.01), "{step}");
+        }
+        // Around a place to stay, there has to be room for how far it still is from there as well.
+        let allows = |place: f64, hold: f64, far: f64| {
+            let around = (&at(place), &Matrix1::new(hold));
+            let pushes = (&|_: &Vector2<f64>| far, &|_: &Matrix1<f64>| far * 2.0);
+            planner.allows(around, pushes, 0.0)
+        };
+        for far in [0.0, 0.1] {
+            let (place, hold) = (wall - far, push - 2.0 * far);
+            assert!(allows(place - 1e-9, 0.0, far) && !allows(place + 1e-9, 0.0, far));
+            assert!(allows(0.0, hold - 1e-9, far) && !allows(0.0, hold + 1e-9, far));
+        }
+    }
+
     #[test]
     fn a_plan_that_breaks_a_limit_is_refused() {
         // Forward and back again. With all it has, the cart gets about 0.5 m far in a second.
