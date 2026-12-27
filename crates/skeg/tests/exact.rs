@@ -146,15 +146,32 @@ fn a_warm_start_changes_nothing_but_the_work() {
     assert!(limited > 100 && 3 * warm_turns < 2 * cold_turns);
 }
 
+/// Two carts, with the speeds first and then the positions. Neither may push harder than 1 or go faster than 0.4.
+fn carts() -> LinearTask<f64, 4, 2, 2> {
+    let transition = Matrix4::new(
+        1.0, 0.0, 0.0, 0.0, //
+        0.0, 1.0, 0.0, 0.0, //
+        0.1, 0.0, 1.0, 0.0, //
+        0.0, 0.1, 0.0, 1.0,
+    );
+    let mut input = SMatrix::<f64, 4, 2>::identity() * 0.1;
+    (input[(2, 0)], input[(3, 1)]) = (0.005, 0.005);
+    let model = Sampled { transition, input };
+    let (error, effort) = (Matrix4::identity(), Matrix2::identity() * 0.1);
+    LinearTask::new(model, error, effort, Range::within(1.0))
+        .unwrap()
+        .with_outputs(SMatrix::identity(), Range::within(0.4))
+}
+
 /// The last plan, moved on by the time that has passed, is nearly the next one.
 #[test]
 fn a_plan_that_goes_on_takes_few_turns() {
-    let task = shaky(&mut Rng(5));
+    let task = carts();
     let control = ExactMpc::<f64, 4, 2, 15, 60, 2>::new(task, 0.1).unwrap();
     let turns = |seconds: f64| {
-        let (mut control, mut x) = (control, Vector4::new(0.7, -0.5, 0.2, -0.2));
+        let (mut control, mut x) = (control, Vector4::new(0.0, 0.0, -1.5, 1.0));
         let mut sum = 0;
-        for k in 0..30 {
+        for k in 0..80 {
             let time = Elapsed::seconds(if k == 0 { 0.0 } else { seconds });
             let decision = control.step(&x, time).unwrap();
             assert_ne!(decision.status, Status::OutOfTime);
@@ -162,7 +179,7 @@ fn a_plan_that_goes_on_takes_few_turns() {
             sum += if k == 0 { 0 } else { decision.passes };
             x = task.model.transition * x + task.model.input * decision.input;
         }
-        assert!(x.norm() < 0.2, "{x}");
+        assert!(x.norm() < 0.05, "{x}");
         sum
     };
     let (moving, still, late) = (turns(0.1), turns(0.0), turns(0.2));
