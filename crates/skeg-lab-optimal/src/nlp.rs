@@ -50,7 +50,9 @@
 //! depends on the start. If they stop because the constraints contradict each other, that is also only true
 //! nearby.
 
+mod band;
 mod factor;
+mod order;
 mod sparse;
 
 use nalgebra::{DMatrix, DVector};

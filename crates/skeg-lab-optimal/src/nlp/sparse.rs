@@ -2,7 +2,10 @@
 
 use nalgebra::DVector;
 
-use super::{Entry, Range, factor::Skyline};
+use super::{
+    Entry, Range,
+    factor::{Factors, Fronts},
+};
 use crate::qp::NoSolution;
 
 /// A convex quadratic program, of which only the numbers that are not 0 are stored.
@@ -13,7 +16,8 @@ use crate::qp::NoSolution;
 ///
 /// It is the same interior-point method as in [`Qp`](crate::qp::Qp), but its time grows in proportion to the length of a
 /// trajectory instead of its cube. That holds if unknowns next to each other in time are the only
-/// ones that share an entry. A few that share one with everything, such as a duration, do no harm.
+/// ones that share an entry, also for plans that branch, with a different future for each case. A few unknowns that
+/// share an entry with everything, such as a duration, do no harm.
 ///
 /// With `P = 0` it solves linear programs.
 #[derive(Clone, Debug, PartialEq)]
@@ -83,18 +87,20 @@ fn is_given((low, high): Range) -> bool {
 }
 
 /// Added to the diagonal, so that no pivot is 0. Refinement takes its effect out again.
-const TRACE: f64 = 1e-9;
+const TRACE: f64 = 1e-10;
 
 /// The matrix `[P + D, Aᵀ; A, 0]` without the unknowns that are given.
 struct Kkt {
     /// Everything but the diagonal `D`.
     entries: Vec<Entry>,
-    skyline: Skyline,
+    factors: Factors,
     is_free: Vec<bool>,
     /// The largest entry of `P`, or 1. Rounding is relative to it.
     size: f64,
     unknowns: usize,
     rows: usize,
+    /// What the last factorization added to the diagonal.
+    trace: f64,
 }
 
 impl Kkt {
@@ -112,17 +118,25 @@ impl Kkt {
             )
             .collect();
         Self {
-            skyline: Skyline::new(unknowns + rows, &entries),
+            factors: Factors::new(unknowns + rows, &entries),
             entries,
             is_free,
             size: p.iter().map(|entry| entry.2.abs()).fold(1.0, f64::max),
             unknowns,
             rows,
+            trace: TRACE,
         }
+    }
+
+    /// Changes to the method that is slower for a trajectory, but can choose its pivots.
+    fn be_careful(&mut self) {
+        let fronts = Fronts::new(self.unknowns + self.rows, &self.entries);
+        self.factors = Factors::Fronts(fronts);
     }
 
     /// Factors it with `diagonal` as `D`. Returns whether the cost curves upward along all rows.
     fn factor(&mut self, diagonal: &DVector<f64>, trace: f64) -> bool {
+        self.trace = trace;
         let all = DVector::from_fn(self.unknowns + self.rows, |i, _| {
             if i >= self.unknowns {
                 -trace
@@ -132,27 +146,51 @@ impl Kkt {
                 1.0
             }
         });
-        self.skyline.factor(&self.entries, &all) == self.rows
+        let is_convex = self.factors.factor(&self.entries, &all) == self.rows;
+        if is_convex || self.factors.has_pivoting() {
+            return is_convex;
+        }
+        // Rounding can look like a downward curve.
+        self.be_careful();
+        self.factors.factor(&self.entries, &all) == self.rows
     }
 
     /// Solves for `(dx, dy)` with the last factorization. Where `x` is given, `right` has to be 0.
-    fn solve(&self, diagonal: &DVector<f64>, right: &DVector<f64>) -> DVector<f64> {
-        let mut v = self.skyline.solve(right);
-        let mut error = f64::INFINITY;
-        for _ in 0..10 {
-            let mut gap = right - symmetric_times(&self.entries, &v);
+    ///
+    /// If the answer is poor, it factors again, with a choice of pivots, and stays with that.
+    fn solve(&mut self, diagonal: &DVector<f64>, right: &DVector<f64>) -> DVector<f64> {
+        let (v, error) = self.refine(diagonal, right);
+        if self.factors.has_pivoting() || error <= 1e-10 * (1.0 + size(right)) {
+            return v;
+        }
+        self.be_careful();
+        self.factor(diagonal, self.trace);
+        self.refine(diagonal, right).0
+    }
+
+    /// The solution, and the largest error of an equation.
+    fn refine(&self, diagonal: &DVector<f64>, right: &DVector<f64>) -> (DVector<f64>, f64) {
+        let mut v = DVector::zeros(right.len());
+        let (mut gap, mut error) = (right.clone(), size(right));
+        for _ in 0..12 {
+            let next = &v + self.factors.solve(&gap);
+            let mut left = right - symmetric_times(&self.entries, &next);
             for i in 0..self.unknowns {
                 let own = if self.is_free[i] { diagonal[i] } else { 1.0 };
-                gap[i] -= own * v[i];
+                left[i] -= own * next[i];
             }
-            let now = size(&gap);
-            if now < 1e-14 * (1.0 + size(right)) || now > 0.5 * error || !now.is_finite() {
+            let now = size(&left);
+            // Keep a round only if it helps.
+            if now.is_nan() || now >= error {
                 break;
             }
-            error = now;
-            v += self.skyline.solve(&gap);
+            let is_slow = now > 0.5 * error;
+            (v, gap, error) = (next, left, now);
+            if is_slow || error < 1e-14 * (1.0 + size(right)) {
+                break;
+            }
         }
-        v
+        (v, error)
     }
 }
 
@@ -285,7 +323,9 @@ fn interior_point(
         let primal = times(a, &x, m) - b;
         let gap = if k > 0 { room.dot(&z) / k as f64 } else { 0.0 };
         let cost = 0.5 * x.dot(&px) + q.dot(&x);
-        let error = (size(&dual).max(size(&primal)) / scale).max(gap / (1.0 + cost.abs()));
+        // The gap of all limits together is how far the cost can be from the lowest one.
+        let above = gap * k as f64 / (1.0 + cost.abs());
+        let error = (size(&dual).max(size(&primal)) / scale).max(above);
         if !error.is_finite() || error > 1e12 {
             return Err(NoSolution);
         }
@@ -303,7 +343,7 @@ fn interior_point(
             return Err(NoSolution);
         }
         // `change` is what each product of room and multiplier has to change by.
-        let step = |change: &DVector<f64>| {
+        let mut step = |change: &DVector<f64>| {
             let mut right = DVector::zeros(n + m);
             right.rows_mut(0, n).copy_from(&-&dual);
             right.rows_mut(n, m).copy_from(&-&primal);
@@ -446,6 +486,38 @@ mod tests {
                 (ours, dense) => assert_eq!(ours.is_err(), dense.is_err(), "{round}"),
             }
         }
+    }
+
+    /// A number `x` that can change by 1 per step, on each branch of a tree. It has no limit and no cost of its own.
+    #[test]
+    fn unknowns_without_a_cost_do_not_spoil_the_pivots() {
+        let nodes = 511;
+        let free = (f64::NEG_INFINITY, f64::INFINITY);
+        // x = x of the parent + up − down, −t ≤ x ≤ t. The cost is t + 0.1 (up + down), for the average branch.
+        let share = |k: usize| 0.5_f64.powi((k + 1).ilog2().cast_signed());
+        let mut qp = SparseQp {
+            p: Vec::new(),
+            q: DVector::from_fn(4 * nodes, |i, _| [0.0, 1.0, 0.1, 0.1][i % 4] * share(i / 4)),
+            a: Vec::new(),
+            targets: Vec::new(),
+            limits: [free, free, (0.0, 1.0), (0.0, 1.0)].repeat(nodes),
+        };
+        for k in 0..nodes {
+            let (row, x, t, up, down) = (3 * k, 4 * k, 4 * k + 1, 4 * k + 2, 4 * k + 3);
+            qp.a.extend([(row, x, 1.0), (row, up, -1.0), (row, down, 1.0)]);
+            if k > 0 {
+                qp.a.push((row, (k - 1) / 2 * 4, -1.0));
+            }
+            let from = if k == 0 { 5.5 } else { 0.0 };
+            qp.targets.push((from, from));
+            qp.a.extend([(row + 1, x, 1.0), (row + 1, t, -1.0)]);
+            qp.targets.push((f64::NEG_INFINITY, 0.0));
+            qp.a.extend([(row + 2, x, 1.0), (row + 2, t, 1.0)]);
+            qp.targets.push((0.0, f64::INFINITY));
+        }
+        // As fast as possible: 4.5 + 3.5 + 2.5 + 1.5 + 0.5, and 0.1 for each unit of the way.
+        let best = qp.solve().unwrap();
+        assert!((best.cost - 13.05).abs() < 1e-8, "{}", best.cost);
     }
 
     #[test]
