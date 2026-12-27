@@ -14,6 +14,9 @@
 //! direction is a sum that a [`Tube`] works out. So the planner gets the same [task](LinearTask) with limits that
 //! are tighter by just that.
 //!
+//! For a short plan with ranges, an `ExactMpc` [with a tube](super::exact::ExactMpc::with_tube) gets closer to its limits.
+//! For a system that is not linear, there is [`Careful`].
+//!
 //! ```
 //! use skeg::{Controller, Elapsed, design::{DesignError, lqr, sample}};
 //! use skeg::nalgebra::{Matrix1, Matrix2, RowVector2, Vector2};
@@ -52,7 +55,8 @@ use nalgebra::{RowSVector, SMatrix, SVector};
 use num_traits::float::FloatCore;
 
 use super::{
-    Decision,
+    Decision, Limit, Number, Task,
+    limits::length,
     linear::{LinearTask, cast, number},
     sets::{Set, Shrink},
 };
@@ -154,7 +158,10 @@ impl<S: Real, const N: usize, const M: usize, const W: usize> Tube<S, N, M, W> {
 
     /// The most that `direction · error` can be after 0, 1, 2 and more steps, if there was no error at first. It gets
     /// closer and closer to [`reach`](Self::reach).
-    pub fn growth(&self, direction: &SVector<S, N>) -> impl Iterator<Item = S> {
+    pub fn growth<'a>(
+        &'a self,
+        direction: &SVector<S, N>,
+    ) -> impl Iterator<Item = S> + use<'a, S, N, M, W> {
         let mut along = direction.transpose();
         let mut sum = S::zero();
         core::iter::repeat_with(move || {
@@ -447,5 +454,176 @@ where
 
     fn wrap_up(&mut self) {
         self.planner.wrap_up();
+    }
+}
+
+/// How far gusts can push things along a plan. See [`Plan::reach`](super::Plan::reach).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reach<S, const M: usize, const H: usize, const C: usize> {
+    /// How much each input may have to change in each step to stay on the plan.
+    pub inputs: SMatrix<S, M, H>,
+    /// How much each number with a [limit](Task::excess) can change after each step.
+    pub excess: SMatrix<S, C, H>,
+}
+
+impl<S: Real, const M: usize, const H: usize, const C: usize> Reach<S, M, H, C> {
+    /// Without any gusts.
+    pub fn none() -> Self {
+        Self {
+            inputs: SMatrix::zeros(),
+            excess: SMatrix::zeros(),
+        }
+    }
+}
+
+/// Another task that leaves room for gusts at its [limits](Task::excess). (Tube MPC for nonlinear systems.)
+///
+/// Give it to an [`Ilqr`](super::ilqr::Ilqr) or an [`Mpc`](super::Mpc). After each step, work out how far gusts
+/// can [reach](super::Plan::reach) along the new plan, and [`leave_room`](Self::leave_room) for that in the next one. (That
+/// is the idea of zero-order robust optimization, or zoRO, by Zanelli, Frey, Messerer and Diehl, 2021.)
+///
+/// ```
+/// use skeg::{Controller, Elapsed, nalgebra::{Vector1, Vector2}, real::Real};
+/// use skeg::optimize::{Number, Task, ilqr::Ilqr, sets::{Range, Set}, tube::Careful};
+///
+/// /// A cart with drag that waits at a wall at 1 m.
+/// #[derive(Clone, Copy)]
+/// struct Cart;
+///
+/// impl<S: Real> Task<S, 2, 1, 1> for Cart {
+///     fn next<T: Number<S>>(&self, x: &Vector2<T>, u: &Vector1<T>) -> Vector2<T> {
+///         let c = T::constant;
+///         let speed = x[1] + (u[0] - x[1] * x[1].squared()) * c(0.1);
+///         Vector2::new(x[0] + speed * c(0.1), speed)
+///     }
+///     fn cost<T: Number<S>>(&self, _: usize, x: &Vector2<T>, u: &Vector1<T>) -> T {
+///         (x[0] - T::one()).squared() + (x[1].squared() + u[0].squared()) * T::constant(0.1)
+///     }
+///     fn final_cost<T: Number<S>>(&self, x: &Vector2<T>) -> T {
+///         ((x[0] - T::one()).squared() + x[1].squared()) * T::constant(10.0)
+///     }
+///     fn allowed(&self) -> impl Set<S, 1> {
+///         Range::within(skeg::real::real(2.0))
+///     }
+///     fn excess<T: Number<S>>(&self, _: usize, x: &Vector2<T>, _: &Vector1<T>) -> Vector1<T> {
+///         Vector1::new(x[0] - T::one())
+///     }
+/// }
+///
+/// // Gusts push with up to 0.2 m/s², and it reacts to them about as strongly as the cost says.
+/// let gusts = Vector2::new(0.002, 0.02);
+/// let weights = (Vector2::new(1.0, 0.1), Vector1::new(0.1));
+/// let mut control = Ilqr::<f32, _, 2, 1, 20, 1>::new(Careful::new(Cart), 0.1).in_real_time();
+/// let mut state = Vector2::zeros();
+/// for _ in 0..100 {
+///     let input = control.step(&state, Elapsed::seconds(0.1)).expect("a valid state").input;
+///     let plan = control.plan().with_feedback(weights.0, weights.1);
+///     control.task_mut().leave_room(&plan.reach(&gusts));
+///     state = Cart.next(&state, &input) + gusts;
+///     // The solver may break a limit a bit by itself.
+///     assert!(state[0] < 1.001);
+/// }
+/// assert!(state[0] > 0.98);
+/// ```
+///
+/// # What it cannot do
+///
+/// - **It does not promise anything.** It takes the system to be linear close to the plan, and the room is that for the
+///   plan before. And a plan that is not finished may break a limit by itself. In a test with 24 swing-ups in gusts on short
+///   rails, and one round for each plan, a pendulum on a cart went 9 mm too far on average, and 31 mm without this. For
+///   linear systems, a [`TubeMpc`] does promise something.
+/// - **It does not leave room for the inputs.** [`Reach::inputs`] says how much they may have to change. If that matters,
+///   [allow](Task::allowed) less.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Careful<P, S, const H: usize, const C: usize> {
+    task: P,
+    room: SMatrix<S, C, H>,
+}
+
+impl<P, S: Real, const H: usize, const C: usize> Careful<P, S, H, C> {
+    /// The same task. It leaves no room yet.
+    pub fn new(task: P) -> Self {
+        Self {
+            task,
+            room: SMatrix::zeros(),
+        }
+    }
+
+    /// The task itself.
+    pub const fn task(&self) -> &P {
+        &self.task
+    }
+
+    /// The task itself, to change a target or a parameter.
+    pub const fn task_mut(&mut self) -> &mut P {
+        &mut self.task
+    }
+
+    /// From now on, leaves as much room at each limit as it takes for this. It changes nothing if there is NaN or infinity in
+    /// it.
+    ///
+    /// For a [cone](Limit::Axis), its tip moves up far enough for all sides together. For something that has to be
+    /// [0](Limit::Zero), there is no room.
+    pub fn leave_room<const N: usize, const M: usize>(&mut self, reach: &Reach<S, M, H, C>)
+    where
+        P: Task<S, N, M, C>,
+    {
+        if !all_finite(&reach.excess) {
+            return;
+        }
+        for k in 0..H {
+            let reach = reach.excess.column(k).into_owned();
+            let mut first = 0;
+            for row in 0..C {
+                let (room, end) = match self.task.limit(row) {
+                    Limit::NotAbove => (reach[row], row + 1),
+                    Limit::Axis => (-reach[row] - length(&reach, first, row), row + 1),
+                    Limit::Zero => (S::zero(), row + 1),
+                    Limit::Side => (S::zero(), first),
+                };
+                self.room[(row, k)] = room;
+                first = end;
+            }
+        }
+    }
+}
+
+impl<P, S, const N: usize, const M: usize, const H: usize, const C: usize> Task<S, N, M, C>
+    for Careful<P, S, H, C>
+where
+    S: Real,
+    P: Task<S, N, M, C>,
+{
+    fn next<T: Number<S>>(&self, state: &SVector<T, N>, input: &SVector<T, M>) -> SVector<T, N> {
+        self.task.next(state, input)
+    }
+
+    fn cost<T: Number<S>>(&self, step: usize, state: &SVector<T, N>, input: &SVector<T, M>) -> T {
+        self.task.cost(step, state, input)
+    }
+
+    fn final_cost<T: Number<S>>(&self, state: &SVector<T, N>) -> T {
+        self.task.final_cost(state)
+    }
+
+    fn allowed(&self) -> impl Set<S, M> {
+        self.task.allowed()
+    }
+
+    fn excess<T: Number<S>>(
+        &self,
+        step: usize,
+        state: &SVector<T, N>,
+        input: &SVector<T, M>,
+    ) -> SVector<T, C> {
+        let mut excess = self.task.excess(step, state, input);
+        for (excess, room) in excess.iter_mut().zip(self.room.column(step).iter()) {
+            *excess = *excess + *room;
+        }
+        excess
+    }
+
+    fn limit(&self, row: usize) -> Limit {
+        self.task.limit(row)
     }
 }

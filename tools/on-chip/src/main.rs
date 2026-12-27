@@ -17,7 +17,7 @@ use skeg::{
         ilqr::Ilqr,
         linear::{LinearMpc, LinearTask},
         sets::{Cast, Cone, Range, RoundCone, Set},
-        tube::{Tube, TubeMpc},
+        tube::{Careful, Tube, TubeMpc},
     },
     real::{Real, real},
     sim::rk4,
@@ -385,6 +385,34 @@ where
 extern "C" fn cart_pole_ilqr(steps: u32, _: u32) {
     let control = Ilqr::<f32, _, 4, 1, 30, 2>::new(CART, 0.025);
     cart_pole(control.in_real_time().with_limits(0.01, 3e3), steps);
+}
+
+/// The same in gusts, with room for them at the ends of the rail. Finding out how much counts as well.
+#[unsafe(no_mangle)]
+extern "C" fn tube_ilqr(steps: u32, _: u32) {
+    struct Whole(Ilqr<f32, Careful<model::SwingUp, f32, 30, 2>, 4, 1, 30, 2>);
+
+    impl Controller for Whole {
+        type Scalar = f32;
+        type Input = Vector4<f32>;
+        type Output = Decision<f32, 1>;
+        type State = ();
+
+        fn step(&mut self, state: &Vector4<f32>, time: Elapsed<f32>) -> Option<Decision<f32, 1>> {
+            let decision = self.0.step(state, time);
+            let weights = Vector4::new(2.0, 0.04, 2.0, 0.01);
+            let plan = self.0.plan().with_feedback(weights, Vector1::new(0.02));
+            let gusts = Vector4::new(0.0, 0.02, 0.0, 0.02);
+            self.0.task_mut().leave_room(&plan.reach(&gusts));
+            decision
+        }
+        fn state(&self) {}
+        fn restore(&mut self, (): ()) {}
+    }
+
+    let control = Ilqr::new(Careful::new(CART), 0.025);
+    let control = control.in_real_time().with_limits(0.01, 3e3);
+    cart_pole(Whole(control), steps);
 }
 
 #[unsafe(no_mangle)]

@@ -1,25 +1,33 @@
 //! Tube MPC: the size of the tube, whole runs against Clarabel, and the promise that it makes.
 #![cfg(feature = "nalgebra")]
 
+#[path = "../examples/cart_pole/model.rs"]
+#[allow(dead_code, reason = "this needs only a part of it")]
+mod cart_pole;
 mod common;
 #[path = "common/plans.rs"]
 mod plans;
 
 use core::task::Poll;
 
+use cart_pole::SwingUp;
 use common::Rng;
 use plans::Answers;
 use skeg::{
     Anytime, Controller, Elapsed,
     design::{DesignError, Sampled, lqr, sample},
-    nalgebra::{Matrix1, Matrix2, RowVector2, SMatrix, SVector, Vector1, Vector2, Vector3},
+    nalgebra::{
+        Matrix1, Matrix2, RowVector2, SMatrix, SVector, Vector1, Vector2, Vector3, Vector4,
+    },
     optimize::{
-        Decision, Status,
+        Decision, Limit, Number, Plan, Status, Task,
         exact::ExactMpc,
+        ilqr::Ilqr,
         linear::{LinearMpc, LinearTask},
         sets::{Ball, Both, Cone, Everything, FlatCone, HalfSpace, Range, RoundCone, Set, Shrink},
-        tube::{Tube, TubeMpc},
+        tube::{Careful, Reach, Tube, TubeMpc},
     },
+    real::{Real, real},
 };
 
 fn answers() -> Answers {
@@ -226,7 +234,7 @@ fn cart_tube(gust: f64) -> Tube<f64, 2, 1, 1> {
 }
 
 type Planner<S> = ExactMpc<S, 2, 1, 20, 40, 1>;
-type Careful = TubeMpc<Planner<f32>, Range<f32, 1>, f32, 2, 1, 1>;
+type Waiting = TubeMpc<Planner<f32>, Range<f32, 1>, f32, 2, 1, 1>;
 
 fn planner(task: LinearTask<f64, 2, 1, 1>) -> Planner<f32> {
     let planner = Planner::<f64>::new(task, DT).unwrap().cast::<f32>();
@@ -235,7 +243,7 @@ fn planner(task: LinearTask<f64, 2, 1, 1>) -> Planner<f32> {
     planner
 }
 
-fn careful(gust: f64) -> Careful {
+fn careful(gust: f64) -> Waiting {
     let tube = cart_tube(gust);
     let planner = planner(tube.tighten(&cart_task()).unwrap());
     TubeMpc::new(planner, tube.cast(), Range::within(2.0))
@@ -491,4 +499,212 @@ fn a_smaller_set_leaves_room_for_every_push() {
     assert!(Ball { center, radius }.shrink(&strong).is_none());
     assert!(RoundCone { slope, radius }.shrink(&strong).is_none());
     assert!(FlatCone { slope, height }.shrink(&strong).is_none());
+}
+
+const SWING: SwingUp = SwingUp {
+    step: 0.025,
+    force: 5.0,
+    rail: 0.4,
+};
+
+/// The plan of a cart and pole that is about to run into the end of the rail, with gains.
+fn swing_plan() -> Plan<f64, SwingUp, 4, 1, 30, 2> {
+    let mut control = Ilqr::<f64, _, 4, 1, 30, 2>::new(SWING, 0.025);
+    control
+        .step(&Vector4::new(0.3, 0.5, 0.4, 0.0), Elapsed::seconds(0.0))
+        .unwrap();
+    control
+        .plan()
+        .with_feedback(Vector4::new(2.0, 0.04, 2.0, 0.01), Vector1::new(0.02))
+}
+
+/// Every gust alone, as a tiny one in the real model. Together, they push as far as the plan says.
+#[test]
+fn gusts_reach_as_far_as_a_simulation_says() {
+    let plan = swing_plan();
+    let gusts = SMatrix::<f64, 4, 2>::new(0.001, 0.0, 0.03, 0.01, 0.0, 0.002, -0.02, 0.05);
+    let reach = plan.reach(&gusts);
+    let run = |gust: Option<(usize, SVector<f64, 4>)>| {
+        let mut state = plan.states().column(0).into_owned();
+        let mut inputs = SMatrix::<f64, 1, 30>::zeros();
+        let mut excess = SMatrix::<f64, 2, 30>::zeros();
+        for k in 0..30 {
+            // The law of the plan, without its limits.
+            let off = state - plan.states().column(k);
+            let input = plan.inputs().column(k) - plan.gain(k).unwrap() * off;
+            state = Task::<f64, 4, 1, 2>::next(&SWING, &state, &input);
+            if let Some((step, push)) = gust
+                && step == k
+            {
+                state += push;
+            }
+            inputs.set_column(k, &input);
+            excess.set_column(k, &Task::<f64, 4, 1, 2>::excess(&SWING, k, &state, &input));
+        }
+        (inputs, excess)
+    };
+    let calm = run(None);
+    let mut sums = (
+        SMatrix::<f64, 1, 30>::zeros(),
+        SMatrix::<f64, 2, 30>::zeros(),
+    );
+    for step in 0..30 {
+        for gust in gusts.column_iter() {
+            let pushed = run(Some((step, gust * 1e-5)));
+            sums.0 += (pushed.0 - calm.0).abs() * 1e5;
+            sums.1 += (pushed.1 - calm.1).abs() * 1e5;
+        }
+    }
+    let off = (reach.inputs - sums.0)
+        .amax()
+        .max((reach.excess - sums.1).amax());
+    println!("off by {off:.1e} of {:.2e}", sums.1.max());
+    assert!(off < 1e-4 * sums.0.max(), "{off}");
+    assert!((reach.excess - sums.1).amax() < 1e-4 * sums.1.max());
+}
+
+/// A straight cart for the nonlinear solvers.
+#[derive(Clone, Copy)]
+struct Straight(LinearTask<f64, 2, 1, 1>);
+
+impl<S: Real> Task<S, 2, 1, 1> for Straight {
+    fn next<T: Number<S>>(&self, x: &Vector2<T>, u: &Vector1<T>) -> Vector2<T> {
+        let (a, b, c) = (self.0.model.transition, self.0.model.input, T::constant);
+        Vector2::from_fn(|i, _| x[0] * c(a[(i, 0)]) + x[1] * c(a[(i, 1)]) + u[0] * c(b[i]))
+    }
+    fn cost<T: Number<S>>(&self, _: usize, x: &Vector2<T>, u: &Vector1<T>) -> T {
+        (x[0] - T::one()).squared() + x[1].squared() + u[0].squared() * T::constant(0.1)
+    }
+    fn final_cost<T: Number<S>>(&self, x: &Vector2<T>) -> T {
+        let (off, p) = (x[0] - T::one(), self.0.last);
+        off.squared() * T::constant(p[(0, 0)])
+            + off * x[1] * T::constant(2.0 * p[(0, 1)])
+            + x[1].squared() * T::constant(p[(1, 1)])
+    }
+    fn allowed(&self) -> impl Set<S, 1> {
+        Range::within(real(2.0))
+    }
+    fn excess<T: Number<S>>(&self, _: usize, x: &Vector2<T>, _: &Vector1<T>) -> Vector1<T> {
+        Vector1::new(x[0] - T::one())
+    }
+}
+
+/// With the same gains, the nonlinear solver leaves the same room as the exact one, and finds the same plan.
+#[test]
+fn a_careful_task_gives_the_plan_of_the_growing_tube() {
+    let tube = cart_tube(0.2);
+    let mut exact = Planner::<f64>::new(cart_task(), DT)
+        .unwrap()
+        .with_tolerance(1e-10)
+        .with_price(1e4)
+        .with_tube(&tube)
+        .unwrap();
+    exact.set_target(Vector2::new(1.0, 0.0), Vector1::zeros());
+    let start = Vector2::new(0.2, 0.3);
+    exact.step(&start, Elapsed::seconds(0.0)).unwrap();
+
+    let task = Careful::<_, f64, 20, 1>::new(Straight(cart_task()));
+    let mut control = Ilqr::<f64, _, 2, 1, 20, 1>::new(task, DT)
+        .with_tolerance(1e-9)
+        .with_limits(1e-9, 1e3);
+    for _ in 0..3 {
+        let decision = control.step(&start, Elapsed::seconds(0.0)).unwrap();
+        assert_eq!(decision.status, Status::Solved);
+        let plan = control.plan();
+        let (inputs, states) = (*plan.inputs(), *plan.states());
+        let gains = [*tube.gain(); 20];
+        let task = Straight(cart_task());
+        let plan = Plan::<f64, _, 2, 1, 20, 1>::new(task, DT, inputs, states, *plan.end(), gains);
+        let reach = plan.unwrap().reach(&(cart().input * 0.2));
+        let growth = tube.growth(&Vector2::new(1.0, 0.0)).skip(1);
+        for (ours, right) in reach.excess.iter().zip(growth) {
+            assert!((ours - right).abs() < 1e-14);
+        }
+        control.task_mut().leave_room(&reach);
+    }
+    let off = (control.inputs() - exact.inputs()).amax();
+    println!("off by {off:.1e}");
+    assert!(off < 1e-6, "{off}");
+}
+
+/// The furthest that a cart gets from the middle while it swings up its pendulum on a rail of this length. Gusts push outward,
+/// or inward if they are negative.
+fn furthest_swing(rail: f64, gust: f64, is_careful: bool) -> f64 {
+    let swing = SwingUp { rail, ..SWING };
+    let gusts = Vector4::new(0.0, gust, 0.0, gust);
+    let task = Careful::<_, f32, 30, 2>::new(swing);
+    let mut control = Ilqr::<f32, _, 4, 1, 30, 2>::new(task, 0.025)
+        .in_real_time()
+        .with_limits(0.01, 3e3);
+    let mut state = Vector4::new(0.0, 0.0, 3.1, 0.0);
+    let mut most = 0.0_f64;
+    for k in 0..400 {
+        let time = Elapsed::seconds(if k == 0 { 0.0 } else { 0.025 });
+        let input = control.step(&state.cast(), time).unwrap().input;
+        if is_careful {
+            let weights = Vector4::new(2.0, 0.04, 2.0, 0.01);
+            let plan = control.plan().with_feedback(weights, Vector1::new(0.02));
+            control.task_mut().leave_room(&plan.reach(&gusts.cast()));
+        }
+        state =
+            Task::<f64, 4, 1, 2>::next(&swing, &state, &input.cast()) + gusts * state[0].signum();
+        most = most.max(state[0].abs());
+    }
+    most
+}
+
+/// On short rails, with a single round for each plan, it cannot promise anything. But it goes too far less often, and less far.
+#[test]
+fn a_careful_swing_up_stays_closer_to_the_rail() {
+    let mut runs = Vec::new();
+    for rail in [0.2, 0.25, 0.3, 0.35] {
+        for gust in [0.01, -0.01, 0.02, -0.02, 0.04, -0.04] {
+            let over = |is_careful| (furthest_swing(rail, gust, is_careful) - rail).max(0.0);
+            runs.push(Vector2::new(over(true), over(false)));
+        }
+    }
+    let mean = runs.iter().sum::<Vector2<f64>>() / runs.len() as f64;
+    let most = runs
+        .iter()
+        .fold(Vector2::zeros(), |most, run| run.sup(&most));
+    println!("too far by {mean:.4?} on average and {most:.4?} at most, if careful and if not");
+    assert!(mean[0] < 0.4 * mean[1] && most[0] < 0.4 * most[1]);
+}
+
+/// The tip of a cone moves up for all sides together, and something that must be 0 has no room.
+#[test]
+fn each_kind_of_limit_gets_its_room() {
+    #[derive(Clone, Copy)]
+    struct Kinds;
+    impl<S: Real> Task<S, 1, 1, 5> for Kinds {
+        fn next<T: Number<S>>(&self, x: &Vector1<T>, _: &Vector1<T>) -> Vector1<T> {
+            *x
+        }
+        fn cost<T: Number<S>>(&self, _: usize, _: &Vector1<T>, u: &Vector1<T>) -> T {
+            u[0].squared()
+        }
+        fn final_cost<T: Number<S>>(&self, x: &Vector1<T>) -> T {
+            x[0].squared()
+        }
+        fn allowed(&self) -> impl Set<S, 1> {
+            Everything
+        }
+        fn limit(&self, row: usize) -> Limit {
+            let cone = [Limit::Side, Limit::Side, Limit::Axis];
+            [Limit::NotAbove, cone[0], cone[1], cone[2], Limit::Zero][row]
+        }
+    }
+    let mut task = Careful::<_, f64, 2, 5>::new(Kinds);
+    let mut reach = Reach::<f64, 1, 2, 5>::none();
+    let step = SVector::from([0.1, 3.0, 4.0, 0.5, 7.0]);
+    reach.excess.set_column(1, &step);
+    task.leave_room(&reach);
+    let zero = Vector1::new(0.0);
+    let room = |task: &Careful<Kinds, f64, 2, 5>, k| task.excess(k, &zero, &zero);
+    assert_eq!(room(&task, 0), SVector::from([0.0; 5]));
+    let right = SVector::from([0.1, 0.0, 0.0, -5.5, 0.0]);
+    assert_eq!(room(&task, 1), right);
+    reach.excess[(0, 0)] = f64::NAN;
+    task.leave_room(&reach);
+    assert_eq!(room(&task, 1), right);
 }

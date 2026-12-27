@@ -8,6 +8,9 @@
 It runs the machine code for the chip in an emulator (Unicorn, which is QEMU) and adds up the cycles of each
 instruction from the table in ARM's manual of the Cortex-M4. A real chip is a bit slower: its flash memory makes it wait
 at higher clock rates, and an interrupt can come in between. The number of instructions is exact.
+
+All scenes are in one program and share code, so a new scene can change how the compiler treats an old one. That makes up
+to about 15 % of difference. To compare two versions of a solver, keep the scenes the same.
 """
 
 import argparse
