@@ -104,11 +104,11 @@ impl<S: Real, const V: usize> ExactMpcState<S, V> {
 ///
 /// A step without limits in the way takes about `V N` multiplications and additions. For each limit that comes or goes,
 /// it takes about `V A + A²` more if `A` limits are active. After a strong gust, that can be many. So
-/// measure on your chip what one turn takes, and set [`with_rounds`](Self::with_rounds). It is also [`Anytime`], one turn at
-/// a time.
+/// measure on your chip what one turn takes, and set [`with_rounds`](Self::with_rounds). It is also [`Anytime`], one
+/// turn at a time.
 ///
-/// It keeps `2 V² + V N` numbers, and some more. For 4 inputs and 20 steps, that is 55 kB in `f32`. If that is too much, take a
-/// [`LinearMpc`](super::linear::LinearMpc).
+/// It keeps about `2 V² + 2 V N` numbers, and some more. For 12 states, 4 inputs and 20 steps, that is 69 kB in
+/// `f32`. If that is too much, take a [`LinearMpc`](super::linear::LinearMpc), which needs 11 kB for that.
 ///
 /// # What it cannot do
 ///
