@@ -1,6 +1,7 @@
 # The next step: a library for robots with many joints
 
-December 2026. A plan, not code yet. What it is for, what we measured, and what to build first.
+December 2026. A plan, not code yet. What it is for, what we measured, and what to build first. The robot to build it with is a UR5e, and the steps
+of the first part are in [a plan of their own](plans/2026-12-27-skeg-body-arms.md).
 
 ## The goal
 
@@ -66,14 +67,16 @@ These are proposals until the first part is built.
   and each line can be compared with a drawing.
 - **Forward dynamics from the mass matrix first.** The articulated-body algorithm grows more slowly with the number of joints, but we need the mass matrix
   anyway. If simulations of long chains become important, it can be added.
-- **Robots are not part of it.** An array of links goes into the project that has the robot. Reading a URDF file happens on a computer, and writes such an array.
+- **It knows no robot.** It takes angles and speeds, and says the full torque of each joint, also what it takes against gravity. A robot that expects something else gets a wrapper
+  in a crate of its own, with its numbers. The first one is `skeg-ur`. Reading a URDF file happens on a computer, and writes an array of links.
 - **Drake is the reference,** as for the rest.
 
 ## The parts
 
 Each one is useful alone, and gets its own pull request.
 
-1. **Arms.** Hinges and sliders on a fixed base: inverse dynamics, mass matrix, forward dynamics, places and Jacobians of points, center of mass, energy.
+1. **Arms.** Hinges and sliders on a fixed base: inverse dynamics, mass matrix, forward dynamics, places and Jacobians of points, center of mass, energy, and a
+   controller that uses the model to follow a path. The first robot is a UR5e.
 2. **Bodies that float.** The base gets a place, an orientation and six speeds. Its state is not a plain vector, so it implements
    [`Manifold`](../crates/skeg/src/manifold.rs), as filters already need. Also the momentum about the center of mass.
 3. **Feet on the ground.** Forces at contacts, and whole-body control: the accelerations and forces that come closest to what a plan wants, where no foot slides and no
@@ -88,49 +91,29 @@ Parts 4 and 5 do not depend on each other. Closed loops of links and inverse kin
 
 ## What to do first
 
-Part 1, and nothing else. A draft of how it could look:
+Part 1, and nothing else. [The plan](plans/2026-12-27-skeg-body-arms.md) has the files, the names, the tests and the numbers of the robot. It is done when:
 
-```rust
-/// One link and the joint that holds it.
-pub struct Link<S> {
-    /// The link before it. `None` if it hangs on the base.
-    pub parent: Option<usize>,
-    pub joint: Joint,          // Hinge or Slider, along its own z axis
-    pub place: Vector3<S>,     // of the joint, in the axes of the parent
-    pub turn: Rotation3<S>,    // from the axes of the parent, if the joint is at 0
-    pub mass: S,
-    pub center: Vector3<S>,    // of the mass, from the joint
-    pub inertia: Matrix3<S>,   // about the center of mass
-}
-
-impl<S: Real, const N: usize> Tree<S, N> {
-    pub fn new(links: [Link<S>; N]) -> Result<Self, BadTree>;
-    pub fn torques<T: Number<S>>(&self, q, v, acceleration) -> SVector<T, N>;
-    pub fn mass(&self, q) -> SMatrix<S, N, N>;
-    pub fn accelerations<T: Number<S>>(&self, q, v, torques) -> SVector<T, N>;
-    pub fn point<T: Number<S>>(&self, q, link: usize, at: &Vector3<S>) -> Vector3<T>;
-    pub fn jacobian(&self, q, link: usize, at: &Vector3<S>) -> SMatrix<S, 3, N>;
-}
-```
-
-It is done when:
-
-- 100 random trees with up to 12 joints agree with Drake to 1e-9 in everything above.
+- 100 random trees with up to 12 joints agree with Drake to 1e-9 in everything above, and so does a UR5e, also with a load and on a ceiling.
 - The acrobot and the cart-pole, built from links, do the same as those in `skeg-lab-optimal`.
 - An arm that swings freely keeps its energy, up to the error of the simulation.
+- Nothing in `skeg-body` is there only because of one robot. A UR5e that holds itself against gravity stays on its path through its wrapper, and not without it.
 - `Tree::new` refuses what cannot be: a parent that comes later, a negative mass, or an inertia that no body has.
 - The times above are measured again for the real code, and are not more than 20 % longer.
-- There are two examples: an arm that follows a path with the model and without it, and one that keeps its distance from an obstacle with a
+- There are two examples: a UR5e that draws a circle with the model and without it, and one that stays off the table with a
   [`SafetyFilter`](../crates/skeg/src/safety.rs).
 
-One question has to be answered on the way: forward dynamics for any `Number` needs a Cholesky factorization for any `Number`, and `nalgebra` only has one for
-plain numbers. Writing one takes about 20 lines. The other way is to get the slopes from the inverse dynamics, which is faster and part of 4.
+## Why a UR5e
 
-## Still open
+Its maker publishes the [full description](https://github.com/UniversalRobots/Universal_Robots_ROS2_Description), and since 2025, the robots take torques from outside,
+500 times per second. (The larger and smaller ones have the same shape with other numbers.) We checked the prototype with it:
 
-- **Which robot comes first?** An arm needs only part 1. Four legs need parts 1 to 3. A real one that somebody has is worth more than any example.
-- **Friction and gears in the joints.** Motors behind large gears feel their own inertia more than the arm. It is one number per joint, and easy to add to part 1
-  if a robot needs it.
+- It agrees with Drake to 1e-8 N m of up to 90.
+- The last joint moves 16 000 times less inertia than the first one. Even so, accelerations in `f32` are off by at most 1e-4 of 10 rad/s².
+
+Two things about the real robot matter. It always holds itself against gravity. In a simulation, a controller that sends that as well ends up 0.1 rad off its
+path, and one that leaves it out 0.0001 rad. So `skeg-ur` takes it out, and nothing else has to know. And the inertia of the motors is not in the description.
+Every robot with gears has that, so there is a number for it per joint, which has to be measured. (A place to start is Gnad and others, *A complete set of physically
+consistent dynamics parameters for the Universal Robots UR5e and UR10e*, 2026. We have only read its summary.)
 
 ## Books and papers
 
