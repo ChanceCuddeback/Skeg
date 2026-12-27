@@ -1,13 +1,14 @@
 //! Linear model predictive control against Clarabel, and what a program with hard deadlines relies on.
-//! `py/underactuated/linear_reference.py` wrote down Clarabel's plans, and checked them with OSQP.
 #![cfg(feature = "nalgebra")]
 
 mod common;
+#[path = "common/plans.rs"]
+mod plans;
 
 use core::task::Poll;
-use std::collections::HashMap;
 
 use common::Rng;
+use plans::{Answers, Known};
 use skeg::{
     Anytime, Controller, Elapsed,
     design::{Sampled, lqr, sample},
@@ -20,31 +21,6 @@ use skeg::{
     real::Real,
 };
 
-/// The answers from Python by name.
-struct Answers(HashMap<&'static str, Vec<f64>>);
-
-impl Answers {
-    fn read() -> Self {
-        let lines = include_str!("reference/linear.txt").lines();
-        let values = lines
-            .filter(|line| !line.starts_with('#'))
-            .map(|line| {
-                let (name, values) = line.split_once(" = ").unwrap();
-                let values = values.split(' ').map(|value| value.parse().unwrap());
-                (name, values.collect())
-            })
-            .collect();
-        Self(values)
-    }
-
-    /// They are written row by row. What is not there has no numbers, or an infinite one.
-    fn get<const R: usize, const C: usize>(&self, case: &str, what: &str) -> SMatrix<f64, R, C> {
-        self.0
-            .get(format!("{case}.{what}").as_str())
-            .map_or_else(SMatrix::zeros, |values| SMatrix::from_row_slice(values))
-    }
-}
-
 /// The first reading, in any precision.
 fn start<T: Real>() -> Elapsed<T> {
     Elapsed::seconds(T::zero())
@@ -53,70 +29,30 @@ fn start<T: Real>() -> Elapsed<T> {
 /// Everything about one plan: the controller for it, and the answer.
 struct Case<const N: usize, const M: usize, const H: usize, const C: usize> {
     control: LinearMpc<f64, N, M, H, C>,
-    start: SVector<f64, N>,
-    inputs: SMatrix<f64, M, H>,
-    states: SMatrix<f64, N, H>,
-    cost: f64,
+    known: Known<N, M, H, C>,
 }
 
 impl<const N: usize, const M: usize, const H: usize, const C: usize> Case<N, M, H, C> {
     fn new(answers: &Answers, name: &str) -> Self {
-        let task = LinearTask {
-            model: Sampled {
-                transition: answers.get(name, "a"),
-                input: answers.get(name, "b"),
-            },
-            error: answers.get(name, "error"),
-            effort: answers.get(name, "effort"),
-            last: answers.get(name, "last"),
-            inputs: Range::new(answers.get(name, "low"), answers.get(name, "high")),
-            outputs: answers.get(name, "outputs"),
-            limits: Range::new(answers.get(name, "least"), answers.get(name, "most")),
-        };
-        let mut control = LinearMpc::new(task, 0.1).unwrap();
-        if let Some(price) = answers.0.get(format!("{name}.price").as_str()) {
-            control = control.with_price(price[0]);
+        let known = Known::new(answers, name);
+        let mut control = LinearMpc::new(known.task, 0.1).unwrap();
+        if let Some(price) = known.price {
+            control = control.with_price(price);
         }
-        control.set_drift(answers.get(name, "drift"));
-        control.set_path(answers.get(name, "targets"), answers.get(name, "usual"));
-        Self {
-            control,
-            start: answers.get(name, "start"),
-            inputs: answers.get(name, "inputs"),
-            states: answers.get(name, "states"),
-            cost: answers.get::<1, 1>(name, "cost")[0],
-        }
+        control.set_drift(known.drift);
+        control.set_path(known.targets, known.usual);
+        Self { control, known }
     }
 
-    /// What a plan costs, simulated in `f64`.
-    fn cost(&self, answers: &Answers, name: &str, inputs: &SMatrix<f64, M, H>) -> f64 {
-        let LinearTask {
-            model,
-            error,
-            effort,
-            last,
-            ..
-        } = self.control.task();
-        let (targets, usual): (SMatrix<f64, N, H>, SMatrix<f64, M, H>) =
-            (answers.get(name, "targets"), answers.get(name, "usual"));
-        let (mut x, mut cost) = (self.start, 0.0);
-        for k in 0..H {
-            x = model.transition * x + model.input * inputs.column(k) + answers.get(name, "drift");
-            let (dx, du) = (x - targets.column(k), inputs.column(k) - usual.column(k));
-            let weight = if k + 1 == H { last } else { error };
-            cost += dx.dot(&(weight * dx)) + du.dot(&(effort * du));
-        }
-        cost
-    }
-
-    fn check(&self, answers: &Answers, name: &str, status: Status) {
+    fn check(&self, name: &str, status: Status) {
+        let known = &self.known;
         // To the last digits. The method stops when nothing changes by more than the tolerance, and is
         // then off by perhaps 100 times that.
         let mut exact = self.control.with_tolerance(1e-10).with_rounds(100_000);
-        let decision = exact.step(&self.start, start()).unwrap();
-        let off = (exact.inputs() - self.inputs).amax();
-        let states = SMatrix::from_columns(&exact.states(&self.start));
-        let off_states = (states - self.states).amax();
+        let decision = exact.step(&known.start, start()).unwrap();
+        let off = (exact.inputs() - known.inputs).amax();
+        let states = SMatrix::from_columns(&exact.states(&known.start));
+        let off_states = (states - known.states).amax();
         println!(
             "{name}: off by {off:.1e}, {off_states:.1e} after {} passes",
             decision.passes
@@ -125,26 +61,26 @@ impl<const N: usize, const M: usize, const H: usize, const C: usize> Case<N, M, 
         assert!(off < 1e-7 && off_states < 1e-7, "{name}");
         assert_eq!(decision.input, exact.inputs().column(0));
         if status == Status::Solved {
-            let cost = self.cost(answers, name, exact.inputs());
-            assert!((cost / self.cost - 1.0).abs() < 1e-7, "{name}: {cost}");
+            let cost = known.cost(exact.inputs());
+            assert!((cost / known.cost - 1.0).abs() < 1e-7, "{name}: {cost}");
             assert!(decision.excess < 1e-8, "{name}: {}", decision.excess);
         }
 
         // In single precision, about 4 digits are left.
         let rough = self.control.cast::<f32>().with_rounds(5000);
         let mut fine = rough.with_tolerance(1e-5);
-        let decision = fine.step(&self.start.cast(), start()).unwrap();
-        let off = (fine.inputs().cast::<f64>() - self.inputs).amax();
+        let decision = fine.step(&known.start.cast(), start()).unwrap();
+        let off = (fine.inputs().cast::<f64>() - known.inputs).amax();
         println!("    in f32, by {off:.1e} after {} passes", decision.passes);
         assert_eq!(decision.status, status, "{name}: {decision:?}");
         assert!(off < 2e-3, "{name}: {off}");
 
         // With an ordinary tolerance, the plan is not the best one, but nearly as good.
         let mut usual = rough;
-        let decision = usual.step(&self.start.cast(), start()).unwrap();
+        let decision = usual.step(&known.start.cast(), start()).unwrap();
         assert_eq!(decision.status, status, "{name}: {decision:?}");
-        let off = (usual.inputs().cast::<f64>() - self.inputs).amax();
-        let more = self.cost(answers, name, &usual.inputs().cast()) / self.cost - 1.0;
+        let off = (usual.inputs().cast::<f64>() - known.inputs).amax();
+        let more = known.cost(&usual.inputs().cast()) / known.cost - 1.0;
         println!(
             "    as usual, by {off:.1e} after {} passes, costs {more:.1e} more, excess {:.1e}",
             decision.passes, decision.excess
@@ -162,19 +98,19 @@ impl<const N: usize, const M: usize, const H: usize, const C: usize> Case<N, M, 
 fn plans_are_those_of_clarabel() {
     let answers = Answers::read();
     for name in ["cart0", "cart1", "cart2"] {
-        Case::<2, 1, 20, 0>::new(&answers, name).check(&answers, name, Status::Solved);
+        Case::<2, 1, 20, 0>::new(&answers, name).check(name, Status::Solved);
     }
     for name in ["rail0", "rail1"] {
-        Case::<2, 1, 20, 1>::new(&answers, name).check(&answers, name, Status::Solved);
+        Case::<2, 1, 20, 1>::new(&answers, name).check(name, Status::Solved);
     }
     for name in ["broken", "cheap"] {
-        Case::<2, 1, 20, 1>::new(&answers, name).check(&answers, name, Status::Stuck);
+        Case::<2, 1, 20, 1>::new(&answers, name).check(name, Status::Stuck);
     }
     for i in 0..4 {
         let name = format!("random{i}");
-        Case::<4, 2, 15, 0>::new(&answers, &name).check(&answers, &name, Status::Solved);
+        Case::<4, 2, 15, 0>::new(&answers, &name).check(&name, Status::Solved);
         let name = format!("walls{i}");
-        Case::<4, 2, 15, 2>::new(&answers, &name).check(&answers, &name, Status::Solved);
+        Case::<4, 2, 15, 2>::new(&answers, &name).check(&name, Status::Solved);
     }
 }
 

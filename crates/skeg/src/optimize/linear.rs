@@ -5,6 +5,9 @@
 //! [`Mpc`](super::Mpc) can do, but it finds the best plan of all. For a small problem both take about as long;
 //! with more states and limits in the way, this one is much faster.
 //!
+//! For a short plan, an [`ExactMpc`](super::exact::ExactMpc) is many times faster still. This one needs less memory if the
+//! plan is long: it grows with its length, and not with the square of that.
+//!
 //! # How it works
 //!
 //! Without limits, the best input is a gain times the state (an LQR), and all gains can be computed once
@@ -186,16 +189,9 @@ impl<S: Real, const M: usize, const H: usize, const C: usize> LinearMpcState<S, 
 
     /// What is left of it after so many steps (to the nearest one). The last column stays for new steps.
     fn after(&self, steps: S) -> Self {
-        let half = real::<S>(0.5);
-        let mut passed = self.passed + steps;
-        if passed >= real::<S>(H as f64) {
+        let Some((gone, passed)) = whole_steps(self.passed + steps, H) else {
             return Self::blank();
-        }
-        let mut gone = 0;
-        while passed >= half {
-            passed -= S::one();
-            gone += 1;
-        }
+        };
         Self {
             inputs: moved_on(&self.inputs, gone),
             input_prices: moved_on(&self.input_prices, gone),
@@ -204,6 +200,19 @@ impl<S: Real, const M: usize, const H: usize, const C: usize> LinearMpcState<S, 
             passed,
         }
     }
+}
+
+/// How many whole steps have passed, to the nearest one, and what is left. `None` if that is `most` or more.
+pub(super) fn whole_steps<S: Real>(mut passed: S, most: usize) -> Option<(usize, S)> {
+    if passed >= real::<S>(most as f64) {
+        return None;
+    }
+    let mut gone = 0;
+    while passed >= real::<S>(0.5) {
+        passed -= S::one();
+        gone += 1;
+    }
+    Some((gone, passed))
 }
 
 fn moved_on<S: Real, const R: usize, const H: usize>(
@@ -743,17 +752,17 @@ fn largest<S: Real, const D: usize>(v: &SVector<S, D>) -> S {
     })
 }
 
-fn number<S: Real, T: Real>(x: S) -> T {
+pub(super) fn number<S: Real, T: Real>(x: S) -> T {
     real(x.to_f64().expect("a float fits into f64"))
 }
 
-fn cast<S: Real, T: Real, const R: usize, const C: usize>(
+pub(super) fn cast<S: Real, T: Real, const R: usize, const C: usize>(
     m: &SMatrix<S, R, C>,
 ) -> SMatrix<T, R, C> {
     m.map(number)
 }
 
-fn cast_range<S: Real, T: Real, const D: usize>(range: &Range<S, D>) -> Range<T, D> {
+pub(super) fn cast_range<S: Real, T: Real, const D: usize>(range: &Range<S, D>) -> Range<T, D> {
     // The ends of a range are the nearest points to infinity.
     let end = |sign: S| {
         let mut end = SVector::repeat(sign * <S as FloatCore>::infinity());
