@@ -1,0 +1,17 @@
+[package]
+name = "on-chip"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Not part of the workspace of Skeg: it only builds for a chip.
+[workspace]
+
+[dependencies]
+skeg = { path = "../../crates/skeg" }
+
+[profile.release]
+debug = 1
+lto = true
+codegen-units = 1
+panic = "abort"

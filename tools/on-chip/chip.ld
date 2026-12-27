@@ -1,0 +1,12 @@
+/* A Cortex-M4F with more memory than most, so that nothing but time matters. */
+ENTRY(linear_2_1_20)
+EXTERN(linear_2_1_20 linear_6_2_20 linear_12_4_10 linear_12_4_20)
+EXTERN(exact_2_1_20 exact_6_2_20 exact_12_4_10 exact_12_4_20)
+EXTERN(linear_walls exact_walls)
+EXTERN(cart_pole_ilqr cart_pole_mpc)
+SECTIONS
+{
+  .text 0x08000000 : { KEEP(*(.text.scene*)) *(.text .text.*) *(.rodata .rodata.*) }
+  .data 0x20000000 : { *(.data .data.*) *(.bss .bss.*) *(COMMON) }
+  /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) }
+}
