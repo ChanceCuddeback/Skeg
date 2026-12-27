@@ -306,6 +306,8 @@ pub struct LinearMpc<
 #[derive(Clone, Copy, Debug)]
 struct Run<S, const N: usize, const M: usize, const H: usize, const C: usize> {
     from: SVector<S, N>,
+    /// The slopes of the cost if all states and inputs were 0. No round changes them.
+    slopes: (SMatrix<S, N, H>, SMatrix<S, M, H>),
     plan: LinearMpcState<S, M, H, C>,
     /// The time since the plan that it remembers, in seconds.
     waited: S,
@@ -653,7 +655,12 @@ where
     }
 
     /// One round. Returns whether both copies agree, or `None` if the numbers got out of hand.
-    fn round(&self, from: &SVector<S, N>, plan: &mut LinearMpcState<S, M, H, C>) -> Option<bool> {
+    fn round(
+        &self,
+        from: &SVector<S, N>,
+        slopes: &(SMatrix<S, N, H>, SMatrix<S, M, H>),
+        plan: &mut LinearMpcState<S, M, H, C>,
+    ) -> Option<bool> {
         let task = &self.task;
         let Sampled { transition, input } = &task.model;
         let (input_weights, output_weights) = &self.weights;
@@ -663,12 +670,10 @@ where
         let mut later = SVector::<S, N>::zeros();
         for k in (0..H).rev() {
             let wanted = plan.outputs.column(k) - plan.output_prices.column(k);
-            later -= self.state_error(k) * self.targets.column(k)
-                + task.outputs.transpose() * output_weights.component_mul(&wanted);
-            later += self.pushes.column(k);
+            later += slopes.0.column(k)
+                - task.outputs.transpose() * output_weights.component_mul(&wanted);
             let wanted = plan.inputs.column(k) - plan.input_prices.column(k);
-            let slope = input.transpose() * later
-                - task.effort * self.usual.column(k)
+            let slope = input.transpose() * later + slopes.1.column(k)
                 - input_weights.component_mul(&wanted);
             extra.set_column(k, &-(self.inverses[k] * slope));
             later = transition.transpose() * later + self.gains[k].transpose() * slope;
@@ -876,8 +881,13 @@ where
         }
         // The time of a plan that was not finished counts as well.
         let waited = self.run.map_or_else(S::zero, |run| run.waited) + time.since_last;
+        let mut slopes = (self.pushes, -self.task.effort * self.usual);
+        for (k, mut slope) in slopes.0.column_iter_mut().enumerate() {
+            slope -= self.state_error(k) * self.targets.column(k);
+        }
         self.run = Some(Run {
             from: *state,
+            slopes,
             plan: self.memory.after(waited / self.step),
             waited,
             rounds: 0,
@@ -894,7 +904,7 @@ where
         if run.settled || run.is_late || run.rounds >= self.rounds {
             return Poll::Ready(self.conclude(&run));
         }
-        let Some(settled) = self.round(&run.from, &mut run.plan) else {
+        let Some(settled) = self.round(&run.from, &run.slopes, &mut run.plan) else {
             return Poll::Ready(None);
         };
         run.settled = settled;
