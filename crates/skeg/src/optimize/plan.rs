@@ -1,10 +1,11 @@
-use nalgebra::{SMatrix, SVector};
+use nalgebra::{RowSVector, SMatrix, SVector};
 use num_traits::float::FloatCore;
 
 use super::{
     Task,
     curved::{Curved, slopes},
     sets::Set,
+    tube::Reach,
 };
 use crate::{
     Policy,
@@ -213,6 +214,69 @@ where
     /// `None` after the end. All zeros if there is no feedback.
     pub fn gain(&self, k: usize) -> Option<SMatrix<S, M, N>> {
         (k < H).then(|| -self.track.gains[k])
+    }
+
+    /// The same plan with new gains to stay on it, which it finds with an LQR along the plan. For the weights, see
+    /// [`Mpc::with_feedback`](crate::optimize::Mpc::with_feedback).
+    ///
+    /// The gains of an [`Ilqr`](crate::optimize::ilqr::Ilqr) are 0 where an input is at its limit. These are not.
+    #[must_use]
+    pub fn with_feedback(mut self, state: SVector<S, N>, input: SVector<S, M>) -> Self {
+        self.track.stabilize(&self.task, &(state, input));
+        self
+    }
+
+    /// How far gusts can push this away from its limits while the gains pull it back.
+    ///
+    /// `gusts` says what the strongest gust of each kind adds to the state in one step, one column for each, as for a
+    /// [`Tube`](super::tube::Tube). The start is known exactly. It takes the system to be linear close to the plan, so this
+    /// is only right for gusts that are not too strong.
+    ///
+    /// Together with [`with_feedback`](Self::with_feedback), it takes a bit longer than a round of an
+    /// [`Ilqr`](crate::optimize::ilqr::Ilqr). The time grows with the square of the number of steps.
+    ///
+    /// Give the result to a [`Careful`](super::tube::Careful) task, and the next plan leaves that much room.
+    pub fn reach<const W: usize>(&self, gusts: &SMatrix<S, N, W>) -> Reach<S, M, H, C> {
+        let track = &self.track;
+        let mut closed = [SMatrix::<S, N, N>::zeros(); H];
+        let mut reach = Reach::none();
+        for k in 0..H {
+            let (x, u) = (
+                track.states.column(k).into_owned(),
+                track.inputs.column(k).into_owned(),
+            );
+            let gain = &track.gains[k];
+            let next = self.task.next(&Curved::states(&x), &Curved::inputs(&u));
+            let (_, a, b) = slopes(&next);
+            closed[k] = a + b * gain;
+            // What a change along this at step `k` can come from: the gusts of all steps before.
+            let so_far = |mut along: RowSVector<S, N>| {
+                let mut sum = S::zero();
+                for closed in closed[..k].iter().rev() {
+                    sum += (along * gusts).lp_norm(1);
+                    along *= closed;
+                }
+                sum
+            };
+            for i in 0..M {
+                reach.inputs[(i, k)] = so_far(gain.row(i).into_owned());
+            }
+            if C > 0 {
+                let after = if k + 1 < H {
+                    track.states.column(k + 1).into_owned()
+                } else {
+                    track.end
+                };
+                let (after, input) = (Curved::states(&after), Curved::inputs(&u));
+                let (_, x, u) = slopes(&self.task.excess(k, &after, &input));
+                for i in 0..C {
+                    let (x, u) = (x.row(i), u.row(i));
+                    reach.excess[(i, k)] =
+                        (x * gusts).lp_norm(1) + so_far(x * closed[k] + u * gain);
+                }
+            }
+        }
+        reach
     }
 
     /// The state that it expects after the last step.

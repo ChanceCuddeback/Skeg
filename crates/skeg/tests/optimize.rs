@@ -14,7 +14,8 @@ use skeg::{
         Limit, Mpc, Number, Objective, Optimizer, Panoc, Problem, Progress, Shooting, Slope,
         Status, Task,
         sets::{
-            Ball, Both, Budget, Choice, Cone, Everything, HalfSpace, Plane, Range, Set, Shares,
+            Ball, Both, Budget, Choice, Cone, Everything, FlatCone, HalfSpace, Plane, Range,
+            RoundCone, Set, Shares,
         },
     },
     real::{Real, real},
@@ -156,6 +157,13 @@ fn sets_find_the_nearest_point() {
     check(&plane, |x| (x.dot(&direction) - 0.7).abs() < 1e-12);
     check(&Cone { slope: 0.6 }, |x| {
         x.xy().norm() <= 0.6 * x[2] + 1e-12
+    });
+    let (slope, radius, height) = (0.6, 0.8, 0.5);
+    check(&RoundCone { slope, radius }, |x| {
+        x.xy().norm() <= slope * x[2] + 1e-12 && x.norm() <= radius + 1e-12
+    });
+    check(&FlatCone { slope, height }, |x| {
+        x.xy().norm() <= slope * x[2] + 1e-12 && x[2] <= height + 1e-12
     });
     check(&Budget { most: 1.5 }, |x| x.lp_norm(1) <= 1.5 + 1e-12);
     let both = Both::<_, _, 2, 1> {

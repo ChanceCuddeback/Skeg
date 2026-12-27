@@ -9,15 +9,17 @@ use core::{hint::black_box, panic::PanicInfo};
 
 use skeg::{
     Controller, Elapsed,
-    design::Sampled,
-    nalgebra::{SMatrix, SVector, Vector1, Vector4},
+    design::{Sampled, lqr, sample},
+    nalgebra::{SMatrix, SVector, Vector1, Vector2, Vector3, Vector4},
     optimize::{
-        Decision, Mpc, Status,
+        Decision, Limit, Mpc, Number, Status, Task,
         exact::ExactMpc,
         ilqr::Ilqr,
         linear::{LinearMpc, LinearTask},
-        sets::Range,
+        sets::{Cast, Cone, Range, RoundCone, Set},
+        tube::{Careful, Tube, TubeMpc},
     },
+    real::{Real, real},
     sim::rk4,
 };
 
@@ -164,6 +166,203 @@ linear!(linear_6_2_20, exact_6_2_20, 6, 2, 20);
 linear!(linear_12_4_10, exact_12_4_10, 12, 4, 10);
 linear!(linear_12_4_20, exact_12_4_20, 12, 4, 20);
 
+/// Lands a rocket again and again, with gusts, as in the test `cones.rs`. The engine tilts by a slope of 0.3, and the
+/// way down has to stay in a cone.
+fn land<C>(mut control: C, steps: u32)
+where
+    C: Controller<Scalar = f32, Input = SVector<f32, 6>, Output = Decision<f32, 3>>,
+{
+    let mut random = Random(5);
+    let mut state = SVector::<f32, 6>::zeros();
+    for k in 0..steps {
+        if k.is_multiple_of(40) {
+            let height = 11.0 + random.next();
+            state = SVector::from([
+                0.4 * height * random.next(),
+                0.4 * height * random.next(),
+                height,
+                random.next(),
+                random.next(),
+                -5.0,
+            ])
+            .cast();
+        }
+        let input = timed(&mut control, &state, ROCKET_STEP as f32);
+        state = Rocket { drag: 0.0 }.next(&state, &input);
+        state[3] += 0.02 * random.next() as f32;
+    }
+}
+
+const ROCKET_STEP: f64 = 0.25;
+const ENGINE: RoundCone<f64> = RoundCone {
+    slope: 0.3,
+    radius: 14.0,
+};
+const GLIDE: Cone<f64> = Cone { slope: 0.8 };
+const GRAVITY: f64 = 9.81;
+
+#[unsafe(no_mangle)]
+extern "C" fn cone_rocket(steps: u32, rounds: u32) {
+    let transition = SMatrix::<f64, 6, 6>::from_fn(|i, j| match (i, j) {
+        _ if i == j => 1.0,
+        _ if i + 3 == j => ROCKET_STEP,
+        _ => 0.0,
+    });
+    let input = SMatrix::<f64, 6, 3>::from_fn(|i, j| match (i, j) {
+        _ if i == j => ROCKET_STEP * ROCKET_STEP / 2.0,
+        _ if i == j + 3 => ROCKET_STEP,
+        _ => 0.0,
+    });
+    let error = SVector::from([1.0, 1.0, 1.0, 0.3, 0.3, 0.3]);
+    let task = LinearTask::new(
+        Sampled { transition, input },
+        SMatrix::from_diagonal(&error),
+        SMatrix::identity() * 0.1,
+        ENGINE,
+    );
+    let Ok(task) = task else { failed() };
+    let task = task.with_outputs(SMatrix::<f64, 3, 6>::identity(), GLIDE);
+    let Ok(design) = LinearMpc::<f64, 6, 3, 20, 3, _, _>::new(task, ROCKET_STEP) else {
+        failed()
+    };
+    let hover = Vector3::new(0.0, 0.0, GRAVITY as f32);
+    let mut control = design.with_price(1000.0).cast::<f32>().with_rounds(rounds);
+    control.set_drift(-input.cast::<f32>() * hover);
+    control.set_target(SVector::zeros(), hover);
+    land(control, steps);
+}
+
+/// The same for the nonlinear solvers.
+#[derive(Clone, Copy)]
+struct Rocket {
+    drag: f32,
+}
+
+impl<S: Real> Task<S, 6, 3, 3> for Rocket {
+    fn next<T: Number<S>>(&self, x: &SVector<T, 6>, u: &Vector3<T>) -> SVector<T, 6> {
+        let rates = |x: &SVector<T, 6>| {
+            let v = Vector3::new(x[3], x[4], x[5]);
+            let square = v[0].squared() + v[1].squared() + v[2].squared();
+            let speed = (square + T::constant(1e-4)).sqrt() * real::<S>(self.drag.into());
+            let pull = |i: usize| u[i] - v[i] * speed;
+            let up = pull(2) - real::<S>(GRAVITY);
+            SVector::from([v[0], v[1], v[2], pull(0), pull(1), up])
+        };
+        rk4(rates, x, real::<S>(ROCKET_STEP))
+    }
+    fn cost<T: Number<S>>(&self, _: usize, x: &SVector<T, 6>, u: &Vector3<T>) -> T {
+        let c = T::constant;
+        let places = x[0].squared() + x[1].squared() + x[2].squared();
+        let speeds = x[3].squared() + x[4].squared() + x[5].squared();
+        let push = u[0].squared() + u[1].squared() + (u[2] - c(GRAVITY)).squared();
+        places + speeds * c(0.3) + push * c(0.1)
+    }
+    fn final_cost<T: Number<S>>(&self, x: &SVector<T, 6>) -> T {
+        let places = x[0].squared() + x[1].squared() + x[2].squared();
+        let speeds = x[3].squared() + x[4].squared() + x[5].squared();
+        places * T::constant(5.0) + speeds * T::constant(2.0)
+    }
+    fn allowed(&self) -> impl Set<S, 3> {
+        Cast::<S>::cast(&ENGINE)
+    }
+    fn excess<T: Number<S>>(&self, _: usize, x: &SVector<T, 6>, _: &Vector3<T>) -> Vector3<T> {
+        Vector3::new(x[0], x[1], x[2] * T::constant(GLIDE.slope))
+    }
+    fn limit(&self, row: usize) -> Limit {
+        if row < 2 { Limit::Side } else { Limit::Axis }
+    }
+}
+
+/// Plans with drag, and lands without.
+#[unsafe(no_mangle)]
+extern "C" fn cone_ilqr(steps: u32, _: u32) {
+    let control = Ilqr::<f32, _, 6, 3, 20, 3>::new(Rocket { drag: 0.05 }, ROCKET_STEP as f32);
+    land(control.in_real_time().with_limits(0.01, 3e3), steps);
+}
+
+/// How a [`waiting cart`](wait) deals with gusts.
+#[derive(Clone, Copy)]
+enum Room {
+    /// Not at all.
+    None,
+    /// With the same room at all times.
+    Fixed,
+    /// With more and more room along the plan.
+    Growing,
+}
+
+/// A cart that waits at a wall in gusts, as in the documentation of `optimize::tube`.
+fn wait(steps: u32, rounds: u32, room: Room) {
+    let rates = SMatrix::<f64, 2, 2>::new(0.0, 1.0, 0.0, 0.0);
+    let model = sample(&rates, &Vector2::new(0.0, 1.0), 0.1);
+    let (error, effort) = (SMatrix::identity(), SMatrix::<f64, 1, 1>::new(0.1));
+    let push = Range::within(2.0);
+    let (Ok(task), Ok(gain)) = (
+        LinearTask::new(model, error, effort, push),
+        lqr(&model, &error, &effort),
+    ) else {
+        failed()
+    };
+    let task = task.with_outputs(SMatrix::<f64, 1, 2>::new(1.0, 0.0), Range::within(1.0));
+    let Ok(tube) = Tube::new(model, gain, model.input * 0.2) else {
+        failed()
+    };
+    let planned = match room {
+        Room::Fixed => tube.tighten(&task),
+        Room::None | Room::Growing => Some(task),
+    };
+    let Some(planned) = planned else { failed() };
+    let Ok(design) = ExactMpc::<f64, 2, 1, 20, 40, 1>::new(planned, 0.1) else {
+        failed()
+    };
+    let mut planner = design.cast::<f32>().with_rounds(rounds);
+    planner.set_target(Vector2::new(1.0, 0.0), Vector1::zeros());
+    let tube = tube.cast::<f32>();
+    let (a, b) = (model.transition.cast::<f32>(), model.input.cast::<f32>());
+    let mut random = Random(5);
+    let mut state = Vector2::<f32>::zeros();
+    let mut step = |input: Vector1<f32>| {
+        state = a * state + b * input.add_scalar(0.2 * random.next() as f32);
+        state
+    };
+    match room {
+        Room::Fixed => {
+            let mut control = TubeMpc::new(planner, tube, Range::within(2.0));
+            let mut state = Vector2::zeros();
+            for _ in 0..steps {
+                state = step(timed(&mut control, &state, 0.1));
+            }
+        }
+        Room::None | Room::Growing => {
+            if matches!(room, Room::Growing) {
+                let Ok(careful) = planner.with_tube(&tube) else {
+                    failed()
+                };
+                planner = careful;
+            }
+            let mut state = Vector2::zeros();
+            for _ in 0..steps {
+                state = step(timed(&mut planner, &state, 0.1));
+            }
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn tube_none(steps: u32, rounds: u32) {
+    wait(steps, rounds, Room::None);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn tube_fixed(steps: u32, rounds: u32) {
+    wait(steps, rounds, Room::Fixed);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn tube_growing(steps: u32, rounds: u32) {
+    wait(steps, rounds, Room::Growing);
+}
+
 const CART: model::SwingUp = model::SwingUp {
     step: 0.025,
     force: 5.0,
@@ -186,6 +385,34 @@ where
 extern "C" fn cart_pole_ilqr(steps: u32, _: u32) {
     let control = Ilqr::<f32, _, 4, 1, 30, 2>::new(CART, 0.025);
     cart_pole(control.in_real_time().with_limits(0.01, 3e3), steps);
+}
+
+/// The same in gusts, with room for them at the ends of the rail. Finding out how much counts as well.
+#[unsafe(no_mangle)]
+extern "C" fn tube_ilqr(steps: u32, _: u32) {
+    struct Whole(Ilqr<f32, Careful<model::SwingUp, f32, 30, 2>, 4, 1, 30, 2>);
+
+    impl Controller for Whole {
+        type Scalar = f32;
+        type Input = Vector4<f32>;
+        type Output = Decision<f32, 1>;
+        type State = ();
+
+        fn step(&mut self, state: &Vector4<f32>, time: Elapsed<f32>) -> Option<Decision<f32, 1>> {
+            let decision = self.0.step(state, time);
+            let weights = Vector4::new(2.0, 0.04, 2.0, 0.01);
+            let plan = self.0.plan().with_feedback(weights, Vector1::new(0.02));
+            let gusts = Vector4::new(0.0, 0.02, 0.0, 0.02);
+            self.0.task_mut().leave_room(&plan.reach(&gusts));
+            decision
+        }
+        fn state(&self) {}
+        fn restore(&mut self, (): ()) {}
+    }
+
+    let control = Ilqr::new(Careful::new(CART), 0.025);
+    let control = control.in_real_time().with_limits(0.01, 3e3);
+    cart_pole(Whole(control), steps);
 }
 
 #[unsafe(no_mangle)]

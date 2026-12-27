@@ -23,7 +23,7 @@ use core::task::Poll;
 use nalgebra::{ComplexField, SMatrix, SVector};
 use num_traits::{NumCast, float::FloatCore};
 
-use super::{Limit, Plan, Task, plan::Track, sets::Set};
+use super::{Plan, Task, limits::broken, plan::Track, sets::Set};
 use crate::{
     Anytime, Controller, Elapsed,
     real::{Real, all_finite, real},
@@ -535,13 +535,7 @@ where
                 continue;
             }
             let excess: SVector<S, C> = self.task.excess(k, &state, &input);
-            for (row, &over) in excess.iter().enumerate() {
-                let over = match self.task.limit(row) {
-                    Limit::Zero => FloatCore::abs(over),
-                    // NaN must not look like 0.
-                    Limit::NotAbove if over <= S::zero() => S::zero(),
-                    Limit::NotAbove => over,
-                };
+            for &over in &broken(&excess, |row| self.task.limit(row)) {
                 cost += self.weight * over;
                 worst = FloatCore::max(worst, over);
             }

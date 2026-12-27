@@ -45,8 +45,9 @@ A model starts in the project that needs it. If a second one wants it as well, i
 | `filter` | Butterworth filters | readings come at a fixed rate, and a delay is fine |
 | `optimize` | model predictive control, moving horizon estimation, and a solver (PANOC) for any smooth problem with limits | something has limits that you must plan for or that you know about, and you have computing time. It works in small portions, so that it can run next to a loop with hard deadlines |
 | `optimize::exact` | the same as `optimize::linear`, but exactly and many times faster. Needs more memory | a plan has up to about 100 inputs and limited outputs in total |
-| `optimize::linear` | model predictive control for linear models, with nearly everything computed in advance | the model is linear, the cost is quadratic, each limit is a lowest or a highest value, and the plan is long |
-| `optimize::ilqr` | plans by solving an LQR around the last plan (iterative LQR). Hands out gains with each plan, for a fast loop in between | the model is smooth and only the inputs have limits |
+| `optimize::linear` | model predictive control for linear models, with nearly everything computed in advance | the model is linear, the cost is quadratic, and the plan is long or the limits have other shapes, such as the cones of friction and of a rocket engine |
+| `optimize::ilqr` | plans by solving an LQR around the last plan (iterative LQR). Hands out gains with each plan, for a fast loop in between | the model is smooth |
+| `optimize::tube` | leaves room for gusts at all limits, for each of the three above (tube MPC) | a limit must hold although something pushes, and you know how hard it can |
 | `optimize::sampling` | plans by trying many variations (MPPI, CEM) | the cost has jumps, or you have no derivatives, and you have a lot of computing time |
 | `mesh` | a table over a grid, with values in between | `skeg-lab-optimal` found a policy or a cost by dynamic programming |
 | `region` | when to hand over from one controller to the next, by regions of attraction and funnels | you have several controllers that each work somewhere (LQR-trees) |
