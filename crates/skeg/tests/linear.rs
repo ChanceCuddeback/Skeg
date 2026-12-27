@@ -461,8 +461,8 @@ fn hopeless_systems_still_get_a_plan() {
             assert!(decision.input[0].abs() <= 1.0);
             stuck += u32::from(decision.status != Status::Solved);
             let size = if k % 10 == 0 { 0.3 } else { 0.01 };
-            x = model.transition.cast() * x
-                + model.input.cast() * decision.input
+            x = model.transition.cast::<f32>() * x
+                + model.input.cast::<f32>() * decision.input
                 + Vector2::from_fn(|_, _| (size * rng.normal()) as f32);
         }
     }
