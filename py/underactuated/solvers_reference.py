@@ -57,4 +57,37 @@ for nodes in (15, 255):
     assert result.is_success()
     answers[f"branching.{nodes}.cost"] = result.get_optimal_cost()
     answers[f"branching.{nodes}.first"] = result.GetSolution(x)[2 * MASSES : 2 * MASSES + MOTORS]
+
+
+def powers(variables, degree):
+    """All monomials of one degree, with high powers of the first variables first, as `sos::monomials` sorts them."""
+    if variables == 1:
+        return [(degree,)]
+    return [(p, *rest) for p in range(degree, -1, -1) for rest in powers(variables - 1, degree - p)]
+
+
+# The largest number that is below a polynomial of degree 4, as a sum of squares can show.
+VARIABLES = 6
+basis = [m for degree in range(3) for m in powers(VARIABLES, degree)]
+rows = {}
+for i, a in enumerate(basis):
+    for j in range(i + 1):
+        rows.setdefault(tuple(p + q for p, q in zip(a, basis[j])), []).append((i, j))
+prog = MathematicalProgram()
+gram = prog.NewSymmetricContinuousVariables(len(basis))
+prog.AddPositiveSemidefiniteConstraint(gram)
+low = prog.NewContinuousVariables(1)
+prog.AddLinearCost([-1.0], 0, low)
+wanted = [m for degree in range(1, 5) for m in powers(VARIABLES, degree)]
+value = {m: 0.3 * np.sin(i) + (2.0 if 4 in m else 0.0) for i, m in enumerate(wanted)}
+for monomial, places in rows.items():
+    unknowns = [gram[i, j] for i, j in places]
+    factors = [1.0 if i == j else 2.0 for i, j in places]
+    if sum(monomial) == 0:
+        unknowns.append(low[0])
+        factors.append(1.0)
+    prog.AddLinearEqualityConstraint(np.array([factors]), np.array([value.get(monomial, 0.0)]), np.array(unknowns))
+result = ClarabelSolver().Solve(prog, None, options)
+answers["quartic.lowest"] = result.GetSolution(low)
+print(result.get_solution_result(), answers["quartic.lowest"])
 answers.save()

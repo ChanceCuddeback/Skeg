@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 use nalgebra::DVector;
 
 use super::Entry;
+use crate::dense::dot;
 
 /// An order of the unknowns that keeps neighbors together: reverse Cuthill–McKee, except that unknowns that touch
 /// almost everything (such as the duration of a plan) come last, and those with a single neighbor
@@ -183,20 +184,6 @@ impl Skyline {
 
 fn minmax(a: usize, b: usize) -> (usize, usize) {
     (a.min(b), a.max(b))
-}
-
-/// The dot product, eight numbers at a time.
-pub(super) fn dot(a: &[f64], b: &[f64]) -> f64 {
-    let (a8, a_rest) = a.as_chunks::<8>();
-    let (b8, b_rest) = b.as_chunks::<8>();
-    let mut sums = [0.0; 8];
-    for (a, b) in a8.iter().zip(b8) {
-        for k in 0..8 {
-            sums[k] += a[k] * b[k];
-        }
-    }
-    let rest: f64 = a_rest.iter().zip(b_rest).map(|(a, b)| a * b).sum();
-    sums.iter().sum::<f64>() + rest
 }
 
 #[cfg(test)]

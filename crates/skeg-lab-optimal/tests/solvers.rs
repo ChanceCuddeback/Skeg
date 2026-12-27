@@ -6,7 +6,10 @@ mod common;
 use common::Reference;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use skeg::nalgebra::DVector;
-use skeg_lab_optimal::nlp::{Entry, SparseQp};
+use skeg_lab_optimal::{
+    nlp::{Entry, SparseQp},
+    sos::{Affine, Polynomial, Program, monomials},
+};
 
 const MASSES: usize = 4;
 const MOTORS: usize = 2;
@@ -153,4 +156,28 @@ fn random_problems_reach_the_cost_that_they_were_built_for() {
     println!("{failed} failed, {poor} poor of 400");
     // A wrong answer is worse than none. Without a choice of pivots, more than a tenth of them fail.
     assert!(poor == 0 && failed <= 4, "{failed} {poor}");
+}
+
+/// The largest number that is below a random polynomial of degree 4 as a sum of squares can show.
+#[test]
+fn the_lowest_value_of_a_polynomial_agrees_with_clarabel() {
+    let variables = 6;
+    let mut p = Polynomial::zero(variables);
+    for (i, monomial) in monomials(variables, 1..=4).into_iter().enumerate() {
+        let is_pure = monomial.powers().contains(&4);
+        let value = 0.3 * (i as f64).sin() + if is_pure { 2.0 } else { 0.0 };
+        p = p + Polynomial::from_terms(variables, [(monomial, value)]);
+    }
+    let mut program = Program::new(variables);
+    let low = program.number();
+    program.maximize(&low);
+    program.require_squares(&(Affine::from(p) - &low));
+    let best = program.solve().unwrap();
+    let known = answers().value("quartic.lowest");
+    println!(
+        "quartic: {:.1e}, {} steps",
+        (best.number(&low) - known).abs(),
+        best.solver.iterations
+    );
+    assert!((best.number(&low) - known).abs() < 1e-7);
 }

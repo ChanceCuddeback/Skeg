@@ -5,11 +5,8 @@
 
 use nalgebra::DVector;
 
-use super::{
-    Entry,
-    band::{Skyline, dot},
-    order::minimum_degree,
-};
+use super::{Entry, band::Skyline, order::minimum_degree};
+use crate::dense::{dot, subtract};
 
 /// How large a pivot has to be, compared with the numbers that are divided by it. Each division can lose so many digits,
 /// and refinement brings them back.
@@ -656,27 +653,6 @@ fn swap(matrix: &mut [f64], taken: &mut [Pivot], size: usize, a: usize, b: usize
     let row = taken[a].row;
     taken[a].row = taken[b].row;
     taken[b].row = row;
-}
-
-/// Subtracts `L (L D)ᵀ` from `target`, which is column `j` from its diagonal down.
-fn subtract(l: &[f64], scaled: &[f64], size: usize, j: usize, target: &mut [f64]) {
-    let part = |k: usize| (scaled[k * size + j], &l[k * size + j..(k + 1) * size]);
-    let count = l.len() / size;
-    // Four columns at a time, so that each number of the target is read and written less often.
-    let fours = count - count % 4;
-    for k in (0..fours).step_by(4) {
-        let [(a, x), (b, y), (c, z), (d, w)] = [part(k), part(k + 1), part(k + 2), part(k + 3)];
-        let all = target.iter_mut().zip(x).zip(y).zip(z).zip(w);
-        for ((((t, x), y), z), w) in all {
-            *t -= a * x + b * y + c * z + d * w;
-        }
-    }
-    for k in fours..count {
-        let (a, x) = part(k);
-        for (t, x) in target.iter_mut().zip(x) {
-            *t -= a * x;
-        }
-    }
 }
 
 fn minmax(a: usize, b: usize) -> (usize, usize) {
