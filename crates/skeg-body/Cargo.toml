@@ -16,5 +16,9 @@ num-traits.workspace = true
 skeg.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+# Models that were written by hand, to compare with.
+skeg-lab-optimal.workspace = true
+
 [lints]
 workspace = true

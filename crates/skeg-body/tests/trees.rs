@@ -2,9 +2,16 @@
 
 mod common;
 
-use common::{Answers, link, vector};
-use skeg::nalgebra::{SVector, Vector3};
-use skeg_body::Tree;
+use common::{Answers, link, matrix, vector};
+use skeg::{
+    nalgebra::{Matrix3, Rotation3, SMatrix, SVector, Vector1, Vector2, Vector3, Vector4},
+    optimize::Slope,
+};
+use skeg_body::{Joint, Link, Tree};
+use skeg_lab_optimal::{
+    System,
+    systems::{Acrobot, CartPole},
+};
 
 /// A tree in some state, and the largest difference to Drake for each question.
 struct Case<const N: usize> {
@@ -69,4 +76,156 @@ fn gravity_is_the_only_thing_that_holding_counts() {
         let still = tree.torques(q, &SVector::zeros(), &SVector::zeros());
         assert!((still - tree.holding(q)).amax() < 1e-15);
     });
+}
+
+/// How far the mass matrix is off, and how far accelerations are from those that the torques were for.
+fn mass_and_accelerations<const N: usize>() -> [f64; 2] {
+    let mut worst = [0.0_f64; 2];
+    each::<N>(&answers(), |case, drake| {
+        let Case { tree, q, v, a } = case;
+        let (ours, right) = (tree.mass(q), matrix::<N, N>(&drake("mass")));
+        worst[0] = worst[0].max((ours - right).amax() / right.amax());
+        assert!((ours - ours.transpose()).amax() <= 0.0);
+        let back = tree.accelerations(q, v, &vector(&drake("torques")));
+        worst[1] = worst[1].max((back - a).amax());
+    });
+    worst
+}
+
+#[test]
+fn random_trees_weigh_the_same_as_in_drake() {
+    let worst = [
+        mass_and_accelerations::<1>(),
+        mass_and_accelerations::<2>(),
+        mass_and_accelerations::<5>(),
+        mass_and_accelerations::<12>(),
+    ];
+    println!("mass and accelerations are off by {worst:?}");
+    assert!(worst.iter().flatten().all(|off| *off < 1e-9), "{worst:?}");
+}
+
+/// A numerical derivative says the same as the slopes that numbers carry along.
+#[test]
+fn slopes_are_those_of_small_steps() {
+    const N: usize = 5;
+    each::<N>(&answers(), |case, drake| {
+        let Case { tree, q, v, .. } = case;
+        let torques = vector::<N>(&drake("torques"));
+        let start = [*q, *v, torques];
+        for which in 0..3 {
+            let numbers: [SVector<Slope<f64, N>, N>; 3] = core::array::from_fn(|i| {
+                if i == which {
+                    SVector::from(Slope::inputs(start[i].into()))
+                } else {
+                    start[i].map(Into::into)
+                }
+            });
+            let ours = tree.accelerations(&numbers[0], &numbers[1], &numbers[2]);
+            let ours = SMatrix::<f64, N, N>::from_fn(|i, j| ours[i].slopes[j]);
+            let step = 1e-5;
+            let mut right = SMatrix::<f64, N, N>::zeros();
+            for j in 0..N {
+                let moved = |by: f64| {
+                    let mut there = start;
+                    there[which][j] += by;
+                    tree.accelerations(&there[0], &there[1], &there[2])
+                };
+                right.set_column(j, &((moved(step) - moved(-step)) / (2.0 * step)));
+            }
+            let off = (ours - right).amax() / right.amax();
+            assert!(off < 1e-5, "{which}: {off}");
+        }
+    });
+}
+
+fn blank() -> Link<f64> {
+    Link {
+        parent: None,
+        joint: Joint::Hinge,
+        place: Vector3::zeros(),
+        turn: Rotation3::identity(),
+        mass: 0.0,
+        center: Vector3::zeros(),
+        inertia: Matrix3::zeros(),
+        rotor: 0.0,
+    }
+}
+
+/// Two models that somebody wrote down with pen and paper.
+#[test]
+fn a_robot_from_links_is_the_one_written_by_hand() {
+    // Both move in a plane, with x to the side and z up. At 0, a link hangs down along its own x axis, and with a small angle, it
+    // points a bit to the side.
+    let hanging = Rotation3::from_matrix_unchecked(Matrix3::new(
+        0.0, 1.0, 0.0, //
+        0.0, 0.0, -1.0, //
+        -1.0, 0.0, 0.0,
+    ));
+    // The own z axis of a cart points to the side.
+    let sideways = Rotation3::from_matrix_unchecked(Matrix3::new(
+        0.0, 0.0, 1.0, //
+        0.0, 1.0, 0.0, //
+        -1.0, 0.0, 0.0,
+    ));
+    let rod = |mass, center, inertia| Link {
+        mass,
+        center: Vector3::new(center, 0.0, 0.0),
+        inertia: Matrix3::from_diagonal(&Vector3::new(0.0, inertia, inertia)),
+        ..blank()
+    };
+
+    let acrobot = Acrobot::default();
+    let upper = Link {
+        turn: hanging,
+        ..rod(acrobot.mass[0], acrobot.center[0], acrobot.inertia[0])
+    };
+    let lower = Link {
+        parent: Some(0),
+        place: Vector3::new(acrobot.length, 0.0, 0.0),
+        ..rod(acrobot.mass[1], acrobot.center[1], acrobot.inertia[1])
+    };
+    let two_links = Tree::new([upper, lower]).unwrap();
+
+    let robot = CartPole::default();
+    let cart = Link {
+        joint: Joint::Slider,
+        turn: sideways,
+        mass: robot.cart,
+        ..blank()
+    };
+    let pole = Link {
+        parent: Some(0),
+        turn: sideways.inverse() * hanging,
+        ..rod(robot.pole, robot.length, 0.0)
+    };
+    let on_a_cart = Tree::new([cart, pole]).unwrap();
+
+    each::<12>(&answers(), |case, _| {
+        for k in 0..4 {
+            let q = Vector2::new(case.q[k], case.q[k + 4]);
+            let v = Vector2::new(case.v[k], case.v[k + 4]);
+            let (state, push) = (Vector4::new(q[0], q[1], v[0], v[1]), case.a[k]);
+            let right = |rates: Vector4<f64>| Vector2::new(rates[2], rates[3]);
+
+            let damped = -v.component_mul(&Vector2::from(acrobot.damping));
+            let ours = two_links.accelerations(&q, &v, &(damped + Vector2::new(0.0, push)));
+            let off = ours - right(acrobot.f(&state, &Vector1::new(push)));
+            assert!(off.amax() < 1e-9, "acrobot: {off}");
+
+            let ours = on_a_cart.accelerations(&q, &v, &Vector2::new(push, 0.0));
+            let off = ours - right(robot.f(&state, &Vector1::new(push)));
+            assert!(off.amax() < 1e-9, "cart-pole: {off}");
+        }
+    });
+}
+
+/// There is no answer to how fast nothing speeds up, but asking must not hurt.
+#[test]
+fn a_link_without_mass_gives_no_numbers_and_no_panic() {
+    let tree = Tree::new([blank()]).unwrap();
+    let still = Vector1::zeros();
+    for push in [0.0, 1.0] {
+        let acceleration = tree.accelerations(&still, &still, &Vector1::new(push));
+        assert!(!acceleration[0].is_finite());
+    }
 }

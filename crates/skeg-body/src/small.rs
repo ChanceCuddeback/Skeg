@@ -1,7 +1,7 @@
 //! Products of small matrices and vectors, for plain numbers and for those that carry slopes.
 
 use skeg::{
-    nalgebra::{Matrix3, Vector3},
+    nalgebra::{Matrix3, SMatrix, SVector, Vector3},
     optimize::Number,
     real::Real,
 };
@@ -27,4 +27,45 @@ pub(crate) fn back<S: Real, T: Number<S>>(matrix: &Matrix3<T>, x: &Vector3<T>) -
 /// `matrix * x`, for a matrix that never changes.
 pub(crate) fn fixed<S: Real, T: Number<S>>(matrix: &Matrix3<S>, x: &Vector3<T>) -> Vector3<T> {
     Vector3::from_fn(|i, _| x[0] * matrix[(i, 0)] + x[1] * matrix[(i, 1)] + x[2] * matrix[(i, 2)])
+}
+
+/// `turn * matrix * turn'`, for a symmetric matrix.
+pub(crate) fn turned<S: Real, T: Number<S>>(turn: &Matrix3<T>, matrix: &Matrix3<T>) -> Matrix3<T> {
+    let half = Matrix3::from_columns(&[0, 1, 2].map(|j| out(turn, &matrix.column(j).into_owned())));
+    Matrix3::from_fn(|i, j| {
+        half[(i, 0)] * turn[(j, 0)] + half[(i, 1)] * turn[(j, 1)] + half[(i, 2)] * turn[(j, 2)]
+    })
+}
+
+/// Solves `matrix * x = right` for a matrix that is symmetric and positive definite. Otherwise, the answer is not finite. (By a Cholesky
+/// factorization without roots, `L D L'`.)
+pub(crate) fn solve<S: Real, T: Number<S>, const N: usize>(
+    matrix: &SMatrix<T, N, N>,
+    right: &SVector<T, N>,
+) -> SVector<T, N> {
+    let (mut lower, mut pivots, mut x) = (*matrix, SVector::<T, N>::zeros(), *right);
+    for j in 0..N {
+        let mut pivot = lower[(j, j)];
+        for k in 0..j {
+            pivot -= lower[(j, k)] * lower[(j, k)] * pivots[k];
+        }
+        pivots[j] = pivot;
+        for i in j + 1..N {
+            let mut left = lower[(i, j)];
+            for k in 0..j {
+                left -= lower[(i, k)] * lower[(j, k)] * pivots[k];
+            }
+            lower[(i, j)] = left / pivot;
+            let below = lower[(i, j)] * x[j];
+            x[i] -= below;
+        }
+    }
+    for j in (0..N).rev() {
+        x[j] /= pivots[j];
+        for i in j + 1..N {
+            let above = lower[(i, j)] * x[i];
+            x[j] -= above;
+        }
+    }
+    x
 }

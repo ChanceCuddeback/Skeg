@@ -3,7 +3,7 @@
 #[path = "../../skeg-body/tests/common/mod.rs"]
 mod common;
 
-use common::{Answers, vector};
+use common::{Answers, matrix, vector};
 use skeg::nalgebra::{Matrix3, SVector, Vector3};
 use skeg_body::Tree;
 use skeg_ur::ur5e;
@@ -64,4 +64,24 @@ fn an_arm_that_is_stretched_out_is_heavy() {
     let right = SVector::from([0.0, -59.756, -18.439, 0.0, 0.0, 0.0]);
     let ours = arm().holding(&SVector::<f64, 6>::zeros());
     assert!((ours - right).amax() < 1e-3, "{ours}");
+}
+
+#[test]
+fn a_ur5e_weighs_the_same_as_in_drake() {
+    let mut worst = [0.0_f64; 3];
+    each(|Case { tree, q, v, a }, drake| {
+        let right = matrix::<6, 6>(&drake("mass"));
+        worst[0] = worst[0].max((tree.mass(q) - right).amax());
+        let torques = vector::<6>(&drake("torques"));
+        worst[1] = worst[1].max((tree.accelerations(q, v, &torques) - a).amax());
+        let rough = tree
+            .cast::<f32>()
+            .accelerations(&q.cast::<f32>(), &v.cast(), &torques.cast());
+        worst[2] = worst[2].max((rough.cast::<f64>() - a).amax());
+    });
+    println!("mass, accelerations and those in f32 are off by {worst:?}");
+    assert!(
+        worst[0] < 1e-9 && worst[1] < 1e-9 && worst[2] < 1e-3,
+        "{worst:?}"
+    );
 }
