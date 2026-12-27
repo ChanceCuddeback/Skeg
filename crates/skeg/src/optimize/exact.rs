@@ -675,6 +675,21 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const V: usize, co
         }
     }
 
+    /// The limits of a number in a step, first all inputs and then all outputs. After the end of the plan, gusts can do all that
+    /// they ever can.
+    fn ends(&self, step: usize, i: usize) -> (S, S) {
+        if step < H {
+            let (low, high, _) = self.limits(step * (M + C) + i);
+            return (low, high);
+        }
+        let ((low, high), room) = if i < M {
+            (self.task.inputs.ends(i), self.last_room.0[i])
+        } else {
+            (self.task.limits.ends(i - M), self.last_room.1[i - M])
+        };
+        (low + room, high - room)
+    }
+
     /// Starts from the limits that the last plan met.
     fn prepare(&mut self, from: &SVector<S, N>, gone: Option<usize>) {
         let work = &mut self.work;
@@ -1145,6 +1160,7 @@ where
     S: Real,
 {
     type Plan = SMatrix<S, M, H>;
+    const STEPS: usize = H;
 
     fn steps_in(&self, seconds: S) -> Option<usize> {
         let waited = self.run.map_or_else(S::zero, |run| run.waited) + seconds;
@@ -1171,13 +1187,19 @@ where
         (step < H).then(|| plan.column(step).into_owned())
     }
 
-    fn follow(&self, from: &SVector<S, N>, plan: &Self::Plan, slack: S) -> Option<SVector<S, N>> {
+    fn follow(
+        &self,
+        from: &SVector<S, N>,
+        plan: &Self::Plan,
+        steps: usize,
+        slack: S,
+    ) -> Option<SVector<S, N>> {
         let is_kept = |at: usize, value: S| {
             let (low, high, _) = self.limits(at);
             low - slack <= value && value <= high + slack
         };
         let mut state = *from;
-        for (k, input) in plan.column_iter().enumerate() {
+        for (k, input) in plan.column_iter().enumerate().take(steps) {
             let input = input.into_owned();
             state = self.after(&state, &input);
             let output = self.task.outputs * state;
@@ -1191,18 +1213,18 @@ where
         Some(state)
     }
 
-    fn brake(&self, input: SVector<S, M>) -> SVector<S, M> {
+    fn brake(&self, input: SVector<S, M>, step: usize) -> SVector<S, M> {
         SVector::from_fn(|i, _| {
-            let ((low, high), room) = (self.task.inputs.ends(i), self.last_room.0[i]);
-            FloatCore::max(FloatCore::min(input[i], high - room), low + room)
+            let (low, high) = self.ends(step, i);
+            FloatCore::max(FloatCore::min(input[i], high), low)
         })
     }
 
-    fn is_kept(&self, state: &SVector<S, N>, slack: S) -> bool {
+    fn is_kept(&self, state: &SVector<S, N>, step: usize, slack: S) -> bool {
         let output = self.task.outputs * state;
         (0..C).all(|i| {
-            let ((low, high), room) = (self.task.limits.ends(i), self.last_room.1[i] - slack);
-            low + room <= output[i] && output[i] <= high - room
+            let (low, high) = self.ends(step, M + i);
+            low - slack <= output[i] && output[i] <= high + slack
         })
     }
 

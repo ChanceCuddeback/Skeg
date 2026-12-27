@@ -238,6 +238,9 @@ pub trait Planner<S, const N: usize, const M: usize>:
     /// The inputs of a whole plan.
     type Plan: Copy + Debug + PartialEq;
 
+    /// How many steps a plan has.
+    const STEPS: usize;
+
     /// How many whole steps after the last plan it is in so many `seconds`, to the nearest one. `None` if that plan is
     /// over by then.
     fn steps_in(&self, seconds: S) -> Option<usize>;
@@ -254,14 +257,20 @@ pub trait Planner<S, const N: usize, const M: usize>:
     /// What a plan does in a step. `None` after its end.
     fn input_of(plan: &Self::Plan, step: usize) -> Option<SVector<S, M>>;
 
-    /// Where a plan ends from a state. `None` if it breaks a limit by more than `slack` on the way.
-    fn follow(&self, from: &SVector<S, N>, plan: &Self::Plan, slack: S) -> Option<SVector<S, N>>;
+    /// Where so many steps of a plan lead from a state. `None` if they break a limit by more than `slack` on the way.
+    fn follow(
+        &self,
+        from: &SVector<S, N>,
+        plan: &Self::Plan,
+        steps: usize,
+        slack: S,
+    ) -> Option<SVector<S, N>>;
 
-    /// The closest input that is allowed after the end of a plan.
-    fn brake(&self, input: SVector<S, M>) -> SVector<S, M>;
+    /// The closest input that is allowed in a step, also after the end of a plan.
+    fn brake(&self, input: SVector<S, M>, step: usize) -> SVector<S, M>;
 
-    /// Whether a state is allowed after the end of a plan. It may break a limit by `slack`.
-    fn is_kept(&self, state: &SVector<S, N>, slack: S) -> bool;
+    /// Whether a state is allowed right after a step, also after the end of a plan. It may break a limit by `slack`.
+    fn is_kept(&self, state: &SVector<S, N>, step: usize, slack: S) -> bool;
 
     /// Whether everything is allowed after the end of a plan that is close to a state and an input. `pushes` say how far the state
     /// and the input can be from there in a direction. A limit may be broken by `slack`.
@@ -405,9 +414,11 @@ impl<S: Real, const N: usize, const M: usize> Rest<S, N, M> {
 )]
 struct Backup<S, I, const N: usize, const M: usize> {
     plan: I,
+    /// It follows only so many steps of it, and then brakes.
+    steps: usize,
     /// Which step of it comes next.
     step: usize,
-    /// Where to stay after its end, and with which input.
+    /// Where to stay after that, and with which input.
     place: SVector<S, N>,
     hold: SVector<S, M>,
 }
@@ -512,16 +523,18 @@ where
     /// Always has a plan that it can follow, whatever the planner does.
     ///
     /// It checks each new plan: whether it keeps all limits, with at most `slack` beyond them, and whether the system can brake
-    /// after its end until it can stay somewhere forever. If so, it follows that plan. If not, it tries to mix it with the last one
-    /// that was fine. If nothing helps, for instance because the planner ran out of time, it follows that last one, and brakes
-    /// when that is over. So once [a plan was fine](Self::has_backup), all limits are kept from then on, up to `slack`.
+    /// after its end until it can stay somewhere forever. If not, half of the plan has to do, or a quarter, and so on: the next
+    /// step is the same. If not even that step is fine, for instance because the planner ran out of time, it goes on with
+    /// the last plan that was, and brakes when that is over. So once [a plan was fine](Self::has_backup), all limits are kept from
+    /// then on, up to `slack`. (That is the idea of a predictive safety filter, by Wabersich and Zeilinger, 2018.)
+    ///
+    /// If the planner has enough time, this changes nothing but the time that a step takes.
     ///
     /// There has to be some room around the place where it goes. A rocket that lands at the very tip of its
     /// [cone](super::sets::Cone) has none, so let it aim a bit higher.
     ///
     /// [`rescues`](Self::rescues) counts how often it had to follow an old plan. If that happens although the planner has
-    /// enough time, plan more steps, or allow more slack: about as much as the planner has tolerance, or some times more for a
-    /// `LinearMpc`.
+    /// enough time, allow more slack: about as much as the planner has tolerance, or some times more for a `LinearMpc`.
     #[must_use]
     pub const fn with_backup(mut self, rest: Rest<S, N, M>, slack: S) -> Self {
         self.check = Some((rest, slack));
@@ -575,53 +588,44 @@ where
             .all(|(off, most)| FloatCore::abs(*off) <= *most * real(1.001) + noise)
     }
 
-    /// A plan with a place to stay after it, if it keeps all limits forever from a state.
-    fn checked(&self, from: &SVector<S, N>, plan: P::Plan) -> Option<Backup<S, P::Plan, N, M>> {
+    /// A plan that keeps all limits forever if it follows so many steps of it and then brakes. If it can still get to `old`, a place
+    /// that was fine before, it goes there, and otherwise to the closest one.
+    fn checked(
+        &self,
+        from: &SVector<S, N>,
+        plan: P::Plan,
+        steps: usize,
+        old: Option<(SVector<S, N>, SVector<S, M>)>,
+    ) -> Option<Backup<S, P::Plan, N, M>> {
         let (rest, slack) = self.check.as_ref()?;
-        let end = self.planner.follow(from, &plan, *slack)?;
-        let after = self.planner.after(&end, &SVector::zeros());
-        let (place, hold) = rest.closest(&end, &after);
-        let backup = Backup {
-            plan,
-            step: 0,
-            place,
-            hold,
-        };
-        self.comes_to_rest(rest, &backup, end, *slack)
-            .then_some(backup)
+        let end = self.planner.follow(from, &plan, steps, *slack)?;
+        let closest = rest.closest(&end, &self.planner.after(&end, &SVector::zeros()));
+        old.into_iter()
+            .chain([closest])
+            .map(|(place, hold)| Backup {
+                plan,
+                steps,
+                step: 0,
+                place,
+                hold,
+            })
+            .find(|backup| self.comes_to_rest(rest, backup, end, *slack))
     }
 
-    /// As much of the new plan as is fine, mixed with the old one. If both keep all limits, every mixture does as well, because
-    /// no set here has a dent. But only a check can say whether it can brake after its end.
-    fn mixed(&self, run: &Run<S, P::Plan, N, M>) -> Option<Backup<S, P::Plan, N, M>> {
-        let new = self.planner.plan();
-        if let Some(checked) = self.checked(&run.from, new) {
-            return Some(checked);
+    /// The new plan, if its first step is fine. Nothing holds a plan back at its end, so it often gets to a limit too fast there.
+    /// Then only its first half counts, or a quarter, and so on.
+    fn accepted(&self, run: &Run<S, P::Plan, N, M>) -> Option<Backup<S, P::Plan, N, M>> {
+        let plan = self.planner.plan();
+        let old = run.backup.map(|backup| (backup.place, backup.hold));
+        let mut steps = P::STEPS;
+        while steps > 0 {
+            let checked = self.checked(&run.from, plan, steps, old);
+            if checked.is_some() {
+                return checked;
+            }
+            steps /= 2;
         }
-        // What the old plan does from here on, with its gain.
-        let (mut planned, mut backup) = run.planned.zip(run.backup)?;
-        let mut state = run.from;
-        let old = P::plan_of(|_| {
-            let input = self.next_input(&backup, &planned);
-            let corrected = input - self.tube.gain * (state - planned);
-            planned = self.planner.after(&planned, &input);
-            state = self.planner.after(&state, &corrected);
-            backup.step = backup.step.saturating_add(1);
-            corrected
-        });
-        // Halving the distance finds the largest of three shares that is fine.
-        let (mut best, mut share, mut step) = (None, real::<S>(0.5), real::<S>(0.25));
-        for _ in 0..2 {
-            let plan = P::plan_of(|k| {
-                let input = |plan| P::input_of(plan, k).unwrap_or_else(SVector::zeros);
-                input(&old) + (input(&new) - input(&old)) * share
-            });
-            let checked = self.checked(&run.from, plan);
-            share += if checked.is_some() { step } else { -step };
-            best = checked.or(best);
-            step *= real(0.5);
-        }
-        best
+        None
     }
 
     /// Whether it keeps all limits forever if it brakes from a state on.
@@ -646,8 +650,10 @@ where
                 return true;
             }
             // Not yet. So it brakes as hard as it may.
-            state = self.planner.after(&state, &self.braking(backup, &state));
-            if !self.planner.is_kept(&state, slack) {
+            let step = backup.steps + k;
+            let input = self.braking(backup, &state, step);
+            state = self.planner.after(&state, &input);
+            if !self.planner.is_kept(&state, step, slack) {
                 return false;
             }
         }
@@ -660,13 +666,20 @@ where
         backup: &Backup<S, P::Plan, N, M>,
         planned: &SVector<S, N>,
     ) -> SVector<S, M> {
-        P::input_of(&backup.plan, backup.step).unwrap_or_else(|| self.braking(backup, planned))
+        P::input_of(&backup.plan, backup.step)
+            .filter(|_| backup.step < backup.steps)
+            .unwrap_or_else(|| self.braking(backup, planned, backup.step))
     }
 
     /// The same after its end.
-    fn braking(&self, backup: &Backup<S, P::Plan, N, M>, planned: &SVector<S, N>) -> SVector<S, M> {
+    fn braking(
+        &self,
+        backup: &Backup<S, P::Plan, N, M>,
+        planned: &SVector<S, N>,
+        step: usize,
+    ) -> SVector<S, M> {
         let input = backup.hold - self.tube.gain * (planned - backup.place);
-        self.planner.brake(input)
+        self.planner.brake(input, step)
     }
 }
 
@@ -736,12 +749,11 @@ where
         if !self.planner.begin(&from, time) {
             return false;
         }
-        let gone = steps.filter(|_| planned.is_some());
         self.run = Some(Run {
             real: *state,
             from,
             planned,
-            backup: self.backup.zip(gone).map(|(backup, gone)| Backup {
+            backup: self.backup.zip(steps).map(|(backup, gone)| Backup {
                 step: backup.step.saturating_add(gone),
                 ..backup
             }),
@@ -759,7 +771,7 @@ where
         };
         self.run = None;
 
-        let checked = decision.and(self.check).and_then(|_| self.mixed(&run));
+        let checked = decision.and(self.check).and_then(|_| self.accepted(&run));
         let old = run.planned.zip(run.backup).filter(|_| checked.is_none());
         let (planned, mut decision) = if let Some((planned, backup)) = old {
             self.rescues = self.rescues.saturating_add(1);
@@ -969,13 +981,81 @@ where
 
 #[cfg(test)]
 mod tests {
-    use nalgebra::{Matrix1, Matrix2, SMatrix, SVector, Vector2};
+    use nalgebra::{Matrix1, Matrix2, RowSVector, RowVector2, SMatrix, SVector, Vector2};
 
-    use super::Rest;
+    use super::{Planner, Rest, Tube, TubeMpc};
     use crate::{
         design::{lqr, sample},
-        optimize::{linear::LinearTask, sets::Everything},
+        optimize::{
+            exact::ExactMpc,
+            linear::{LinearMpc, LinearTask},
+            sets::{Everything, Range},
+        },
     };
+
+    /// Whether a cart with a wall at 1 m may follow a plan from rest at a place, and stop after it: with a `LinearMpc`, with an
+    /// `ExactMpc`, and with one that has a tube.
+    fn verdicts(place: f64, plan: RowSVector<f64, 10>) -> [bool; 3] {
+        let rates = Matrix2::new(0.0, 1.0, 0.0, 0.0);
+        let model = sample(&rates, &Vector2::new(0.0, 1.0), 0.1);
+        let (error, effort) = (Matrix2::identity(), Matrix1::new(0.1));
+        let push = Range::within(2.0);
+        let gain = lqr(&model, &error, &effort).unwrap();
+        let task = LinearTask::new(model, error, effort, push)
+            .unwrap()
+            .with_outputs(RowVector2::new(1.0, 0.0), Range::within(1.0));
+        let tube = Tube::new(model, gain, model.input * 0.2).unwrap();
+        let rest = Rest::new(&task, gain).unwrap();
+        let exact = ExactMpc::<f64, 2, 1, 10, 20, 1>::new(task, 0.1).unwrap();
+        let spread = LinearMpc::<f64, 2, 1, 10, 1>::new(task, 0.1).unwrap();
+        let from = Vector2::new(place, 0.0);
+        [
+            is_fine(spread, tube, push, rest, &from, plan),
+            is_fine(exact, tube, push, rest, &from, plan),
+            is_fine(
+                exact.with_tube(&tube).unwrap(),
+                tube,
+                push,
+                rest,
+                &from,
+                plan,
+            ),
+        ]
+    }
+
+    fn is_fine<P: Planner<f64, 2, 1>>(
+        planner: P,
+        tube: Tube<f64, 2, 1, 1>,
+        allowed: Range<f64, 1>,
+        rest: Rest<f64, 2, 1>,
+        from: &Vector2<f64>,
+        plan: RowSVector<f64, 10>,
+    ) -> bool {
+        let control = TubeMpc::new(planner, tube, allowed).with_backup(rest, 1e-9);
+        control
+            .checked(from, P::plan_of(|k| Matrix1::new(plan[k])), 10, None)
+            .is_some()
+    }
+
+    #[test]
+    fn a_plan_that_breaks_a_limit_is_refused() {
+        // Forward and back again. With all it has, the cart gets about 0.5 m far in a second.
+        let there =
+            |push: f64| RowSVector::<f64, 10>::from_fn(|_, k| if k < 5 { push } else { -push });
+        assert_eq!(verdicts(0.0, there(0.0)), [true; 3]);
+        assert_eq!(verdicts(0.0, there(1.0)), [true; 3]);
+        // This is the strongest push, and leaves nothing to answer gusts with.
+        assert_eq!(verdicts(0.0, there(2.0)), [true, true, false]);
+        // Too strong for a single step in the middle.
+        let mut strong = there(1.0);
+        strong[3] = 2.01;
+        assert_eq!(verdicts(0.0, strong), [false; 3]);
+        // This gets 0.09 m closer to the wall, and is on its way back at the end.
+        let nod = RowSVector::from_fn(|_, k| if k < 3 { 1.0 } else { -1.0 });
+        assert_eq!(verdicts(0.8, nod), [true; 3]);
+        assert_eq!(verdicts(0.9, nod), [true, true, false]);
+        assert_eq!(verdicts(0.95, nod), [false; 3]);
+    }
 
     /// `root * error` gets shorter in each step, and says how far a state can be off in any direction.
     #[test]

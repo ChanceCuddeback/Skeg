@@ -135,14 +135,13 @@ fn a_cart_in_gusts_does_the_same_as_with_clarabel() {
     println!("cart: off by {off:.1e}");
     assert!(off < 1e-5, "{off}");
     assert_eq!(plain.surprises(), 0);
-    // The target is behind the wall, so most plans end too fast for a backup. It slows down earlier, but it gets there.
+    // With a backup, it is the same run, although the target is behind the wall.
     let rest = Rest::new(&task, gain).unwrap();
     let mut safe = control.with_backup(rest, 1e-6);
     let off = replay::<_, 2, 1, 1, 50>(&known, "cart", &model, &mut safe, 0.1);
-    let rescues = safe.rescues();
-    println!("with a backup, by {off:.1e}, with {rescues} rescues");
-    assert!(safe.has_backup() && safe.surprises() == 0);
-    assert!(off < 0.35, "{off}");
+    println!("with a backup: off by {off:.1e}");
+    assert!(off < 1e-5, "{off}");
+    assert!(safe.has_backup() && safe.surprises() == 0 && safe.rescues() == 0);
 }
 
 /// The same gusts with a tube that grows. Each plan starts from the real state.
@@ -322,6 +321,46 @@ fn the_worst_gusts_reach_the_wall_and_no_further() {
     assert!(grown.1 > fixed.1, "{grown:?}");
 }
 
+/// If the planner has enough time, a backup changes nothing, however close the wall is.
+#[test]
+fn a_backup_that_nobody_needs_does_not_get_in_the_way() {
+    const GUST: f64 = 0.2;
+    let tube = cart_tube(GUST);
+    let worst = worst_gusts(&tube, 50);
+    let rest = Rest::new(&cart_task(), *tube.gain()).unwrap().cast();
+    let grown = planner(cart_task()).with_tube(&tube.cast()).unwrap();
+    let grown = TubeMpc::new(grown, tube.cast(), Range::within(2.0));
+    for name in ["fixed", "growing"] {
+        let plain = if name == "fixed" {
+            careful(GUST)
+        } else {
+            grown
+        };
+        let mut most = 0.0_f64;
+        for seed in 0..10_u64 {
+            let (mut plain, mut safe) = (plain, plain.with_backup(rest, 1e-3));
+            let (mut rng, mut state) = (Rng(seed + 1), Vector2::<f64>::zeros());
+            for k in 0..700 {
+                let gust = match (k as u64 / 50 + seed) % 4 {
+                    0 => rng.normal().clamp(-1.0, 1.0),
+                    1 => worst[k % 50],
+                    2 => -worst[k % 50],
+                    _ => rng.normal().signum(),
+                };
+                let time = Elapsed::seconds(if k == 0 { 0.0 } else { DT as f32 });
+                let input = safe.step(&state.cast(), time).unwrap().input[0];
+                let right = plain.step(&state.cast(), time).unwrap().input[0];
+                assert!((input - right).abs() < 1e-5, "{name}, {k}: {input} {right}");
+                state = cart().transition * state + cart().input * (f64::from(input) + GUST * gust);
+                most = most.max(state[0]);
+            }
+            assert!(safe.has_backup() && safe.rescues() == 0 && safe.surprises() == 0);
+        }
+        println!("{name}: {most} m at most");
+        assert!(most <= 1.0 + 1e-5 && most > 0.99, "{name}: {most}");
+    }
+}
+
 /// How a cart does if its planner has hardly any time.
 #[derive(Debug, Default)]
 struct Starved {
@@ -433,7 +472,7 @@ fn a_starved_planner_breaks_no_limit() {
         ];
         for (name, without, with) in runs {
             println!("  {name}: {without:.3?} without, {with:.3?} with a backup");
-            assert!(with.late > 500 && with.rescues > 500, "{name}");
+            assert!(with.late > 500, "{name}");
             // The slack, and some rounding.
             assert!(with.furthest <= 1.0011, "{name}: {with:?}");
             broken = broken.max(without.furthest);
@@ -442,16 +481,6 @@ fn a_starved_planner_breaks_no_limit() {
     assert!(
         broken > 1.5,
         "it is no problem without a backup either: {broken}"
-    );
-
-    // With enough time, a backup changes nothing.
-    let (without, with) = (
-        starve(fixed, 1000, aim),
-        starve(fixed.with_backup(rest, 1e-3), 1000, aim),
-    );
-    assert!(
-        (without.error - with.error).abs() < 1e-3,
-        "{without:?} {with:?}"
     );
 }
 
@@ -526,9 +555,9 @@ fn a_starved_rocket_stays_in_its_cone() {
         // The slack.
         assert!(with.0 <= 0.01, "{with:?}");
         if portions == 0 {
-            assert!(without.0 > 0.1 && with.2 > 100, "{without:?} {with:?}");
+            assert!(without.0 > 0.1 && with.2 >= 10, "{without:?} {with:?}");
         }
-        assert!(with.1 < 2.0, "it does not land: {with:?}");
+        assert!(with.1 < 0.5, "it does not land: {with:?}");
     }
 }
 

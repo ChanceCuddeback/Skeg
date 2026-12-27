@@ -1024,6 +1024,7 @@ where
     Y: Shrink<S, C, Output: Set<S, C>> + Copy,
 {
     type Plan = SMatrix<S, M, H>;
+    const STEPS: usize = H;
 
     fn steps_in(&self, seconds: S) -> Option<usize> {
         let waited = self.run.map_or_else(S::zero, |run| run.waited) + seconds;
@@ -1050,9 +1051,15 @@ where
         (step < H).then(|| plan.column(step).into_owned())
     }
 
-    fn follow(&self, from: &SVector<S, N>, plan: &Self::Plan, slack: S) -> Option<SVector<S, N>> {
+    fn follow(
+        &self,
+        from: &SVector<S, N>,
+        plan: &Self::Plan,
+        steps: usize,
+        slack: S,
+    ) -> Option<SVector<S, N>> {
         let mut state = *from;
-        for input in plan.column_iter() {
+        for input in plan.column_iter().take(steps) {
             let input = input.into_owned();
             state = self.next(&state, &input);
             let is_fine = is_near(&self.task.inputs, &input, slack)
@@ -1064,12 +1071,12 @@ where
         all_finite(&state).then_some(state)
     }
 
-    fn brake(&self, mut input: SVector<S, M>) -> SVector<S, M> {
+    fn brake(&self, mut input: SVector<S, M>, _: usize) -> SVector<S, M> {
         self.task.inputs.project(&mut input);
         input
     }
 
-    fn is_kept(&self, state: &SVector<S, N>, slack: S) -> bool {
+    fn is_kept(&self, state: &SVector<S, N>, _: usize, slack: S) -> bool {
         is_near(&self.task.limits, &(self.task.outputs * state), slack)
     }
 
