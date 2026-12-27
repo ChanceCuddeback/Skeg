@@ -152,6 +152,22 @@ fn a_growing_tube_does_the_same_as_with_clarabel() {
     assert!(off < 1e-5, "{off}");
     let strong = Tube::<f64, 2, 1, 1>::new(model, gain, model.input * 3.0).unwrap();
     assert!(planner.with_tube(&strong).is_err());
+
+    // It makes no difference whether it learns about the tube before or after the cast.
+    let start = Vector2::new(0.95_f32, 0.02);
+    let mut before = planner.with_tube(&tube).unwrap().cast::<f32>();
+    let mut after = planner.cast::<f32>().with_tube(&tube.cast()).unwrap();
+    let (before, after) = (
+        before.step(&start, Elapsed::START).unwrap().input,
+        after.step(&start, Elapsed::START).unwrap().input,
+    );
+    let without = planner
+        .cast::<f32>()
+        .step(&start, Elapsed::START)
+        .unwrap()
+        .input;
+    assert!((before - after).amax() < 1e-4, "{before} {after}");
+    assert!((before - without).amax() > 0.01, "{before} {without}");
 }
 
 #[test]
@@ -320,6 +336,22 @@ fn a_surprise_starts_a_new_plan() {
     assert_eq!(control.surprises(), 1);
 }
 
+/// Not every error that is as large as it can be along each axis can really happen. If it does, the input would be too
+/// strong.
+#[test]
+fn an_input_is_never_too_strong() {
+    let mut control = careful(0.2);
+    let start = Vector2::new(-0.9_f32, 0.0);
+    let first = control.step(&start, Elapsed::START).unwrap().input;
+    let once = cart().transition.cast::<f32>() * start + cart().input.cast::<f32>() * first;
+    let off = control.tube().bounds() * 0.99;
+    let dt = Elapsed::seconds(DT as f32);
+    let decision = control.step(&(once - off), dt).unwrap();
+    let wish = control.planner().inputs()[0] + (control.tube().gain() * off)[0];
+    assert!(wish > 2.01 && control.surprises() == 0, "{wish}");
+    assert!((decision.input[0] - 2.0).abs() < 1e-9);
+}
+
 /// The plan moves on with the clock, also if a step was missed or a plan was not finished.
 #[test]
 fn it_follows_the_clock() {
@@ -450,6 +482,11 @@ fn a_smaller_set_leaves_room_for_every_push() {
         rest: Range::within(0.5),
     };
     assert!(check(&both, &pushes, 0.05));
+    // Each part gets the room for its own numbers: 0.02 + 0.06 for the last one.
+    let small = both.shrink(&|along: &Vector3<f64>| (along.transpose() * pushes).lp_norm(1));
+    let mut edge = Vector3::new(0.0, 0.0, 9.0);
+    small.unwrap().project(&mut edge);
+    assert!((edge[2] - 0.42).abs() < 1e-12, "{edge}");
     let strong = |along: &Vector3<f64>| along.lp_norm(1) * 2.0;
     assert!(Ball { center, radius }.shrink(&strong).is_none());
     assert!(RoundCone { slope, radius }.shrink(&strong).is_none());
