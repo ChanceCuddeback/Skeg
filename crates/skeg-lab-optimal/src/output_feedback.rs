@@ -627,7 +627,7 @@ impl<Y, V, const N: usize, const M: usize> NoisyTask<Y, V, N, M> {
 
 #[cfg(test)]
 mod tests {
-    use nalgebra::{Matrix1, Matrix1x3, Matrix3, Vector1, Vector2, Vector3};
+    use nalgebra::{Matrix1, Matrix1x3, Matrix2, Matrix3, Vector1, Vector2, Vector3};
 
     use super::*;
     use crate::systems::DoubleIntegrator;
@@ -700,5 +700,64 @@ mod tests {
         // One round that finds it, and one that finds out that it was enough.
         assert!(plan.iterations <= 2, "{}", plan.iterations);
         assert!(plan.spread[30][(0, 0)] > 0.0);
+    }
+
+    /// Gusts that grow with the speed.
+    struct Gusts;
+    impl Noise<2, 1, 1> for Gusts {
+        fn channels<S: Real, T: Number<S>>(
+            &self,
+            x: &SVector<T, 2>,
+            _: &SVector<T, 1>,
+        ) -> SMatrix<T, 2, 1> {
+            Vector2::new(T::zero(), x[1] * T::constant(1.5))
+        }
+    }
+
+    #[test]
+    fn no_gain_is_better_if_noise_grows_with_the_state() {
+        let (dt, count) = (0.1, 10);
+        let task = NoisyTask {
+            system: DoubleIntegrator,
+            noise: Gusts,
+            cost: Cost::new(SMatrix::identity(), Matrix1::new(0.1)),
+            end: SMatrix::identity() * 10.0,
+            goal: Vector2::zeros(),
+            dt,
+        };
+        let start = Vector2::new(1.0, 0.0);
+        let plan = task.plan(&start, &SMatrix::zeros(), &vec![Vector1::zeros(); count]);
+
+        // The average cost of `u = −K x`, from the exact average of x xᵀ.
+        let a = Matrix2::new(1.0, dt, 0.0, 1.0);
+        let b = Vector2::new(0.5 * dt * dt, dt);
+        let cost = |gains: &[SMatrix<f64, 1, 2>]| {
+            let mut square = start * start.transpose();
+            let mut sum = 0.0;
+            for gain in gains {
+                sum += dt * (square + gain.transpose() * gain * square * 0.1).trace();
+                let gust = 1.5 * 1.5 * dt * square[(1, 1)];
+                let closed = a - b * gain;
+                square = closed * square * closed.transpose();
+                square[(1, 1)] += gust;
+            }
+            sum + 10.0 * square.trace()
+        };
+        let best = cost(&plan.gains);
+        assert!(
+            (plan.cost / best - 1.0).abs() < 1e-9,
+            "{} {best}",
+            plan.cost
+        );
+        for k in 0..count {
+            for i in 0..2 {
+                for change in [-0.02, 0.02] {
+                    let mut gains = plan.gains.clone();
+                    gains[k][i] += change;
+                    // From rest at the start, the gain of the speed does nothing.
+                    assert!(cost(&gains) > best || (k, i) == (0, 1), "{k} {i} {change}");
+                }
+            }
+        }
     }
 }

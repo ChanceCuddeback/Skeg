@@ -931,6 +931,52 @@ mod tests {
         assert!((a[0] - rates[1]).abs() < 1e-12);
     }
 
+    #[test]
+    fn energy_shows_the_damping() {
+        let truth = Vector3::new(0.25, 0.1, 4.905);
+        let model = Pendulum::default();
+        let dt = 0.002;
+        let mut record = Record {
+            dt,
+            q: vec![],
+            v: vec![],
+            u: vec![],
+        };
+        let mut x = Vector2::new(2.0, 0.0);
+        for k in 0..2000 {
+            let u = Vector1::new((f64::from(k) * dt * 3.0).sin());
+            record.q.push(Vector1::new(x[0]));
+            record.v.push(Vector1::new(x[1]));
+            record.u.push(u);
+            x = model.step(&x, &u, dt);
+        }
+        let found = fit(&energy_rows(&PendulumForces, &record, 100)).unwrap();
+        let gap = (found.parameters - truth).component_div(&truth).amax();
+        assert!(gap < 1e-4, "{gap}: {}", found.parameters);
+    }
+
+    #[test]
+    fn old_equations_count_less_and_less() {
+        let memory = 10.0;
+        let keep = 1.0 - 1.0 / memory;
+        let (guess, doubt) = (Vector2::new(0.3, -0.2), Vector2::new(4.0, 9.0));
+        let mut online = Recursive::new(guess, doubt, memory);
+        // The same by definition: a sum of squares, in which everything old shrinks by `keep` each time.
+        let mut square = SMatrix::<f64, 2, 2>::from_diagonal(&doubt.map(|d| 1.0 / d));
+        let mut right = square * guess;
+        for k in 0..40 {
+            let row = RowSVector::<f64, 2>::new(1.0, (f64::from(k) * 0.7).sin());
+            // The truth moves, so forgetting matters.
+            let value = (row * Vector2::new(1.0 + 0.1 * f64::from(k), 2.0))[0];
+            online.update(&row, value).unwrap();
+            square = square * keep + row.transpose() * row;
+            right = right * keep + row.transpose() * value;
+        }
+        let covariance = square.try_inverse().unwrap();
+        assert!((online.parameters() - covariance * right).amax() < 1e-9);
+        assert!((online.doubt() - covariance).amax() < 1e-9);
+    }
+
     /// `Ṁ − 2 C` is antisymmetric, or [`Adaptive`] has no proof.
     fn check_whirl<const D: usize, const P: usize>(
         mechanism: &impl Forces<D, P>,
