@@ -8662,7 +8662,6 @@ name = "ua-dp"
 version = "0.1.1"
 dependencies = [
  "anyhow",
- "rand 0.10.5",
  "skeg",
  "skeg-lab-core",
  "skeg-lab-examples",
@@ -8677,7 +8676,6 @@ dependencies = [
  "anyhow",
  "rand 0.10.5",
  "skeg",
- "skeg-lab-core",
  "skeg-lab-examples",
  "skeg-lab-optimal",
  "skeg-lab-plot",
@@ -8742,7 +8740,6 @@ dependencies = [
  "anyhow",
  "rand 0.10.5",
  "skeg",
- "skeg-lab-core",
  "skeg-lab-examples",
  "skeg-lab-optimal",
  "skeg-lab-plot",
@@ -8768,7 +8765,6 @@ dependencies = [
  "anyhow",
  "rand 0.10.5",
  "skeg",
- "skeg-lab-core",
  "skeg-lab-examples",
  "skeg-lab-optimal",
  "skeg-lab-plot",
@@ -8779,9 +8775,7 @@ name = "ua-trajopt"
 version = "0.1.1"
 dependencies = [
  "anyhow",
- "rand 0.10.5",
  "skeg",
- "skeg-lab-core",
  "skeg-lab-examples",
  "skeg-lab-optimal",
  "skeg-lab-plot",

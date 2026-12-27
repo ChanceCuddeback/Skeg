@@ -8,7 +8,6 @@ publish = false
 
 [dependencies]
 skeg.workspace = true
-skeg-lab-core.workspace = true
 skeg-lab-optimal.workspace = true
 skeg-lab-plot.workspace = true
 skeg-lab-examples = { path = "../common" }
