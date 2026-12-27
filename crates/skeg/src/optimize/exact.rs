@@ -109,7 +109,7 @@ impl<S: Real, const V: usize> ExactMpcState<S, V> {
 /// turn at a time.
 ///
 /// It keeps about `2 V² + 2 V N` numbers, and some more. For 12 states, 4 inputs and 20 steps, that is 69 kB in
-/// `f32`. If that is too much, take a [`LinearMpc`](super::linear::LinearMpc), which needs 11 kB for that.
+/// `f32`. If that is too much, take a [`LinearMpc`](super::linear::LinearMpc), which needs 19 kB for that.
 ///
 /// # What it cannot do
 ///

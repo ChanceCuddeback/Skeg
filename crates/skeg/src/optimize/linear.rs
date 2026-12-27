@@ -28,9 +28,9 @@
 //! The next problem is almost the same as the last one, so it starts from the last plan and its prices, and
 //! often needs only a few rounds.
 //!
-//! Sometimes a limit is expensive to keep, or there is no way to keep it. Its price then has far to go, and gets there in tiny
-//! steps. If a plan takes long and that is why, the weight of just that limit grows. That takes new gains, which is about as much
-//! work as SHIFTCOST rounds.
+//! Sometimes a limit is expensive to keep, or there is no way to keep it. Its price then has far to go, and gets there in
+//! tiny steps. If that is why a plan takes long, the weight of just that limit grows. This needs new gains, which take
+//! about as long as 5 rounds.
 //!
 //! ```
 //! use skeg::{Controller, Elapsed, design::{DesignError, sample}};
@@ -249,8 +249,8 @@ fn moved_on<S: Real, const R: usize, const H: usize>(
 /// numbers are. So measure one on your chip, and set [`with_rounds`](Self::with_rounds). It is also
 /// [`Anytime`], one round at a time.
 ///
-/// It keeps `H` gains of `M` by `N` and as many matrices of `M` by `M`, and about 10 numbers for each input
-/// and state of each step.
+/// It keeps `2 H` gains of `M` by `N` and as many matrices of `M` by `M`, and about 10 numbers for each input
+/// and state of each step. For 12 states, 4 inputs and 20 steps, that is 19 kB in `f32`.
 ///
 /// # Precision
 ///
@@ -379,7 +379,7 @@ const LOOK: u32 = 15;
 const LOOK_AGAIN: u32 = 5;
 
 /// New gains take so many portions.
-const SHIFT: u32 = 4;
+const SHIFT: u32 = 5;
 
 /// By how much a weight grows at once.
 const RAISE: f64 = 10.0;
@@ -510,7 +510,8 @@ where
     /// textbooks). It has no influence on the best plan, only on how fast it is found.
     ///
     /// [`new`](Self::new) chooses them so that it works well for most tasks. If yours takes long, try 3 times
-    /// more and less. It computes all gains again.
+    /// more and less. It computes all gains again. These are the weights that each plan starts with. If a limit needs a larger
+    /// one, it finds that out by itself.
     ///
     /// Numbers that depend on each other, such as those of a [cone](super::sets::Cone), have to count the same. It
     /// takes the geometric mean of the least and the largest weight for them.
@@ -689,7 +690,8 @@ where
     ///
     /// For limits on the inputs alone, the best choice is known: the geometric mean of the least and the
     /// most curved direction of the cost (Ghadimi, Teixeira, Shames and Johansson, 2015). The least one is
-    /// about the effort itself. For an output, it takes the curvature that is left if all inputs do their best to
+    /// about the effort itself. That is for the worst case, though. Most limits are not in the way, and then
+    /// a fifth of it takes fewer rounds. For an output, it takes the curvature that is left if all inputs do their best to
     /// move it.
     fn good_weights(&self) -> (SVector<S, M>, SVector<S, C>) {
         let Sampled { transition, input } = &self.task.model;

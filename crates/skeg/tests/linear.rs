@@ -15,6 +15,7 @@ use skeg::{
     nalgebra::{Matrix1, Matrix2, RowVector2, SMatrix, SVector, Vector1, Vector2},
     optimize::{
         Status,
+        exact::ExactMpc,
         linear::{LinearMpc, LinearTask},
         sets::Range,
     },
@@ -378,4 +379,93 @@ fn gains_survive_single_precision() {
     check::<2>(0.001);
     check::<4>(0.1);
     check::<4>(0.001);
+}
+
+/// Random systems with limits everywhere, in gusts. Some limits cannot be kept, and some inputs are too weak. Each plan in
+/// `f32` has to be nearly the one of the exact solver in `f64`.
+#[test]
+fn hard_plans_are_nearly_the_best_ones_too() {
+    const RANGE: f64 = 0.2;
+    const PRICE: f64 = 300.0;
+    let (mut plans, mut long, mut late, mut far) = (0, 0, 0, 0);
+    let mut worst = 0.0_f64;
+    for seed in 0..12 {
+        let mut rng = Rng(100 + seed);
+        let grow = 1.02 - 0.04 * (seed % 3) as f64;
+        let model = Sampled {
+            transition: SMatrix::<f64, 4, 4>::from_fn(|i, j| {
+                if i == j { grow } else { 0.03 * rng.normal() }
+            }),
+            input: SMatrix::<f64, 4, 2>::from_fn(|_, _| 0.1 * rng.normal()),
+        };
+        let effort = SMatrix::identity() * [0.1, 1.0, 0.01][seed as usize / 3 % 3];
+        let task = LinearTask::new(model, SMatrix::identity(), effort, Range::within(1.0))
+            .unwrap()
+            .with_outputs(SMatrix::<f64, 2, 4>::identity(), Range::within(RANGE));
+        let design = LinearMpc::<f64, 4, 2, 15, 2>::new(task, 0.1).unwrap();
+        let mut control = design.with_price(PRICE).cast::<f32>().with_rounds(1000);
+        let mut exact = ExactMpc::<f64, 4, 2, 15, 60, 2>::new(task, 0.1)
+            .unwrap()
+            .with_price(PRICE)
+            .with_tolerance(1e-9)
+            .with_rounds(5000);
+        let mut x = SVector::<f64, 4>::zeros();
+        for k in 0..150 {
+            let decision = control.step(&x.cast(), Elapsed::seconds(0.1)).unwrap();
+            let best = exact.step(&x, Elapsed::seconds(0.1)).unwrap();
+            assert_ne!(best.status, Status::OutOfTime);
+            plans += 1;
+            long += u32::from(decision.passes > 60);
+            if decision.status == Status::OutOfTime {
+                late += 1;
+            } else {
+                let off = (decision.input.cast::<f64>() - best.input).amax();
+                far += u32::from(off > 0.02);
+                worst = worst.max(off);
+            }
+            let size = if k % 25 == 0 { 0.08 } else { 0.003 };
+            x = model.transition * x
+                + model.input * best.input
+                + SVector::from_fn(|_, _| size * rng.normal());
+        }
+    }
+    println!(
+        "{plans} plans, {long} of them long, {late} late, {far} far off, at most by {worst:.1e}"
+    );
+    assert!(long > 50, "they are too easy");
+    assert!(late <= plans / 500 && far <= plans / 200 && worst < 0.1);
+}
+
+/// Systems that grow fast and have a weak input. Some of their limits are hopeless, and the weights for them get so large
+/// that `f32` has no digits left for new gains. There has to be a plan nevertheless, with inputs that are allowed.
+#[test]
+fn hopeless_systems_still_get_a_plan() {
+    let mut stuck = 0;
+    for seed in 0..60 {
+        let mut rng = Rng(500 + seed);
+        let model = Sampled {
+            transition: Matrix2::new(1.02, 0.05 * rng.normal(), 0.05 * rng.normal(), 1.02),
+            input: Vector2::new(0.1 * rng.normal(), 0.1 * rng.normal()),
+        };
+        let effort = Matrix1::new(0.1);
+        let task = LinearTask::new(model, Matrix2::identity(), effort, Range::within(1.0));
+        let Ok(task) = task else {
+            continue;
+        };
+        let task = task.with_outputs(RowVector2::new(1.0, 0.0), Range::within(0.2));
+        let design = LinearMpc::<f64, 2, 1, 20, 1>::new(task, 0.1).unwrap();
+        let mut control = design.with_price(300.0).cast::<f32>().with_rounds(300);
+        let mut x = Vector2::zeros();
+        for k in 0..40 {
+            let decision = control.step(&x, Elapsed::seconds(0.1)).expect("a plan");
+            assert!(decision.input[0].abs() <= 1.0);
+            stuck += u32::from(decision.status != Status::Solved);
+            let size = if k % 10 == 0 { 0.3 } else { 0.01 };
+            x = model.transition.cast() * x
+                + model.input.cast() * decision.input
+                + Vector2::from_fn(|_, _| (size * rng.normal()) as f32);
+        }
+    }
+    println!("{stuck} plans were stuck or late");
+    assert!(stuck > 100, "they are not hopeless enough");
 }

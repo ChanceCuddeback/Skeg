@@ -110,6 +110,11 @@ write("rocket1", **rocket((-6, 6, 10, 3, 0, -5), 0.35, 13.0, 1.0))
 outside = rocket((9, 0, 8, 1, 0, -3), 0.3, 14.0, 0.7)
 assert solve(outside) is None, "it should be impossible"
 write("outside", **outside, price=300.0)
+# A gust has pushed it almost out of the cone, and the engine is already at both of its limits. The best plan leaves the
+# cone by millimeters and pays the full price for it.
+gust = rocket((3.87432432, -1.51751828, 6.43849659, -1.10967171, 0.14618185, -5.99506473), 0.3, 14.0, 0.8)
+assert solve(gust) is None, "it should be impossible"
+write("gust", **gust, price=1000.0)
 
 
 def body(start, friction, height, h=15, dt=0.05):
