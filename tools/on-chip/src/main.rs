@@ -17,7 +17,7 @@ use skeg::{
         ilqr::Ilqr,
         linear::{LinearMpc, LinearTask},
         sets::{Cast, Cone, Range, RoundCone, Set},
-        tube::{Careful, Tube, TubeMpc},
+        tube::{Careful, Rest, Tube, TubeMpc},
     },
     real::{Real, real},
     sim::rk4,
@@ -211,37 +211,41 @@ extern "C" fn cone_rocket(steps: u32, rounds: u32) {
     land(cone_control(rounds), steps);
 }
 
-/// The same, but each portion of the work counts as a step.
-#[unsafe(no_mangle)]
-extern "C" fn cone_portions(steps: u32, rounds: u32) {
-    struct Portions<C>(C);
+/// Each portion of the work counts as a step.
+struct Portions<C>(C);
 
-    impl<C: Anytime<Scalar = f32, Output = Decision<f32, 3>>> Controller for Portions<C> {
-        type Scalar = f32;
-        type Input = C::Input;
-        type Output = Decision<f32, 3>;
-        type State = ();
+impl<C: Anytime<Scalar = f32, Output = Decision<f32, 3>>> Controller for Portions<C> {
+    type Scalar = f32;
+    type Input = C::Input;
+    type Output = Decision<f32, 3>;
+    type State = ();
 
-        fn step(&mut self, state: &C::Input, time: Elapsed<f32>) -> Option<Decision<f32, 3>> {
-            if !self.0.begin(state, time) {
-                return None;
-            }
-            loop {
-                stop(1, 0, 0);
-                start();
-                if let Poll::Ready(decision) = self.0.advance() {
-                    return decision;
-                }
+    fn step(&mut self, state: &C::Input, time: Elapsed<f32>) -> Option<Decision<f32, 3>> {
+        if !self.0.begin(state, time) {
+            return None;
+        }
+        loop {
+            stop(1, 0, 0);
+            start();
+            if let Poll::Ready(decision) = self.0.advance() {
+                return decision;
             }
         }
-        fn state(&self) {}
-        fn restore(&mut self, (): ()) {}
     }
+    fn state(&self) {}
+    fn restore(&mut self, (): ()) {}
+}
 
+/// The same landings, portion by portion.
+#[unsafe(no_mangle)]
+extern "C" fn cone_portions(steps: u32, rounds: u32) {
     land(Portions(cone_control(rounds)), steps);
 }
 
-fn cone_control(rounds: u32) -> LinearMpc<f32, 6, 3, 20, 3, RoundCone<f32>, Cone<f32>> {
+type Landing = LinearTask<f64, 6, 3, 3, RoundCone<f64>, Cone<f64>>;
+type Lander<U, Y> = LinearMpc<f32, 6, 3, 20, 3, U, Y>;
+
+fn cone_task() -> Landing {
     let transition = SMatrix::<f64, 6, 6>::from_fn(|i, j| match (i, j) {
         _ if i == j => 1.0,
         _ if i + 3 == j => ROCKET_STEP,
@@ -260,15 +264,74 @@ fn cone_control(rounds: u32) -> LinearMpc<f32, 6, 3, 20, 3, RoundCone<f32>, Cone
         ENGINE,
     );
     let Ok(task) = task else { failed() };
-    let task = task.with_outputs(SMatrix::<f64, 3, 6>::identity(), GLIDE);
+    task.with_outputs(SMatrix::<f64, 3, 6>::identity(), GLIDE)
+}
+
+/// Lands at a height.
+fn lander<U, Y>(
+    task: LinearTask<f64, 6, 3, 3, U, Y>,
+    height: f64,
+    rounds: u32,
+) -> Lander<<U as Cast<f32>>::Output, <Y as Cast<f32>>::Output>
+where
+    U: Set<f64, 3> + Cast<f32, Output: Set<f32, 3> + Copy> + Copy,
+    Y: Set<f64, 3> + Cast<f32, Output: Set<f32, 3> + Copy> + Copy,
+{
     let Ok(design) = LinearMpc::<f64, 6, 3, 20, 3, _, _>::new(task, ROCKET_STEP) else {
         failed()
     };
     let hover = Vector3::new(0.0, 0.0, GRAVITY as f32);
     let mut control = design.with_price(1000.0).cast::<f32>().with_rounds(rounds);
-    control.set_drift(-input.cast::<f32>() * hover);
-    control.set_target(SVector::zeros(), hover);
+    control.set_drift(-task.model.input.cast::<f32>() * hover);
+    let place = SVector::from([0.0, 0.0, height as f32, 0.0, 0.0, 0.0]);
+    control.set_target(place, hover);
     control
+}
+
+fn cone_control(rounds: u32) -> Lander<RoundCone<f32>, Cone<f32>> {
+    lander(cone_task(), 0.0, rounds)
+}
+
+/// The same with room for gusts, and with or without a backup.
+fn careful_lander(
+    rounds: u32,
+    is_safe: bool,
+) -> impl Anytime<Scalar = f32, Input = SVector<f32, 6>, Output = Decision<f32, 3>> {
+    let task = cone_task();
+    let gusts = SMatrix::<f64, 6, 3>::from_fn(|i, j| if i == j + 3 { 0.02 } else { 0.0 });
+    let Ok(gain) = lqr(&task.model, &task.error, &task.effort) else {
+        failed()
+    };
+    let (Ok(tube), Ok(rest)) = (Tube::new(task.model, gain, gusts), Rest::new(&task, gain)) else {
+        failed()
+    };
+    let Some(task) = tube.tighten(&task) else {
+        failed()
+    };
+    // A bit above the tip of the cone.
+    let planner = lander(task, 1.0, rounds);
+    let control = TubeMpc::new(planner, tube.cast(), Cast::<f32>::cast(&ENGINE));
+    if is_safe {
+        control.with_backup(rest.cast(), 0.01)
+    } else {
+        control
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn cone_tube(steps: u32, rounds: u32) {
+    land(careful_lander(rounds, false), steps);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn cone_backup(steps: u32, rounds: u32) {
+    land(careful_lander(rounds, true), steps);
+}
+
+/// The same, but each portion of the work counts as a step.
+#[unsafe(no_mangle)]
+extern "C" fn cone_backup_portions(steps: u32, rounds: u32) {
+    land(Portions(careful_lander(rounds, true)), steps);
 }
 
 /// The same for the nonlinear solvers.
@@ -326,6 +389,8 @@ enum Room {
     None,
     /// With the same room at all times.
     Fixed,
+    /// The same with a backup.
+    Backup,
     /// With more and more room along the plan.
     Growing,
 }
@@ -347,7 +412,7 @@ fn wait(steps: u32, rounds: u32, room: Room) {
         failed()
     };
     let planned = match room {
-        Room::Fixed => tube.tighten(&task),
+        Room::Fixed | Room::Backup => tube.tighten(&task),
         Room::None | Room::Growing => Some(task),
     };
     let Some(planned) = planned else { failed() };
@@ -356,6 +421,9 @@ fn wait(steps: u32, rounds: u32, room: Room) {
     };
     let mut planner = design.cast::<f32>().with_rounds(rounds);
     planner.set_target(Vector2::new(1.0, 0.0), Vector1::zeros());
+    let Ok(rest) = Rest::new(&planned, gain) else {
+        failed()
+    };
     let tube = tube.cast::<f32>();
     let (a, b) = (model.transition.cast::<f32>(), model.input.cast::<f32>());
     let mut random = Random(5);
@@ -365,8 +433,11 @@ fn wait(steps: u32, rounds: u32, room: Room) {
         state
     };
     match room {
-        Room::Fixed => {
+        Room::Fixed | Room::Backup => {
             let mut control = TubeMpc::new(planner, tube, Range::within(2.0));
+            if matches!(room, Room::Backup) {
+                control = control.with_backup(rest.cast(), 1e-3);
+            }
             let mut state = Vector2::zeros();
             for _ in 0..steps {
                 state = step(timed(&mut control, &state, 0.1));
@@ -395,6 +466,11 @@ extern "C" fn tube_none(steps: u32, rounds: u32) {
 #[unsafe(no_mangle)]
 extern "C" fn tube_fixed(steps: u32, rounds: u32) {
     wait(steps, rounds, Room::Fixed);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn tube_backup(steps: u32, rounds: u32) {
+    wait(steps, rounds, Room::Backup);
 }
 
 #[unsafe(no_mangle)]

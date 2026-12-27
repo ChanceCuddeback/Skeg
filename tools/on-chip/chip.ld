@@ -4,8 +4,8 @@ ENTRY(linear_2_1_20)
 EXTERN(linear_2_1_20 linear_6_2_20 linear_12_4_10 linear_12_4_20)
 EXTERN(exact_2_1_20 exact_6_2_20 exact_12_4_10 exact_12_4_20)
 EXTERN(linear_walls exact_walls)
-EXTERN(cone_rocket cone_portions cone_ilqr)
-EXTERN(tube_none tube_fixed tube_growing tube_ilqr)
+EXTERN(cone_rocket cone_portions cone_ilqr cone_tube cone_backup cone_backup_portions)
+EXTERN(tube_none tube_fixed tube_backup tube_growing tube_ilqr)
 EXTERN(cart_pole_ilqr cart_pole_mpc)
 SECTIONS
 {
