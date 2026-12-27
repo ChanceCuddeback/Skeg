@@ -140,13 +140,13 @@ fn a_growing_tube_does_the_same_as_with_clarabel() {
     let task = LinearTask::new(model, error, effort, Range::within(1.5))
         .unwrap()
         .with_outputs(Matrix2::identity(), limits);
-    let planner = ExactMpc::<f64, 2, 1, 20, 60, 2>::new(task, 0.1).unwrap();
+    let mut planner = ExactMpc::<f64, 2, 1, 20, 60, 2>::new(task, 0.1).unwrap();
+    planner.set_target(known.get("grow", "target"), Vector1::zeros());
     let mut control = planner
         .with_tolerance(1e-9)
         .with_price(1e4)
         .with_tube(&tube)
         .unwrap();
-    control.set_target(known.get("grow", "target"), Vector1::zeros());
     let off = replay::<_, 2, 1, 1, 50>(&known, "grow", &model, &mut control, 0.1);
     println!("growing: off by {off:.1e}");
     assert!(off < 1e-5, "{off}");
@@ -154,7 +154,7 @@ fn a_growing_tube_does_the_same_as_with_clarabel() {
     assert!(planner.with_tube(&strong).is_err());
 
     // It makes no difference whether it learns about the tube before or after the cast.
-    let start = Vector2::new(0.95_f32, 0.02);
+    let start = Vector2::new(0.8_f32, 0.1);
     let mut before = planner.with_tube(&tube).unwrap().cast::<f32>();
     let mut after = planner.cast::<f32>().with_tube(&tube.cast()).unwrap();
     let (before, after) = (
