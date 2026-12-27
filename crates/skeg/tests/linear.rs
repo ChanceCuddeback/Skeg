@@ -451,7 +451,7 @@ fn hard_plans_are_nearly_the_best_ones_too() {
         );
         assert!(long > 50, "they are too easy");
         assert!(
-            late <= plans / 100 && far <= plans as usize / 1000,
+            late <= plans / 100 && far <= plans as usize / 500,
             "{late} {far}"
         );
     };

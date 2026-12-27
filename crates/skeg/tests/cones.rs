@@ -310,8 +310,7 @@ fn a_rocket_lands_in_gusts() {
         assert!(state.norm() < 0.1, "{state}");
     }
     println!("{most} passes at most, and {late} of 1200 plans were late");
-    // One of them can only just stay in the corridor, and would take 490 rounds.
-    assert!(late <= 1);
+    assert!(late == 0 && most < 600);
 }
 
 /// Numbers in one cone get one weight, whatever their efforts are, and others keep their own.
