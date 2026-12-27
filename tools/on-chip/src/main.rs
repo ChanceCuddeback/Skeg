@@ -20,6 +20,7 @@ use skeg::{
         tube::{Careful, Rest, Tube, TubeMpc},
     },
     real::{Real, real},
+    safety::{Barriers, SafetyFilter, Verdict, braking},
     sim::rk4,
 };
 
@@ -534,4 +535,110 @@ extern "C" fn tube_ilqr(steps: u32, _: u32) {
 extern "C" fn cart_pole_mpc(steps: u32, passes: u32) {
     let control = Mpc::<f32, _, 4, 1, 30, 2>::new(CART, 0.025);
     cart_pole(control.with_passes(passes), steps);
+}
+
+/// A drone with drag, driven by its acceleration, among balls that hang in the air.
+struct Drone([Vector4<f32>; 4]);
+
+impl<S: Real> Barriers<S, 6, 3, 4> for Drone {
+    fn next<T: Number<S>>(&self, x: &SVector<T, 6>, u: &Vector3<T>) -> SVector<T, 6> {
+        let rates = |x: &SVector<T, 6>| {
+            let square = x[3].squared() + x[4].squared() + x[5].squared();
+            let drag = (square + T::constant(1e-6)).sqrt() * T::constant(0.1);
+            let speeding = |i: usize| u[i] - drag * x[i + 3];
+            SVector::from([x[3], x[4], x[5], speeding(0), speeding(1), speeding(2)])
+        };
+        rk4(rates, x, real(0.02))
+    }
+    fn room<T: Number<S>>(&self, x: &SVector<T, 6>) -> Vector4<T> {
+        Vector4::from_fn(|i, _| {
+            let ball = self.0[i].map(|x| real::<S>(x.into()));
+            let away = [x[0] - ball[0], x[1] - ball[1], x[2] - ball[2]];
+            let distance = (away[0].squared() + away[1].squared() + away[2].squared()).sqrt();
+            let rate = (away[0] * x[3] + away[1] * x[4] + away[2] * x[5]) / distance;
+            braking(distance - ball[3], rate, T::constant(3.0))
+        })
+    }
+}
+
+/// Runs a filter behind somebody who does not look where he is going, and makes sure that nothing gets hit.
+fn guard<B, const N: usize, const M: usize, const C: usize>(
+    filter: &SafetyFilter<B, f32, M, C>,
+    steps: u32,
+    wanted: impl Fn(u32, &SVector<f32, N>) -> SVector<f32, M>,
+) where
+    B: Barriers<f32, N, M, C>,
+{
+    let mut state = SVector::<f32, N>::zeros();
+    for k in 0..steps {
+        let wanted = wanted(k, &state);
+        start();
+        let checked = black_box(filter).check(black_box(&state), &wanted);
+        let Some(checked) = black_box(checked) else {
+            failed()
+        };
+        let is_changed = checked.verdict == Verdict::Changed;
+        let is_late = checked.verdict == Verdict::Impossible;
+        stop(
+            1 + u32::from(is_changed),
+            is_late.into(),
+            checked.input[0].to_bits(),
+        );
+        state = filter.barriers().next(&state, &checked.input);
+        if filter.barriers().room::<f32>(&state).min() < -1e-3 {
+            failed();
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn safety_drone(steps: u32, _: u32) {
+    let balls = Drone([
+        Vector4::new(2.0, 0.3, 0.1, 0.5),
+        Vector4::new(4.0, -0.8, -0.2, 0.6),
+        Vector4::new(4.2, 1.2, 0.3, 0.4),
+        Vector4::new(3.0, 0.0, 1.0, 0.3),
+    ]);
+    let filter = SafetyFilter::new(balls, Range::within(4.0));
+    guard(&filter, steps, |k, x: &SVector<f32, 6>| {
+        let side = if (k / 200).is_multiple_of(2) {
+            6.0
+        } else {
+            0.0
+        };
+        let goal = Vector3::new(side, 0.5, 0.2);
+        Vector3::from_fn(|i, _| 3.0 * (goal[i] - x[i]) - 1.5 * x[i + 3])
+    });
+}
+
+/// A cart between two walls.
+struct Rail;
+
+impl<S: Real> Barriers<S, 2, 1, 2> for Rail {
+    fn next<T: Number<S>>(&self, x: &Vector2<T>, u: &Vector1<T>) -> Vector2<T> {
+        let c = T::constant;
+        Vector2::new(
+            x[0] + x[1] * c(0.01) + u[0] * c(0.000_05),
+            x[1] + u[0] * c(0.01),
+        )
+    }
+    fn room<T: Number<S>>(&self, x: &Vector2<T>) -> Vector2<T> {
+        let brake = T::constant(2.0);
+        Vector2::new(
+            braking(T::one() - x[0], -x[1], brake),
+            braking(T::one() + x[0], x[1], brake),
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn safety_cart(steps: u32, _: u32) {
+    let filter = SafetyFilter::new(Rail, Range::within(2.0));
+    guard(&filter, steps, |k, _: &Vector2<f32>| {
+        Vector1::new(if (k / 200).is_multiple_of(2) {
+            2.0
+        } else {
+            -2.0
+        })
+    });
 }

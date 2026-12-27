@@ -14,7 +14,7 @@
 //! | LQR, also along a trajectory | [`lqr`], [`tracking`] | [`feedback`](skeg::feedback), [`optimize::Plan`](skeg::optimize::Plan) |
 //! | Model predictive control | [`explicit_mpc`], [`minimum_time`], [`invariant`] | [`optimize::linear`](skeg::optimize::linear), [`optimize::ilqr`](skeg::optimize::ilqr) |
 //! | Swing-up by energy, partial feedback linearization | [`energy`], [`partial_feedback`] | the policies in [`energy`] are for one machine each, so they are not in `skeg` |
-//! | Lyapunov analysis | [`region`], [`sos`] | [`region`](skeg::region) |
+//! | Lyapunov analysis, barriers | [`region`], [`sos`] | [`region`](skeg::region), [`safety`](skeg::safety) |
 //! | Trajectory optimization | [`transcription`], [`flatness`] | |
 //! | Planning with feedback | [`planning`], [`funnel`], [`lqr_trees`] | [`region`](skeg::region) |
 //! | Policy search | [`policy_search`] | [`optimize::sampling`](skeg::optimize::sampling), [`tune`](skeg::tune) |

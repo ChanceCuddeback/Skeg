@@ -32,6 +32,8 @@ pub mod real;
 pub mod region;
 #[cfg(feature = "nalgebra")]
 mod root;
+#[cfg(feature = "nalgebra")]
+pub mod safety;
 #[cfg(all(feature = "nalgebra", feature = "postcard-schema"))]
 mod schema;
 #[cfg(feature = "nalgebra")]

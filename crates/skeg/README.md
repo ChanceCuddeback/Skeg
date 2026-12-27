@@ -51,6 +51,7 @@ A model starts in the project that needs it. If a second one wants it as well, i
 | `optimize::sampling` | plans by trying many variations (MPPI, CEM) | the cost has jumps, or you have no derivatives, and you have a lot of computing time |
 | `mesh` | a table over a grid, with values in between | `skeg-lab-optimal` found a policy or a cost by dynamic programming |
 | `region` | when to hand over from one controller to the next, by regions of attraction and funnels | you have several controllers that each work somewhere (LQR-trees) |
+| `safety` | lets any controller do what it wants as long as that is safe, and otherwise finds the closest command that is (control barrier and Lyapunov functions) | somebody or something steers that you do not trust fully, and you know the model |
 | `tune` | improves the numbers of a controller, trial by trial | you can repeat a task and measure how good it was |
 | `seek` | extremum seeking | you can measure how good it is, but not why |
 | `polynomial` | runs a model found with `SINDy` | `skeg-lab` found one in your data |

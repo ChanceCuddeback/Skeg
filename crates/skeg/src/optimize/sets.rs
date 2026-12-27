@@ -124,7 +124,7 @@ impl<S: Real, const M: usize> Range<S, M> {
     }
 
     /// The lowest and the highest value of one number.
-    pub(super) fn ends(&self, i: usize) -> (S, S) {
+    pub(crate) fn ends(&self, i: usize) -> (S, S) {
         (self.low[i], self.high[i])
     }
 }

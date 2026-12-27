@@ -7,6 +7,7 @@ EXTERN(linear_walls exact_walls)
 EXTERN(cone_rocket cone_portions cone_ilqr cone_tube cone_backup cone_backup_portions)
 EXTERN(tube_none tube_fixed tube_backup tube_growing tube_ilqr)
 EXTERN(cart_pole_ilqr cart_pole_mpc)
+EXTERN(safety_cart safety_drone)
 SECTIONS
 {
   .text 0x08000000 : { KEEP(*(.text.scene*)) *(.text .text.*) *(.rodata .rodata.*) }
