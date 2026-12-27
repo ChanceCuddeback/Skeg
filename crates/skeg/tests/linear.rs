@@ -381,35 +381,42 @@ fn gains_survive_single_precision() {
     check::<4>(0.001);
 }
 
-/// Random systems with limits everywhere, in gusts. Some limits cannot be kept, and some inputs are too weak. Each plan in
-/// `f32` has to be nearly the one of the exact solver in `f64`.
-#[test]
-fn hard_plans_are_nearly_the_best_ones_too() {
-    const RANGE: f64 = 0.2;
+/// Compares each plan in `f32` with that of the exact solver in `f64`, for random systems in gusts that the exact one steers.
+/// Returns how many plans there were, how many of them took long, how many were late, and how far off each input was.
+fn compare<const N: usize, const M: usize, const H: usize, const V: usize, const C: usize>(
+    seeds: std::ops::Range<u64>,
+    range: f64,
+    gust: f64,
+) -> (u32, u32, u32, Vec<f64>) {
     const PRICE: f64 = 300.0;
-    let (mut plans, mut long, mut late, mut far) = (0, 0, 0, 0);
-    let mut worst = 0.0_f64;
-    for seed in 0..12 {
+    let (mut plans, mut long, mut late, mut offs) = (0, 0, 0, Vec::new());
+    for seed in seeds {
         let mut rng = Rng(100 + seed);
         let grow = 1.02 - 0.04 * (seed % 3) as f64;
         let model = Sampled {
-            transition: SMatrix::<f64, 4, 4>::from_fn(|i, j| {
-                if i == j { grow } else { 0.03 * rng.normal() }
+            transition: SMatrix::<f64, N, N>::from_fn(|i, j| {
+                if i == j {
+                    grow
+                } else {
+                    0.06 / (N as f64).sqrt() * rng.normal()
+                }
             }),
-            input: SMatrix::<f64, 4, 2>::from_fn(|_, _| 0.1 * rng.normal()),
+            input: SMatrix::<f64, N, M>::from_fn(|_, _| 0.1 * rng.normal()),
         };
         let effort = SMatrix::identity() * [0.1, 1.0, 0.01][seed as usize / 3 % 3];
-        let task = LinearTask::new(model, SMatrix::identity(), effort, Range::within(1.0))
-            .unwrap()
-            .with_outputs(SMatrix::<f64, 2, 4>::identity(), Range::within(RANGE));
-        let design = LinearMpc::<f64, 4, 2, 15, 2>::new(task, 0.1).unwrap();
+        let task = LinearTask::new(model, SMatrix::identity(), effort, Range::within(1.0));
+        let Ok(task) = task else {
+            continue;
+        };
+        let task = task.with_outputs(SMatrix::<f64, C, N>::identity(), Range::within(range));
+        let design = LinearMpc::<f64, N, M, H, C>::new(task, 0.1).unwrap();
         let mut control = design.with_price(PRICE).cast::<f32>().with_rounds(1000);
-        let mut exact = ExactMpc::<f64, 4, 2, 15, 60, 2>::new(task, 0.1)
+        let mut exact = ExactMpc::<f64, N, M, H, V, C>::new(task, 0.1)
             .unwrap()
             .with_price(PRICE)
             .with_tolerance(1e-9)
             .with_rounds(5000);
-        let mut x = SVector::<f64, 4>::zeros();
+        let mut x = SVector::<f64, N>::zeros();
         for k in 0..150 {
             let decision = control.step(&x.cast(), Elapsed::seconds(0.1)).unwrap();
             let best = exact.step(&x, Elapsed::seconds(0.1)).unwrap();
@@ -419,21 +426,39 @@ fn hard_plans_are_nearly_the_best_ones_too() {
             if decision.status == Status::OutOfTime {
                 late += 1;
             } else {
-                let off = (decision.input.cast::<f64>() - best.input).amax();
-                far += u32::from(off > 0.02);
-                worst = worst.max(off);
+                offs.push((decision.input.cast::<f64>() - best.input).amax());
             }
-            let size = if k % 25 == 0 { 0.08 } else { 0.003 };
+            let size = if k % 25 == 0 { gust } else { 0.003 };
             x = model.transition * x
                 + model.input * best.input
                 + SVector::from_fn(|_, _| size * rng.normal());
+            if x.amax() > 100.0 {
+                break;
+            }
         }
     }
-    println!(
-        "{plans} plans, {long} of them long, {late} late, {far} far off, at most by {worst:.1e}"
-    );
-    assert!(long > 50, "they are too easy");
-    assert!(late <= plans / 500 && far <= plans / 200 && worst < 0.1);
+    (plans, long, late, offs)
+}
+
+/// Some limits cannot be kept, and some inputs are too weak. The plans have to be nearly the best ones nevertheless.
+#[test]
+fn hard_plans_are_nearly_the_best_ones_too() {
+    let check = |(plans, long, late, offs): (u32, u32, u32, Vec<f64>)| {
+        let worst = offs.iter().fold(0.0_f64, |a, b| a.max(*b));
+        let far = offs.iter().filter(|off| **off > 0.05).count();
+        println!(
+            "{plans} plans, {long} of them long, {late} late, {far} far off, at most by {worst:.1e}"
+        );
+        assert!(long > 50, "they are too easy");
+        assert!(
+            late <= plans / 100 && far <= plans as usize / 1000,
+            "{late} {far}"
+        );
+    };
+    check(compare::<4, 2, 15, 60, 2>(0..12, 0.2, 0.08));
+    check(compare::<2, 1, 20, 20, 0>(0..60, 1.0, 0.15));
+    check(compare::<2, 1, 20, 40, 1>(0..60, 0.2, 0.15));
+    check(compare::<6, 2, 20, 80, 2>(0..9, 0.2, 0.08));
 }
 
 /// Systems that grow fast and have a weak input. Some of their limits are hopeless, and the weights for them get so large

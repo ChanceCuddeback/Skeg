@@ -387,9 +387,6 @@ const RAISE: f64 = 10.0;
 /// How much larger a weight can get at most.
 const MOST: f64 = 1e4;
 
-/// A price with a large weight is where it has to be if a round changes it by less than this share of itself.
-const SHARE: f64 = 0.03;
-
 /// So often, a plan that settles with large weights has to do so with the usual ones as well.
 const RETURNS: u32 = 2;
 
@@ -764,7 +761,6 @@ where
         let task = &self.task;
         let Sampled { transition, input } = &task.model;
         let gear = self.gear(run);
-        let run_strict = run.is_strict;
         let (plan, slopes) = (&mut run.plan, &run.slopes);
 
         // Backward: the slope of the cost, as if each step used only its gain.
@@ -801,11 +797,7 @@ where
                 None,
                 ahead,
             );
-            let strain = |i: usize, k: usize| gear.inputs[(i, k)] / self.weights.0[i];
-            worst = FloatCore::max(
-                worst,
-                Self::gap(run_strict, &wanted, &old, &best, &price, |i| strain(i, k)),
-            );
+            worst = FloatCore::max(worst, gap(&wanted, &old, &best));
             if let Some(raises) = &mut raises {
                 let raise = self.raise(&wanted, &old, &best, &task.inputs.groups());
                 raises.0.set_column(k, &raise);
@@ -824,11 +816,7 @@ where
                     Some(gear.outputs.column(k).map(|weight| half / weight)),
                     ahead,
                 );
-                let strain = |i: usize| gear.outputs[(i, k)] / self.weights.1[i];
-                worst = FloatCore::max(
-                    worst,
-                    Self::gap(run_strict, &wanted, &old, &best, &price, strain),
-                );
+                worst = FloatCore::max(worst, gap(&wanted, &old, &best));
                 if let Some(raises) = &mut raises {
                     let raise = self.raise(&wanted, &old, &best, &task.limits.groups());
                     raises.1.set_column(k, &raise);
@@ -838,36 +826,6 @@ where
             }
         }
         Some(worst <= self.tolerance)
-    }
-
-    /// How much the two copies disagree, or how much the one that keeps the limits has moved, whichever is more.
-    ///
-    /// With a larger weight, both are smaller although the price is as far from where it has to be. So they count more then,
-    /// unless they are small compared to the price. `strain` says how much larger the weight is than usual.
-    fn gap<const D: usize>(
-        is_strict: bool,
-        wanted: &SVector<S, D>,
-        old: &SVector<S, D>,
-        best: &SVector<S, D>,
-        price: &SVector<S, D>,
-        strain: impl Fn(usize) -> S,
-    ) -> S {
-        let mut most = S::zero();
-        let share = if is_strict {
-            price.amax() * real(SHARE)
-        } else {
-            S::zero()
-        };
-        for i in 0..D {
-            let off = FloatCore::abs(wanted[i] - best[i]);
-            let moved = FloatCore::abs(best[i] - old[i]);
-            let mut gap = FloatCore::max(off, moved);
-            if is_strict && gap > share {
-                gap *= strain(i);
-            }
-            most = FloatCore::max(most, gap);
-        }
-        most
     }
 
     const fn gear(&self, run: &Run<S, N, M, H, C>) -> &Gear<S, N, M, H, C> {
@@ -958,6 +916,13 @@ where
         plan
     }
 
+    /// Whether the prices are small enough to see whether a plan settles. A round adds what the two copies disagree about to
+    /// them, and has to notice much less than the tolerance.
+    fn has_digits(&self, plan: &LinearMpcState<S, M, H, C>) -> bool {
+        let highest = FloatCore::max(plan.input_prices.amax(), plan.output_prices.amax());
+        highest * <S as FloatCore>::epsilon() * real(10.0) < self.tolerance
+    }
+
     /// Goes on with new gains, or does a round.
     fn go_on(&mut self, run: &mut Run<S, N, M, H, C>) -> Option<()> {
         if let Some(mut shift) = run.shift.take() {
@@ -995,9 +960,7 @@ where
         // well. The prices are about right by now, so that takes few rounds.
         if run.settled && run.is_strict && run.returns < RETURNS {
             let plan = self.relaxed(&run.plan);
-            let highest = FloatCore::max(plan.input_prices.amax(), plan.output_prices.amax());
-            // They are in units of the usual weights now, which may be too many for the digits that there are.
-            if highest * <S as FloatCore>::epsilon() * real(10.0) < self.tolerance {
+            if self.has_digits(&plan) {
                 run.plan = plan;
                 run.slopes.0 += self.usual_gear.pushes - self.strict_gear.pushes;
                 (run.settled, run.is_strict) = (false, false);
@@ -1072,8 +1035,6 @@ where
 
 /// The new copy that keeps the limits, and the new price. `most` is how high a price may get, and `ahead` how much of the way to
 /// what is `wanted` it goes.
-///
-/// `worst` keeps the largest disagreement and the largest change.
 fn split<S: Real, const D: usize>(
     wanted: &SVector<S, D>,
     old: &SVector<S, D>,
@@ -1128,6 +1089,15 @@ fn even<S: Real, const D: usize>(weights: &SVector<S, D>, groups: &[usize; D]) -
             weights[i]
         }
     })
+}
+
+/// How much the two copies disagree, or how much the one that keeps the limits has moved, whichever is more.
+fn gap<S: Real, const D: usize>(
+    wanted: &SVector<S, D>,
+    old: &SVector<S, D>,
+    best: &SVector<S, D>,
+) -> S {
+    FloatCore::max(largest(&(wanted - best)), largest(&(best - old)))
 }
 
 /// The largest absolute value, or 0 if there is none.
@@ -1231,5 +1201,75 @@ where
         if let Some(run) = &mut self.run {
             run.is_late = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nalgebra::{Matrix1, Matrix2, RowVector2, Vector2};
+
+    use super::*;
+
+    type Control = LinearMpc<f32, 2, 1, 20, 1>;
+
+    fn cart() -> Control {
+        let model = Sampled {
+            transition: Matrix2::new(1.0, 0.1, 0.0, 1.0),
+            input: Vector2::new(0.005, 0.1),
+        };
+        let error = Matrix2::<f64>::identity();
+        let task = LinearTask::new(model, error, Matrix1::new(0.1), Range::within(1.0))
+            .unwrap()
+            .with_outputs(RowVector2::new(0.0, 1.0), Range::within(0.5));
+        LinearMpc::new(task, 0.1).unwrap().cast()
+    }
+
+    /// Begins with a plan, and lets all weights grow after some rounds.
+    fn growing(state: Vector2<f32>) -> (Control, Run<f32, 2, 1, 20, 1>) {
+        let mut control = cart();
+        assert!(control.begin(&state, Elapsed::START));
+        let mut run = control.run.take().unwrap();
+        for _ in 0..3 {
+            control.go_on(&mut run).unwrap();
+        }
+        control.grow(&mut run, &(SMatrix::repeat(10.0), SMatrix::repeat(10.0)));
+        assert!(run.is_strict && run.shift.is_some());
+        (control, run)
+    }
+
+    /// Whatever happens on the way, the plan is the same.
+    #[test]
+    fn larger_weights_do_not_change_the_plan() {
+        let state = Vector2::new(-2.0, 0.3);
+        let usual = cart().step(&state, Elapsed::START).unwrap();
+        assert_eq!(usual.status, Status::Solved);
+        let (mut control, run) = growing(state);
+        control.run = Some(run);
+        let decision = control.finish().unwrap();
+        assert_eq!(decision.status, Status::Solved);
+        assert!((decision.input - usual.input).amax() < 5e-3);
+
+        // Without digits for new gains, it goes on with the old ones.
+        let (mut control, mut run) = growing(state);
+        control.strict_gear.inputs[7] = -1e9;
+        while run.shift.is_some() {
+            control.go_on(&mut run).unwrap();
+        }
+        assert!(!run.is_strict);
+        control.run = Some(run);
+        let decision = control.finish().unwrap();
+        assert_eq!(decision.status, Status::Solved);
+        assert!((decision.input - usual.input).amax() < 5e-3);
+    }
+
+    #[test]
+    fn high_prices_leave_no_digits() {
+        let control = cart();
+        let mut plan = LinearMpcState::blank();
+        plan.input_prices[3] = 500.0;
+        assert!(control.has_digits(&plan));
+        plan.output_prices[5] = -5000.0;
+        assert!(!control.has_digits(&plan));
+        assert!(control.with_tolerance(0.1).has_digits(&plan));
     }
 }
