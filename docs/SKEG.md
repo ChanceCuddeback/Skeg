@@ -52,7 +52,7 @@ designs over.
   themselves. Nothing without a clock could use it. The same goes for smoothing by timestamp
   (`LowPass`, rolling windows), and for the checks that watch riders.
 - **The filter for orientation and the motion sensor code moved out.** Their math was sound, but they were about
-  one kind of sensor. Now they are in Surf's `demo/motion`, until there is a library for such models.
+  one kind of sensor. Now they are in Surf's `demo/motion`, until there is a library for such models. [A plan for one](MULTIBODY.md) exists.
 - **A state only has to know small steps.** `Kalman`, `Ukf` and `StateFeedback` need no more than moving a state by a
   step and finding the step between two states. So they take any type that can do both (`Manifold`), and Skeg still has no
   orientations of its own. Uncertainties and gains are about steps, which are vectors. See

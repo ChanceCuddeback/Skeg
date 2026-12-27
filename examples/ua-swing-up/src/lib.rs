@@ -81,6 +81,25 @@ pub fn run<const N: usize, P>(
 where
     P: Policy<Scalar = f64, State = SVector<f64, N>, Command = Vector1<f64>>,
 {
+    run_through(system, stages, start, period, seconds, |_, wanted| *wanted)
+}
+
+/// The same, but each command goes through a filter, which gets the state and what the switch wants.
+///
+/// # Panics
+///
+/// If the switch has no answer.
+pub fn run_through<const N: usize, P>(
+    system: &impl System<N, 1>,
+    stages: &[Stage<'_, f64, N, 1, Law<N, P>>],
+    start: SVector<f64, N>,
+    period: f64,
+    seconds: f64,
+    mut filter: impl FnMut(&SVector<f64, N>, &Vector1<f64>) -> Vector1<f64>,
+) -> Run<N>
+where
+    P: Policy<Scalar = f64, State = SVector<f64, N>, Command = Vector1<f64>>,
+{
     let mut control = Switch::new(stages);
     let mut run = Run {
         times: Vec::new(),
@@ -102,8 +121,9 @@ where
         }
         run.times.push(time);
         run.states.push(x);
-        run.commands.push(choice.command[0]);
-        x = system.step(&x, &choice.command, period);
+        let command = filter(&x, &choice.command);
+        run.commands.push(command[0]);
+        x = system.step(&x, &command, period);
     }
     run
 }

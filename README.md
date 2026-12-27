@@ -157,7 +157,7 @@ examples/
                        linear_mpc_timing, ilqr_swing_up, ilqr_realtime
     ua-dp/             double_integrator_mesh, mesh_refinement, pendulum_swing_up,
                        neural_value_iteration, policy_on_chip
-    ua-swing-up/       pendulum_energy_shaping, cart_pole_swing_up, acrobot_swing_up
+    ua-swing-up/       pendulum_energy_shaping, cart_pole_swing_up, acrobot_swing_up, short_rail
     ua-lyapunov/       cubic_region, van_der_pol_region, lqr_region, pendulum_global,
                        common_lyapunov
     ua-trajopt/        double_integrator_plans, pendulum_dircol, cart_pole_dircol, acrobot_dircol,
@@ -170,6 +170,7 @@ examples/
     ua-legs/           rimless_wheel, compass_gait, slip, van_der_pol_orbit, zmp_walking
 reference/
   databook_python/  git submodule: the book's Python notebooks and DATA/
+docs/             SKEG.md: why there are two libraries. MULTIBODY.md: the plan for robots with many joints
 tools/on-chip/    Counts the clock cycles of the real-time controllers on a Cortex-M4F, in an emulator
 py/               Python scripts that export reference arrays (.npy) for comparison tests
 pixi.toml         Python environment for the notebooks and reference scripts
