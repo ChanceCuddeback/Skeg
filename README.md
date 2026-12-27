@@ -426,7 +426,7 @@ header of each binary names them. The main differences:
 - The solvers use the methods of those in Drake: a minimum degree order and dense fronts for sparse
   problems, an interior-point method with a filter as in IPOPT, and sums of squares that split by
   symmetry. On the problems in the tests they are about as fast as Clarabel and OSQP or faster. But they are far
-  younger, run on one core, and have no second-order cones and no warm start. The semidefinite solver stores
+  younger, run on one core, and have no second-order cones (`skeg::optimize` does) and no warm start. The semidefinite solver stores
   full matrices, so some 2500 constraints are its limit. The largest region of attraction in the tests
   has four states.
 - Times per control step in the examples are from a desktop computer. `tools/on-chip` counts the clock cycles on a
