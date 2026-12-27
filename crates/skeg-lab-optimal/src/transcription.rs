@@ -48,7 +48,7 @@ pub use linear::{LinearAnswer, LinearPlan, Norm};
 
 use crate::{
     System, Trajectory,
-    nlp::{Entry, Optimum, Program, Range, Sqp, Stuck},
+    nlp::{Entry, Optimum, Program, Range, Solver, Stuck},
     systems::{jacobian, varying},
 };
 use twice::{Twice, bend, seeds};
@@ -225,7 +225,7 @@ pub struct Problem<S, const N: usize, const M: usize> {
     /// What to keep small.
     pub cost: Cost<N, M>,
     /// The solver.
-    pub solver: Sqp,
+    pub solver: Solver,
 }
 
 /// A motion that no small change improves.
@@ -265,7 +265,7 @@ impl<S: System<N, M>, const N: usize, const M: usize> Problem<S, N, M> {
             state: Limits::free(),
             input: Limits::free(),
             cost: Cost::default(),
-            solver: Sqp::default(),
+            solver: Solver::default(),
         }
     }
 

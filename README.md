@@ -422,8 +422,12 @@ header of each binary names them. The main differences:
 
 - Planning that needs integer programs (footsteps, graphs of convex sets), control of a whole
   humanoid, contact with several unknown contact points, and imitation learning.
-- The semidefinite and nonlinear solvers are for small problems, with a few states. They replace
-  neither Clarabel nor SNOPT. The largest region of attraction in the tests has four states.
+- The solvers use the methods of those in Drake: a minimum degree order and dense fronts for sparse
+  problems, an interior-point method with a filter as in IPOPT, and sums of squares that split by
+  symmetry. On the problems in the tests they are about as fast as Clarabel and OSQP or faster. But they are far
+  younger, run on one core, and have no second-order cones and no warm start. The semidefinite solver stores
+  full matrices, so some 2500 constraints are its limit. The largest region of attraction in the tests
+  has four states.
 - Times per control step in the examples are from a desktop computer. Nothing has been timed on a chip.
 
 ## Comparing against the Python reference

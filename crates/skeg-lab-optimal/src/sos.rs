@@ -63,6 +63,16 @@ impl Monomial {
         &self.0
     }
 
+    /// The variables with an odd power, as bits. Their signs decide the sign of the monomial.
+    fn parity(&self) -> u64 {
+        let odd = self
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(_, power)| *power % 2 == 1);
+        odd.fold(0, |set, (i, _)| set ^ (1 << (i % 64)))
+    }
+
     /// The sum of the powers.
     pub fn degree(&self) -> usize {
         self.0.iter().map(|&p| usize::from(p)).sum()
@@ -767,8 +777,15 @@ impl Program {
     fn run(&self, inside: bool) -> Result<Solution, NoSolution> {
         let reduced = Reduced::new(self)?;
         let mut sdp = Sdp::new();
-        for kept in &reduced.kept {
-            sdp.block(kept.len());
+        // For each row of a Gram matrix that is left, its block and its place there.
+        let mut places: Vec<BTreeMap<usize, (usize, usize)>> = Vec::new();
+        for blocks in &reduced.blocks {
+            let mut place = BTreeMap::new();
+            for rows in blocks {
+                let block = sdp.block(rows.len());
+                place.extend(rows.iter().enumerate().map(|(at, &i)| (i, (block, at))));
+            }
+            places.push(place);
         }
         let free: Vec<_> = reduced
             .free
@@ -789,9 +806,11 @@ impl Program {
                 match unknown {
                     Unknown::Free(i) => sum.extend(free[i].map(|u| (u, factor))),
                     Unknown::Entry(k, i, j) => {
-                        let place = |i| reduced.kept[k].binary_search(&i).ok();
-                        if let (Some(a), Some(b)) = (place(i), place(j)) {
-                            sum.push((Unknown::Entry(k, a, b), factor));
+                        if let (Some(&(block, a)), Some(&(other, b))) =
+                            (places[k].get(&i), places[k].get(&j))
+                            && block == other
+                        {
+                            sum.push((Unknown::Entry(block, a, b), factor));
                             diagonal += if i == j { factor } else { 0.0 };
                         }
                     }
@@ -821,16 +840,28 @@ impl Program {
         let solved = sdp.solve()?;
 
         let margin = margin.map_or(0.0, |m| solved.value(&[(m, 1.0)]));
-        let grams: Vec<_> = solved.blocks[..self.squares.len()]
+        let kept: Vec<Vec<usize>> = places.iter().map(|p| p.keys().copied().collect()).collect();
+        let grams = places
             .iter()
-            .map(|g| g + DMatrix::identity(g.nrows(), g.nrows()) * margin)
+            .map(|place| {
+                let all: Vec<_> = place.values().copied().collect();
+                DMatrix::from_fn(all.len(), all.len(), |a, b| {
+                    let ((block, i), (other, j)) = (all[a], all[b]);
+                    let own = if a == b { margin } else { 0.0 };
+                    own + if block == other {
+                        solved.blocks[block][(i, j)]
+                    } else {
+                        0.0
+                    }
+                })
+            })
             .collect();
         let free = free
             .iter()
             .map(|u| u.map_or(0.0, |u| solved.value(&[(u, 1.0)])));
         let mut solution = Solution {
             free: free.collect(),
-            kept: reduced.kept,
+            kept,
             grams,
             certificates: Vec::new(),
             solver: solved,
@@ -855,9 +886,14 @@ impl Program {
 /// If `x⁴` cannot appear in `p`, then `x²` cannot appear in the squares, because nothing could cancel its square.
 /// Leaving it out makes the problem smaller, and gives it back the strict interior that the solver needs.
 /// (Löfberg's diagonal inconsistency, which finds at least what the Newton polytope finds.)
+///
+/// It also uses mirror symmetry. If nothing changes when some variables change their sign, as for a pendulum with
+/// `−x`, then the mean of an answer and its mirror image is an answer as well. In that one, all products of an even
+/// and an odd monomial have the coefficient 0, so a Gram matrix falls apart into blocks. Two blocks of half the size take
+/// a fraction of the time.
 struct Reduced {
-    /// The rows of each Gram matrix that are left.
-    kept: Vec<Vec<usize>>,
+    /// The rows of each Gram matrix that are left, in blocks without a connection.
+    blocks: Vec<Vec<Vec<usize>>>,
     /// Which free numbers are left.
     free: Vec<bool>,
     rows: Vec<(sdp::Sum, f64)>,
@@ -880,7 +916,11 @@ impl Reduced {
                         .push((unknown, value));
                 }
             }
-            rows.extend(by_monomial.into_values());
+            rows.extend(
+                by_monomial
+                    .into_iter()
+                    .map(|(monomial, (terms, right))| (monomial.parity(), terms, right)),
+            );
         }
         let mut kept: Vec<BTreeSet<usize>> = program
             .squares
@@ -890,7 +930,7 @@ impl Reduced {
         let mut free = vec![true; program.free];
         loop {
             let mut changed = false;
-            for (terms, right) in &mut rows {
+            for (_, terms, right) in &mut rows {
                 terms.retain(|&(unknown, factor)| {
                     factor != 0.0
                         && match unknown {
@@ -927,12 +967,76 @@ impl Reduced {
                 break;
             }
         }
-        rows.retain(|(terms, _)| !terms.is_empty());
-        Ok(Self {
-            kept: kept.into_iter().map(|k| k.into_iter().collect()).collect(),
-            free,
-            rows,
-        })
+        rows.retain(|(_, terms, _)| !terms.is_empty());
+
+        // Which products of variables tell apart what the problem treats differently.
+        let parity = |k: usize, i: usize| program.squares[k].0[i].parity();
+        let mut signs = Signs::default();
+        let mut of_free: Vec<Option<u64>> = vec![None; program.free];
+        for (row, terms, right) in &rows {
+            if *right != 0.0 {
+                signs.add(*row);
+            }
+            for &(unknown, _) in terms {
+                signs.add(match unknown {
+                    Unknown::Free(i) => row ^ *of_free[i].get_or_insert(*row),
+                    Unknown::Entry(k, i, j) => row ^ parity(k, i) ^ parity(k, j),
+                });
+            }
+        }
+        let counts = |part: &Polynomial| part.terms.values().any(|&factor| factor != 0.0);
+        for (&unknown, _) in program.cost.parts.iter().filter(|(_, part)| counts(part)) {
+            signs.add(match unknown {
+                Unknown::Free(i) => of_free[i].unwrap_or(0),
+                Unknown::Entry(k, i, j) => parity(k, i) ^ parity(k, j),
+            });
+        }
+        let blocks: Vec<Vec<Vec<usize>>> = kept
+            .iter()
+            .enumerate()
+            .map(|(k, kept)| {
+                let mut blocks: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+                for &i in kept {
+                    blocks.entry(signs.rest(parity(k, i))).or_default().push(i);
+                }
+                blocks.into_values().collect()
+            })
+            .collect();
+        for (free, parity) in free.iter_mut().zip(&of_free) {
+            *free &= parity.is_none_or(|parity| signs.rest(parity) == 0);
+        }
+        let rows = rows
+            .into_iter()
+            .filter(|&(row, _, _)| signs.rest(row) == 0)
+            .map(|(_, mut terms, right)| {
+                terms.retain(|&(unknown, _)| match unknown {
+                    Unknown::Free(_) => true,
+                    Unknown::Entry(k, i, j) => signs.rest(parity(k, i) ^ parity(k, j)) == 0,
+                });
+                (terms, right)
+            })
+            .collect();
+        Ok(Self { blocks, free, rows })
+    }
+}
+
+/// Sets of variables, as bits. A mirror image that keeps the sign of the product of each set is a symmetry, and then it
+/// also keeps that of all combinations.
+#[derive(Default)]
+struct Signs(Vec<u64>);
+
+impl Signs {
+    /// What no combination of the sets explains, the same for all that differ by one.
+    fn rest(&self, set: u64) -> u64 {
+        // The highest bit of each one is in none that came later, so one pass clears them all.
+        self.0.iter().fold(set, |rest, &own| rest.min(rest ^ own))
+    }
+
+    fn add(&mut self, set: u64) {
+        let rest = self.rest(set);
+        if rest != 0 {
+            self.0.push(rest);
+        }
     }
 }
 
@@ -1214,9 +1318,90 @@ mod tests {
         let motzkin = &x2 * &y2 * (&x2 + &y2 - 3.0) + 1.0;
         let mut program = Program::new(2);
         program.require_squares(&motzkin.into());
-        let kept = Reduced::new(&program).unwrap().kept;
-        assert_eq!(kept[0].len(), 4);
+        // They differ in which powers are odd, so symmetry leaves four blocks of one.
+        let blocks = Reduced::new(&program).unwrap().blocks;
+        assert_eq!(blocks[0].iter().map(Vec::len).collect::<Vec<_>>(), [1; 4]);
         // It is never negative, but no sum of squares.
         assert_eq!(program.solve().unwrap_err(), NoSolution::Infeasible);
+    }
+
+    #[test]
+    fn mirror_images_split_the_gram_matrix() {
+        // The lowest value of x⁴ + y⁴ + z⁴ − 2xy − 2z² is −1.5: xy = 1/2 and z² = 1.
+        let [x, y, z] = Polynomial::variables();
+        let p = x.power(4) + y.power(4) + z.power(4) - &x * &y * 2.0 - &z * &z * 2.0;
+        let mut program = Program::new(3);
+        let low = program.number();
+        program.maximize(&low);
+        program.require_squares(&(Affine::from(p) - &low));
+        // Nothing changes with −z, or with −x and −y together: {1, x², xy, y², z²}, {x, y}, {xz, yz} and {z}.
+        let mut sizes: Vec<_> = Reduced::new(&program).unwrap().blocks[0]
+            .iter()
+            .map(Vec::len)
+            .collect();
+        sizes.sort_unstable();
+        assert_eq!(sizes, [1, 2, 2, 5]);
+        let best = program.solve().unwrap();
+        assert!((best.number(&low) + 1.5).abs() < 1e-7);
+
+        // A single odd term is the end of that.
+        let p = x.power(4) + y.power(4) + z.power(4) + &x + &y + &z;
+        let mut program = Program::new(3);
+        program.require_squares(&(Affine::from(p) + &Polynomial::constant(3, 5.0)));
+        assert_eq!(Reduced::new(&program).unwrap().blocks[0].len(), 1);
+    }
+
+    #[test]
+    fn unknown_coefficients_take_part_in_the_symmetry() {
+        // q(x) = a + b x + c x² below 1 + x² everywhere, with the largest q(0) + q(1) + q(−1). Only b is odd, so it is 0.
+        let [x] = Polynomial::variables();
+        let mut program = Program::new(1);
+        let q = program.polynomial(&monomials(1, 0..=2));
+        program.require_squares(&(Affine::from(&x * &x + 1.0) - &q));
+        let sum = q.at(&[0.0]) + &q.at(&[1.0]) + &q.at(&[-1.0]);
+        program.maximize(&sum);
+        let reduced = Reduced::new(&program).unwrap();
+        assert_eq!(reduced.free, [true, false, true]);
+        let best = program.solve().unwrap();
+        assert!((best.number(&sum) - 5.0).abs() < 1e-6);
+
+        // If q(1) alone counts, the mirror image has another cost, so b has to stay.
+        program.maximize(&q.at(&[1.0]));
+        assert_eq!(Reduced::new(&program).unwrap().free, [true; 3]);
+        // The same if b has to be something.
+        program.maximize(&sum);
+        program.require_zero(&(q.coefficient(&[1]) - &Polynomial::constant(1, 0.5)));
+        assert_eq!(Reduced::new(&program).unwrap().free, [true; 3]);
+        assert!((program.solve().unwrap().number(&q.coefficient(&[1])) - 0.5).abs() < 1e-7);
+    }
+
+    #[test]
+    fn combinations_of_sets_are_told_apart() {
+        for sets in [
+            [0b0011, 0b0010, 0b1010],
+            [0b0001, 0b0111, 0b1100],
+            [0b1111, 0b0101, 0b1010],
+        ] {
+            let mut signs = Signs::default();
+            for set in sets {
+                signs.add(set);
+            }
+            let all: BTreeSet<u64> = (0..8_usize)
+                .map(|pick| {
+                    (0..3)
+                        .filter(|i| pick >> i & 1 == 1)
+                        .fold(0, |sum, i| sum ^ sets[i])
+                })
+                .collect();
+            for a in 0..16 {
+                for b in 0..16 {
+                    assert_eq!(
+                        signs.rest(a) == signs.rest(b),
+                        all.contains(&(a ^ b)),
+                        "{sets:?} {a} {b}"
+                    );
+                }
+            }
+        }
     }
 }

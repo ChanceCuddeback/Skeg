@@ -8,6 +8,8 @@
 //! tangents, solves that quadratic program, and moves toward its answer as far as that helps (sequential quadratic
 //! programming). [`AugmentedLagrangian`] instead adds the violations to the cost, as springs whose rest positions it
 //! adjusts, and needs no quadratic program with constraints.
+//! [`InteriorPoint`] turns the limits into a barrier that gets thinner and thinner, and only solves equations.
+//! [`Solver`] chooses among them.
 //!
 //! A planner writes its problem as a [`Program`]. Most of its derivatives are 0, so it lists only the others as
 //! [entries](Entry). [`crate::transcription`] does that for trajectories.
@@ -50,11 +52,15 @@
 //! depends on the start. If they stop because the constraints contradict each other, that is also only true
 //! nearby.
 
+mod band;
 mod factor;
+mod interior;
+mod order;
 mod sparse;
 
 use nalgebra::{DMatrix, DVector};
 
+pub use interior::InteriorPoint;
 pub use sparse::{SparseQp, SparseSolution};
 use sparse::{add_transposed, convexity, size, symmetric_times, times};
 
@@ -214,6 +220,50 @@ impl Default for Sqp {
         Self {
             tolerance: 1e-8,
             iterations: 300,
+        }
+    }
+}
+
+/// Which method to use.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Solver {
+    /// Stays closer to the start, so it is the better one if that is nearly a minimum.
+    Sqp(Sqp),
+    /// Finds a minimum from more starts, and is much faster for more than some 200 unknowns.
+    InteriorPoint(InteriorPoint),
+    /// The first one, and if that gets stuck, the second one from the same start.
+    Both(Sqp, InteriorPoint),
+}
+
+impl Default for Solver {
+    /// Both, with at most 30 quadratic programs before the change.
+    fn default() -> Self {
+        let first = Sqp {
+            iterations: 30,
+            ..Sqp::default()
+        };
+        Self::Both(first, InteriorPoint::default())
+    }
+}
+
+impl Solver {
+    /// Searches for a minimum from `start`, which does not have to meet the constraints.
+    ///
+    /// # Errors
+    ///
+    /// [`Stuck`] with the last point, if that is not a minimum.
+    ///
+    /// # Panics
+    ///
+    /// If `start` or an answer of `program` has the wrong size.
+    pub fn solve(&self, program: &impl Program, start: &DVector<f64>) -> Result<Optimum, Stuck> {
+        match self {
+            Self::InteriorPoint(method) => method.solve(program, start),
+            Self::Sqp(method) => method.solve(program, start),
+            Self::Both(first, second) => {
+                let answer = first.solve(program, start);
+                answer.or_else(|_| second.solve(program, start))
+            }
         }
     }
 }
@@ -853,6 +903,11 @@ mod tests {
             assert!((best.cost - 17.014_017_289_1).abs() < 1e-7);
             assert!((best.multipliers - dvector![-0.552_293_66, 0.161_468_57]).amax() < 1e-6);
             assert!(best.iterations < 20, "{}", best.iterations);
+            let best = InteriorPoint::default().solve(&program, &start).unwrap();
+            assert!((&best.x - &known).amax() < 1e-6, "{best:?}");
+            assert!((best.cost - 17.014_017_289_1).abs() < 1e-6);
+            assert!((best.multipliers - dvector![-0.552_293_66, 0.161_468_57]).amax() < 1e-6);
+            assert!(best.iterations < 25, "{}", best.iterations);
             let (best, _) = AugmentedLagrangian::default()
                 .solve(&program, &start)
                 .unwrap();
@@ -887,9 +942,62 @@ mod tests {
         }
     }
 
+    /// A program with its cost in a unit that is `cost` times smaller, and its constraints in one that is `rows` times smaller.
+    struct InUnits<P> {
+        program: P,
+        cost: f64,
+        rows: f64,
+    }
+
+    impl<P: Program> Program for InUnits<P> {
+        fn limits(&self) -> Vec<Range> {
+            self.program.limits()
+        }
+        fn targets(&self) -> Vec<Range> {
+            let scaled = |(low, high): Range| (low * self.rows, high * self.rows);
+            self.program.targets().into_iter().map(scaled).collect()
+        }
+        fn cost(&self, x: &DVector<f64>) -> f64 {
+            self.program.cost(x) * self.cost
+        }
+        fn gradient(&self, x: &DVector<f64>) -> DVector<f64> {
+            self.program.gradient(x) * self.cost
+        }
+        fn constraints(&self, x: &DVector<f64>) -> DVector<f64> {
+            self.program.constraints(x) * self.rows
+        }
+        fn jacobian(&self, x: &DVector<f64>) -> Vec<Entry> {
+            let scaled = |(i, j, value)| (i, j, value * self.rows);
+            self.program.jacobian(x).into_iter().map(scaled).collect()
+        }
+    }
+
+    #[test]
+    fn multipliers_are_in_the_units_of_the_program() {
+        let program = InUnits {
+            program: Hs71 { exact: false },
+            cost: 1e3,
+            rows: 1e4,
+        };
+        let start = dvector![1.0, 5.0, 5.0, 1.0];
+        let best = InteriorPoint::default().solve(&program, &start).unwrap();
+        assert!((best.cost - 17_014.017_289_1).abs() < 1e-3, "{best:?}");
+        let known = dvector![-0.552_293_66, 0.161_468_57] / 10.0;
+        assert!((&best.multipliers - known).amax() < 1e-6, "{best:?}");
+    }
+
     #[test]
     fn a_narrow_valley_is_followed_to_its_end() {
         let start = dvector![-1.2, 1.0];
+        for (radius, end) in [
+            (2.0, dvector![1.0, 1.0]),
+            (1.0, dvector![0.786_415_15, 0.617_698_31]),
+        ] {
+            let best = InteriorPoint::default()
+                .solve(&Valley { radius }, &start)
+                .unwrap();
+            assert!((best.x - end).amax() < 1e-6, "{radius}");
+        }
         let best = Sqp::default()
             .solve(&Valley { radius: 2.0 }, &start)
             .unwrap();
@@ -933,6 +1041,12 @@ mod tests {
             .unwrap_err();
         assert_eq!(stuck.reason, Reason::Infeasible, "{stuck}");
         assert!((stuck.last.x[0] - 1.0).abs() < 1e-6, "{stuck:?}");
+        let stuck = InteriorPoint::default()
+            .solve(&Impossible, &dvector![3.0])
+            .unwrap_err();
+        assert_eq!(stuck.reason, Reason::Infeasible, "{stuck}");
+        // It keeps 1 % away from a limit while it looks.
+        assert!((stuck.last.x[0] - 1.0).abs() < 2e-2, "{stuck:?}");
     }
 
     #[test]

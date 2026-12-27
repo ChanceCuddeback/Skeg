@@ -28,6 +28,7 @@
 //! The results are tested against [Drake](https://drake.mit.edu), the toolbox by the same
 //! author. The scripts in `py/underactuated` write Drake's answers into `tests/reference`.
 
+mod dense;
 pub mod dp;
 pub mod energy;
 pub mod explicit_mpc;

@@ -11,8 +11,8 @@
 //!
 //! # What it can handle
 //!
-//! Each step factors a matrix with one row per constraint and per free number. A few hundred of
-//! them take seconds, a thousand is the end. Blocks can have up to about 100 rows. Problems with a strict
+//! Each step factors a full matrix with one row per constraint and per free number. A thousand of them take
+//! about a second on a desktop computer, 2500 take ten. Blocks can have up to about 100 rows. Problems with a strict
 //! interior, on both sides, are solved to 8 or 9 digits. Without one, as in many sums-of-squares programs
 //! that are written down carelessly, 4 to 6 digits are normal for any solver of this kind.
 //!
@@ -37,7 +37,9 @@
 //! # Ok::<(), skeg_lab_optimal::sdp::NoSolution>(())
 //! ```
 
-use nalgebra::{Cholesky, DMatrix, DVector, Dyn, LU};
+use nalgebra::{Cholesky, DMatrix, DVector, Dyn};
+
+use crate::dense::Ldl;
 
 /// One unknown number of an [`Sdp`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -263,25 +265,26 @@ struct Residuals {
     free: DVector<f64>,
 }
 
+/// A symmetric system, and its factors with a little added to the diagonal.
 struct Kkt {
     exact: DMatrix<f64>,
-    lu: LU<f64, Dyn, Dyn>,
+    factors: Ldl,
 }
 
 impl Kkt {
     fn solve(&self, right: &DVector<f64>) -> Option<DVector<f64>> {
-        let mut v = self.lu.solve(right)?;
+        let mut v = self.factors.solve(right);
         // Refinement undoes the regularization. Keep a round only if it helps.
-        let mut error = (right - &self.exact * &v).norm();
+        let mut gap = right - &self.exact * &v;
         for _ in 0..4 {
-            let better = &v + self.lu.solve(&(right - &self.exact * &v))?;
-            let now = (right - &self.exact * &better).norm();
-            if now.is_nan() || now >= error {
+            let better = &v + self.factors.solve(&gap);
+            let left = right - &self.exact * &better;
+            if left.norm().is_nan() || left.norm() >= gap.norm() {
                 break;
             }
-            (v, error) = (better, now);
+            (v, gap) = (better, left);
         }
-        error.is_finite().then_some(v)
+        gap.norm().is_finite().then_some(v)
     }
 }
 
@@ -409,7 +412,7 @@ impl Solver {
         }
         Kkt {
             exact,
-            lu: matrix.lu(),
+            factors: Ldl::new(matrix),
         }
     }
 
