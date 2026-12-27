@@ -5,6 +5,7 @@ use num_traits::float::FloatCore;
 
 use super::{
     Limit, Number, Slope, Status,
+    curved::{Curved, slopes, weighted},
     limits::{Limited, Limits, Outcome, Search},
     number::{add, jacobian, varying},
 };
@@ -472,8 +473,8 @@ where
     ) -> RootEstimate<S, N> {
         let window = self.window(SMatrix::zeros());
         let push = self.memory.unknown.column(k).into_owned();
-        let motion = jacobian(&window.next(k, &varying(from), &push.map(Into::into)));
-        let spread = jacobian(&window.next(k, &from.map(Into::into), &varying(&push)));
+        let next = window.next(k, &Curved::states(from), &Curved::inputs(&push));
+        let (_, motion, spread) = slopes(&next);
         RootEstimate::from_root(
             to + motion * (known.estimate().mean - from) - spread * push,
             root::sum(motion * known.root(), spread),
@@ -755,15 +756,11 @@ where
             }
             let before = &states[k - 1];
             let push = unknown.column(k).into_owned();
-            let mut sum = SVector::zeros();
-            let next = self.next(k, &before.map(Into::into), &varying(&push));
-            add(&mut sum, &next, &later);
+            let next = self.next(k, &Curved::states(before), &Curved::inputs(&push));
+            let (before, push) = weighted(&next, &later);
             let mut column = slopes.column_mut(k);
-            column += sum;
-            let next = self.next(k, &varying(before), &push.map(Into::into));
-            sum.fill(S::zero());
-            add(&mut sum, &next, &later);
-            later = sum;
+            column += push;
+            later = before;
         }
         (cost, slopes)
     }

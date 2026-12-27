@@ -3,7 +3,7 @@ use num_traits::float::FloatCore;
 
 use super::{
     Task,
-    number::{jacobian, varying},
+    curved::{Curved, slopes},
     sets::Set,
 };
 use crate::{
@@ -80,8 +80,7 @@ impl<S: Real, const N: usize, const M: usize, const H: usize> Track<S, N, M, H> 
                 self.states.column(k).into_owned(),
                 self.inputs.column(k).into_owned(),
             );
-            let a = jacobian(&task.next(&varying(&x), &u.map(Into::into)));
-            let b = jacobian(&task.next(&x.map(Into::into), &varying(&u)));
+            let (_, a, b) = slopes(&task.next(&Curved::states(&x), &Curved::inputs(&u)));
             for _ in 0..if k + 1 == H { H + 1 } else { 1 } {
                 let push = b.transpose() * later;
                 let gain = (r + push * b)

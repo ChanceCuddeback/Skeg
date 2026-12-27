@@ -28,6 +28,7 @@
 //!
 //! A pointing task fits that well, and `tests/orientation.rs` has one. Something that tumbles does not.
 
+mod curved;
 pub mod exact;
 pub mod ilqr;
 mod limits;
