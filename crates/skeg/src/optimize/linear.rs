@@ -65,7 +65,7 @@ use num_traits::float::FloatCore;
 
 use super::{
     Decision, Status,
-    sets::{Range, Set},
+    sets::{Cast, Range, Set},
 };
 use crate::{
     Anytime, Controller, Elapsed,
@@ -80,7 +80,14 @@ use crate::{
 /// A plan costs `(x - target)' error (x - target) + (u - usual)' effort (u - usual)` in each step, and the
 /// state at its end costs the same with `last` instead of `error`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LinearTask<T, const N: usize, const M: usize, const C: usize = 0> {
+pub struct LinearTask<
+    T,
+    const N: usize,
+    const M: usize,
+    const C: usize = 0,
+    U = Range<T, M>,
+    Y = Range<T, C>,
+> {
     /// How the state moves in one step.
     pub model: Sampled<T, N, M>,
     /// How bad it is to be off, after each step but the last one. Symmetric, without negative eigenvalues.
@@ -90,14 +97,14 @@ pub struct LinearTask<T, const N: usize, const M: usize, const C: usize = 0> {
     /// How bad it is to be off at the end of the plan. It stands for everything after that. Like `error`.
     pub last: SMatrix<T, N, N>,
     /// Which inputs are allowed.
-    pub inputs: Range<T, M>,
+    pub inputs: U,
     /// Which numbers have limits: `outputs * state`. One row for each.
     pub outputs: SMatrix<T, C, N>,
     /// What they are allowed to be after each step.
-    pub limits: Range<T, C>,
+    pub limits: Y,
 }
 
-impl<T: Real, const N: usize, const M: usize> LinearTask<T, N, M> {
+impl<T: Real, const N: usize, const M: usize, U> LinearTask<T, N, M, 0, U> {
     /// Only the inputs have limits. The end of the plan costs what an [LQR](lqr) would pay from there on
     /// if there were no limits. So a plan is as good as one that goes on forever, provided that the limits no
     /// longer matter at its end.
@@ -109,7 +116,7 @@ impl<T: Real, const N: usize, const M: usize> LinearTask<T, N, M> {
         model: Sampled<T, N, M>,
         error: SMatrix<T, N, N>,
         effort: SMatrix<T, M, M>,
-        inputs: Range<T, M>,
+        inputs: U,
     ) -> Result<Self, DesignError> {
         let gain = lqr(&model, &error, &effort)?;
         // What that costs forever: each round adds up twice as many steps as the one before.
@@ -138,11 +145,11 @@ impl<T: Real, const N: usize, const M: usize> LinearTask<T, N, M> {
     /// It keeps them after each step, and not in between, nor in the state that it starts from, since
     /// nothing can be done about that. They hold as far as the plan is [solved](Status::Solved).
     #[must_use]
-    pub fn with_outputs<const C: usize>(
+    pub fn with_outputs<const C: usize, Y>(
         self,
         outputs: SMatrix<T, C, N>,
-        limits: Range<T, C>,
-    ) -> LinearTask<T, N, M, C> {
+        limits: Y,
+    ) -> LinearTask<T, N, M, C, U, Y> {
         LinearTask {
             model: self.model,
             error: self.error,
@@ -264,8 +271,16 @@ fn moved_on<S: Real, const R: usize, const H: usize>(
 /// - **It takes many rounds if the numbers are very unequal,** such as inputs that cost next to nothing. If
 ///   it is often [out of time](Status::OutOfTime), make `effort` larger.
 #[derive(Clone, Copy, Debug)]
-pub struct LinearMpc<S, const N: usize, const M: usize, const H: usize, const C: usize = 0> {
-    task: LinearTask<S, N, M, C>,
+pub struct LinearMpc<
+    S,
+    const N: usize,
+    const M: usize,
+    const H: usize,
+    const C: usize = 0,
+    U = Range<S, M>,
+    Y = Range<S, C>,
+> {
+    task: LinearTask<S, N, M, C, U, Y>,
     /// How long a step is, in seconds.
     step: S,
     /// What to add to each input for each unit of the state before the step, and the inverse of how
@@ -303,8 +318,12 @@ struct Run<S, const N: usize, const M: usize, const H: usize, const C: usize> {
 type Gains<S, const N: usize, const M: usize, const H: usize> =
     ([SMatrix<S, M, N>; H], [SMatrix<S, M, M>; H]);
 
-impl<S: Real, const N: usize, const M: usize, const H: usize, const C: usize>
-    LinearMpc<S, N, M, H, C>
+impl<S, U, Y, const N: usize, const M: usize, const H: usize, const C: usize>
+    LinearMpc<S, N, M, H, C, U, Y>
+where
+    S: Real,
+    U: Set<S, M> + Copy,
+    Y: Set<S, C> + Copy,
 {
     /// Computes all gains. `seconds` is the time that one step of the model takes.
     ///
@@ -317,7 +336,7 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const C: usize>
     /// # Panics
     ///
     /// If `seconds` is not above 0, or if there are no steps.
-    pub fn new(task: LinearTask<S, N, M, C>, seconds: S) -> Result<Self, DesignError> {
+    pub fn new(task: LinearTask<S, N, M, C, U, Y>, seconds: S) -> Result<Self, DesignError> {
         assert!(H > 0, "a plan needs steps");
         assert!(
             seconds > S::zero() && FloatCore::is_finite(seconds),
@@ -341,7 +360,7 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const C: usize>
         };
         // Without weights at first, to see how strongly everything reacts.
         (new.gains, new.inverses) = new.find_gains()?;
-        new.weights = new.good_weights();
+        new.weights = new.even(new.good_weights());
         (new.gains, new.inverses) = new.find_gains()?;
         Ok(new)
     }
@@ -349,7 +368,11 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const C: usize>
     /// The same in another precision, such as `f32` after a design in `f64`. It forgets its plan.
     ///
     /// The limits are rounded to the nearest number, too.
-    pub fn cast<T: Real>(&self) -> LinearMpc<T, N, M, H, C> {
+    pub fn cast<T: Real>(&self) -> LinearMpc<T, N, M, H, C, U::Output, Y::Output>
+    where
+        U: Cast<T>,
+        Y: Cast<T>,
+    {
         LinearMpc {
             task: LinearTask {
                 model: Sampled {
@@ -359,9 +382,9 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const C: usize>
                 error: cast(&self.task.error),
                 effort: cast(&self.task.effort),
                 last: cast(&self.task.last),
-                inputs: cast_range(&self.task.inputs),
+                inputs: self.task.inputs.cast(),
                 outputs: cast(&self.task.outputs),
-                limits: cast_range(&self.task.limits),
+                limits: self.task.limits.cast(),
             },
             step: number(self.step),
             gains: self.gains.map(|gain| cast(&gain)),
@@ -416,6 +439,9 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const C: usize>
     /// [`new`](Self::new) chooses them so that it works well for most tasks. If yours takes long, try 3 times
     /// more and less. It computes all gains again.
     ///
+    /// Numbers that depend on each other, such as those of a [cone](super::sets::Cone), have to count the same. It
+    /// takes the geometric mean of the least and the largest weight for them.
+    ///
     /// # Errors
     ///
     /// [`DesignError::NoSolution`] if a weight is not above 0, or if the numbers get out of hand.
@@ -427,7 +453,7 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const C: usize>
         if !inputs.iter().chain(outputs.iter()).all(|w| *w > S::zero()) {
             return Err(DesignError::NoSolution);
         }
-        self.weights = (inputs, outputs);
+        self.weights = self.even((inputs, outputs));
         (self.gains, self.inverses) = self.find_gains()?;
         self.set_drift(self.drift);
         // The prices are in units of the weights.
@@ -442,7 +468,7 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const C: usize>
     }
 
     /// The task.
-    pub const fn task(&self) -> &LinearTask<S, N, M, C> {
+    pub const fn task(&self) -> &LinearTask<S, N, M, C, U, Y> {
         &self.task
     }
 
@@ -617,6 +643,15 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const C: usize>
         (effort * ratio, output)
     }
 
+    /// The same weight for all numbers that depend on each other. Otherwise the nearest point in a set would not be
+    /// the best one.
+    fn even(&self, weights: (SVector<S, M>, SVector<S, C>)) -> (SVector<S, M>, SVector<S, C>) {
+        (
+            even(&weights.0, &self.task.inputs.groups()),
+            even(&weights.1, &self.task.limits.groups()),
+        )
+    }
+
     /// One round. Returns whether both copies agree, or `None` if the numbers got out of hand.
     fn round(&self, from: &SVector<S, N>, plan: &mut LinearMpcState<S, M, H, C>) -> Option<bool> {
         let task = &self.task;
@@ -723,7 +758,7 @@ fn split<S: Real, const D: usize>(
     wanted: &SVector<S, D>,
     old: &SVector<S, D>,
     price: &SVector<S, D>,
-    allowed: &Range<S, D>,
+    allowed: &impl Set<S, D>,
     most: Option<SVector<S, D>>,
     worst: &mut S,
 ) -> (SVector<S, D>, SVector<S, D>) {
@@ -734,15 +769,49 @@ fn split<S: Real, const D: usize>(
     allowed.project(&mut best);
     let mut price = point - best;
     if let Some(most) = most {
-        price = price.zip_map(&most, |price, most| {
-            FloatCore::max(FloatCore::min(price, most), -most)
-        });
+        price = cut(&price, &most, &allowed.groups());
         // Beyond that price, the limit gives way.
         best = point - price;
     }
     let off = FloatCore::max(largest(&(wanted - best)), largest(&(best - old)));
     *worst = FloatCore::max(*worst, off);
     (best, price)
+}
+
+/// Makes the numbers of each group smaller until they are together no longer than its `most`.
+fn cut<S: Real, const D: usize>(
+    price: &SVector<S, D>,
+    most: &SVector<S, D>,
+    groups: &[usize; D],
+) -> SVector<S, D> {
+    SVector::from_fn(|i, _| {
+        let square = (0..D)
+            .filter(|j| groups[*j] == groups[i])
+            .fold(S::zero(), |sum, j| sum + price[j] * price[j]);
+        if square > most[i] * most[i] {
+            price[i] * (most[i] / ComplexField::sqrt(square))
+        } else {
+            price[i]
+        }
+    })
+}
+
+/// The geometric mean of the least and the largest number of each group.
+fn even<S: Real, const D: usize>(weights: &SVector<S, D>, groups: &[usize; D]) -> SVector<S, D> {
+    SVector::from_fn(|i, _| {
+        let (mut least, mut most) = (weights[i], weights[i]);
+        for (weight, group) in weights.iter().zip(groups) {
+            if *group == groups[i] {
+                least = FloatCore::min(least, *weight);
+                most = FloatCore::max(most, *weight);
+            }
+        }
+        if least < most {
+            ComplexField::sqrt(least) * ComplexField::sqrt(most)
+        } else {
+            weights[i]
+        }
+    })
 }
 
 /// The largest absolute value, or 0 if there is none.
@@ -762,18 +831,12 @@ pub(super) fn cast<S: Real, T: Real, const R: usize, const C: usize>(
     m.map(number)
 }
 
-pub(super) fn cast_range<S: Real, T: Real, const D: usize>(range: &Range<S, D>) -> Range<T, D> {
-    // The ends of a range are the nearest points to infinity.
-    let end = |sign: S| {
-        let mut end = SVector::repeat(sign * <S as FloatCore>::infinity());
-        range.project(&mut end);
-        cast(&end)
-    };
-    Range::new(end(-S::one()), end(S::one()))
-}
-
-impl<S: Real, const N: usize, const M: usize, const H: usize, const C: usize> Controller
-    for LinearMpc<S, N, M, H, C>
+impl<S, U, Y, const N: usize, const M: usize, const H: usize, const C: usize> Controller
+    for LinearMpc<S, N, M, H, C, U, Y>
+where
+    S: Real,
+    U: Set<S, M> + Copy,
+    Y: Set<S, C> + Copy,
 {
     type Scalar = S;
     type Input = SVector<S, N>;
@@ -799,8 +862,12 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const C: usize> Co
 }
 
 /// Each portion is one round, or less.
-impl<S: Real, const N: usize, const M: usize, const H: usize, const C: usize> Anytime
-    for LinearMpc<S, N, M, H, C>
+impl<S, U, Y, const N: usize, const M: usize, const H: usize, const C: usize> Anytime
+    for LinearMpc<S, N, M, H, C, U, Y>
+where
+    S: Real,
+    U: Set<S, M> + Copy,
+    Y: Set<S, C> + Copy,
 {
     fn begin(&mut self, state: &SVector<S, N>, time: Elapsed<S>) -> bool {
         if !(all_finite(state) && time.is_valid()) {

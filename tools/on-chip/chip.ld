@@ -1,8 +1,10 @@
 /* A Cortex-M4F with more memory than most, so that nothing but time matters. */
+/* Each scene has to be in this list, or it is thrown away. */
 ENTRY(linear_2_1_20)
 EXTERN(linear_2_1_20 linear_6_2_20 linear_12_4_10 linear_12_4_20)
 EXTERN(exact_2_1_20 exact_6_2_20 exact_12_4_10 exact_12_4_20)
 EXTERN(linear_walls exact_walls)
+EXTERN(cone_rocket)
 EXTERN(cart_pole_ilqr cart_pole_mpc)
 SECTIONS
 {

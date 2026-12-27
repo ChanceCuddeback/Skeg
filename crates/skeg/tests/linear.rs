@@ -96,7 +96,7 @@ impl<const N: usize, const M: usize, const H: usize, const C: usize> Case<N, M, 
 
 #[test]
 fn plans_are_those_of_clarabel() {
-    let answers = Answers::read();
+    let answers = Answers::linear();
     for name in ["cart0", "cart1", "cart2"] {
         Case::<2, 1, 20, 0>::new(&answers, name).check(name, Status::Solved);
     }
@@ -117,7 +117,7 @@ fn plans_are_those_of_clarabel() {
 /// The cost of the end is the solution of the Riccati equation, which `SciPy` computed.
 #[test]
 fn the_end_costs_what_an_lqr_would_pay() {
-    let answers = Answers::read();
+    let answers = Answers::linear();
     for name in ["cart0", "cart1", "cart2"] {
         let task = *Case::<2, 1, 20, 0>::new(&answers, name).control.task();
         let ours = LinearTask::new(task.model, task.error, task.effort, task.inputs).unwrap();

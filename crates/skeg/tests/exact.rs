@@ -62,7 +62,7 @@ fn check<const N: usize, const M: usize, const H: usize, const V: usize, const C
 
 #[test]
 fn plans_are_those_of_clarabel() {
-    let answers = Answers::read();
+    let answers = Answers::linear();
     for name in ["cart0", "cart1", "cart2"] {
         check::<2, 1, 20, 20, 0>(&answers, name, Status::Solved);
     }

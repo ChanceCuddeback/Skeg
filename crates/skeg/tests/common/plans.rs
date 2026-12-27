@@ -1,5 +1,5 @@
-//! Plans of Clarabel for linear systems with limits.
-//! `py/underactuated/linear_reference.py` wrote them down, and checked them with OSQP.
+//! Plans of Clarabel for linear systems with limits. `py/underactuated/linear_reference.py` and
+//! `cone_reference.py` wrote them down, and checked them with OSQP or SCS.
 #![allow(dead_code, reason = "no test file uses all of it")]
 
 use std::collections::HashMap;
@@ -14,8 +14,13 @@ use skeg::{
 pub struct Answers(HashMap<&'static str, Vec<f64>>);
 
 impl Answers {
-    pub fn read() -> Self {
-        let lines = include_str!("../reference/linear.txt").lines();
+    /// The plans with ranges only.
+    pub fn linear() -> Self {
+        Self::read(include_str!("../reference/linear.txt"))
+    }
+
+    pub fn read(text: &'static str) -> Self {
+        let lines = text.lines();
         let values = lines
             .filter(|line| !line.starts_with('#'))
             .map(|line| {
@@ -40,8 +45,15 @@ impl Answers {
 }
 
 /// One plan, and what it is about.
-pub struct Known<const N: usize, const M: usize, const H: usize, const C: usize> {
-    pub task: LinearTask<f64, N, M, C>,
+pub struct Known<
+    const N: usize,
+    const M: usize,
+    const H: usize,
+    const C: usize,
+    U = Range<f64, M>,
+    Y = Range<f64, C>,
+> {
+    pub task: LinearTask<f64, N, M, C, U, Y>,
     pub price: Option<f64>,
     pub drift: SVector<f64, N>,
     pub targets: SMatrix<f64, N, H>,
@@ -54,6 +66,15 @@ pub struct Known<const N: usize, const M: usize, const H: usize, const C: usize>
 
 impl<const N: usize, const M: usize, const H: usize, const C: usize> Known<N, M, H, C> {
     pub fn new(answers: &Answers, name: &str) -> Self {
+        let inputs = Range::new(answers.get(name, "low"), answers.get(name, "high"));
+        let limits = Range::new(answers.get(name, "least"), answers.get(name, "most"));
+        Self::with_sets(answers, name, inputs, limits)
+    }
+}
+
+impl<const N: usize, const M: usize, const H: usize, const C: usize, U, Y> Known<N, M, H, C, U, Y> {
+    /// The answers know nothing about the sets.
+    pub fn with_sets(answers: &Answers, name: &str, inputs: U, limits: Y) -> Self {
         let task = LinearTask {
             model: Sampled {
                 transition: answers.get(name, "a"),
@@ -62,9 +83,9 @@ impl<const N: usize, const M: usize, const H: usize, const C: usize> Known<N, M,
             error: answers.get(name, "error"),
             effort: answers.get(name, "effort"),
             last: answers.get(name, "last"),
-            inputs: Range::new(answers.get(name, "low"), answers.get(name, "high")),
+            inputs,
             outputs: answers.get(name, "outputs"),
-            limits: Range::new(answers.get(name, "least"), answers.get(name, "most")),
+            limits,
         };
         Self {
             task,

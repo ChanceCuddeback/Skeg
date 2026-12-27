@@ -56,8 +56,8 @@ use num_traits::float::FloatCore;
 
 use super::{
     Decision, Status,
-    linear::{LinearTask, cast, cast_range, number, whole_steps},
-    sets::Set,
+    linear::{LinearTask, cast, number, whole_steps},
+    sets::{Cast, Set},
 };
 use crate::{
     Anytime, Controller, Elapsed,
@@ -485,9 +485,9 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const V: usize, co
                 error: cast(&self.task.error),
                 effort: cast(&self.task.effort),
                 last: cast(&self.task.last),
-                inputs: cast_range(&self.task.inputs),
+                inputs: self.task.inputs.cast(),
                 outputs: cast(&self.task.outputs),
-                limits: cast_range(&self.task.limits),
+                limits: self.task.limits.cast(),
             },
             step: number(self.step),
             gains: self.gains.map(|gain| cast(&gain)),

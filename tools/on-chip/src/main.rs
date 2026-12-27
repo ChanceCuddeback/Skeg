@@ -10,13 +10,13 @@ use core::{hint::black_box, panic::PanicInfo};
 use skeg::{
     Controller, Elapsed,
     design::Sampled,
-    nalgebra::{SMatrix, SVector, Vector1, Vector4},
+    nalgebra::{SMatrix, SVector, Vector1, Vector3, Vector4},
     optimize::{
         Decision, Mpc, Status,
         exact::ExactMpc,
         ilqr::Ilqr,
         linear::{LinearMpc, LinearTask},
-        sets::Range,
+        sets::{Cone, Range, RoundCone},
     },
     sim::rk4,
 };
@@ -163,6 +163,64 @@ linear!(linear_2_1_20, exact_2_1_20, 2, 1, 20);
 linear!(linear_6_2_20, exact_6_2_20, 6, 2, 20);
 linear!(linear_12_4_10, exact_12_4_10, 12, 4, 10);
 linear!(linear_12_4_20, exact_12_4_20, 12, 4, 20);
+
+/// Lands a rocket again and again, with gusts, as in the test `cones.rs`. The engine tilts by a slope of 0.3, and the
+/// way down has to stay in a cone.
+#[unsafe(no_mangle)]
+extern "C" fn cone_rocket(steps: u32, rounds: u32) {
+    const DT: f64 = 0.25;
+    let transition = SMatrix::<f64, 6, 6>::from_fn(|i, j| match (i, j) {
+        _ if i == j => 1.0,
+        _ if i + 3 == j => DT,
+        _ => 0.0,
+    });
+    let input = SMatrix::<f64, 6, 3>::from_fn(|i, j| match (i, j) {
+        _ if i == j => DT * DT / 2.0,
+        _ if i == j + 3 => DT,
+        _ => 0.0,
+    });
+    let error = SVector::from([1.0, 1.0, 1.0, 0.3, 0.3, 0.3]);
+    let engine = RoundCone {
+        slope: 0.3,
+        radius: 14.0,
+    };
+    let task = LinearTask::new(
+        Sampled { transition, input },
+        SMatrix::from_diagonal(&error),
+        SMatrix::identity() * 0.1,
+        engine,
+    );
+    let Ok(task) = task else { failed() };
+    let task = task.with_outputs(SMatrix::<f64, 3, 6>::identity(), Cone { slope: 0.8 });
+    let Ok(design) = LinearMpc::<f64, 6, 3, 20, 3, _, _>::new(task, DT) else {
+        failed()
+    };
+    let hover = Vector3::new(0.0, 0.0, 9.81);
+    let mut control = design.with_price(1000.0).cast::<f32>().with_rounds(rounds);
+    let (a, b) = (transition.cast::<f32>(), input.cast::<f32>());
+    let drift = -b * hover;
+    control.set_drift(drift);
+    control.set_target(SVector::zeros(), hover);
+    let mut random = Random(5);
+    let mut state = SVector::<f32, 6>::zeros();
+    for k in 0..steps {
+        if k.is_multiple_of(40) {
+            let height = 11.0 + random.next();
+            state = SVector::from([
+                0.4 * height * random.next(),
+                0.4 * height * random.next(),
+                height,
+                random.next(),
+                random.next(),
+                -5.0,
+            ])
+            .cast();
+        }
+        let input = timed(&mut control, &state, DT as f32);
+        state = a * state + b * input + drift;
+        state[3] += 0.02 * random.next() as f32;
+    }
+}
 
 const CART: model::SwingUp = model::SwingUp {
     step: 0.025,
