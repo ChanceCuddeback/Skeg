@@ -28,6 +28,10 @@
 //! The next problem is almost the same as the last one, so it starts from the last plan and its prices, and
 //! often needs only a few rounds.
 //!
+//! Sometimes a limit is expensive to keep, or there is no way to keep it. Its price then has far to go, and gets there in
+//! tiny steps. If that is why a plan takes long, the weight of just that limit grows. This needs new gains, which take
+//! about as long as 5 rounds.
+//!
 //! ```
 //! use skeg::{Controller, Elapsed, design::{DesignError, sample}};
 //! use skeg::nalgebra::{Matrix1, Matrix2, RowVector2, Vector1, Vector2};
@@ -65,8 +69,8 @@ use num_traits::float::FloatCore;
 
 use super::{
     Decision, Status,
-    sets::{Cast, Range, Set},
-    tube::Planner,
+    sets::{Cast, Range, Set, Shrink},
+    tube::{Planner, is_near},
 };
 use crate::{
     Anytime, Controller, Elapsed,
@@ -245,8 +249,8 @@ fn moved_on<S: Real, const R: usize, const H: usize>(
 /// numbers are. So measure one on your chip, and set [`with_rounds`](Self::with_rounds). It is also
 /// [`Anytime`], one round at a time.
 ///
-/// It keeps `H` gains of `M` by `N` and as many matrices of `M` by `M`, and about 10 numbers for each input
-/// and state of each step.
+/// It keeps `2 H` gains of `M` by `N` and as many matrices of `M` by `M`, and about 10 numbers for each input
+/// and state of each step. For 12 states, 4 inputs and 20 steps, that is 19 kB in `f32`.
 ///
 /// # Precision
 ///
@@ -284,23 +288,66 @@ pub struct LinearMpc<
     task: LinearTask<S, N, M, C, U, Y>,
     /// How long a step is, in seconds.
     step: S,
-    /// What to add to each input for each unit of the state before the step, and the inverse of how
-    /// steeply the cost grows with the input.
-    gains: [SMatrix<S, M, N>; H],
-    inverses: [SMatrix<S, M, M>; H],
-    /// How much a disagreement between the two copies counts.
+    /// How much a disagreement between the two copies counts at first.
     weights: (SVector<S, M>, SVector<S, C>),
+    /// What follows from that.
+    usual_gear: Gear<S, N, M, H, C>,
+    /// The same with larger weights where a plan needs them.
+    strict_gear: Gear<S, N, M, H, C>,
     /// Where to go after each step, and the inputs that this usually takes.
     targets: SMatrix<S, N, H>,
     usual: SMatrix<S, M, H>,
     drift: SVector<S, N>,
-    /// How much the drift of each step changes the slope of all later costs.
-    pushes: SMatrix<S, N, H>,
     rounds: u32,
     tolerance: S,
     price: S,
     memory: LinearMpcState<S, M, H, C>,
     run: Option<Run<S, N, M, H, C>>,
+}
+
+/// Everything that depends on the weights.
+#[derive(Clone, Copy, Debug)]
+struct Gear<S, const N: usize, const M: usize, const H: usize, const C: usize> {
+    /// How much a disagreement between the two copies counts in each step.
+    inputs: SMatrix<S, M, H>,
+    outputs: SMatrix<S, C, H>,
+    /// What to add to each input for each unit of the state before the step, and the inverse of how
+    /// steeply the cost grows with the input.
+    gains: [SMatrix<S, M, N>; H],
+    inverses: [SMatrix<S, M, M>; H],
+    /// How much the drift of each step changes the slope of all later costs.
+    pushes: SMatrix<S, N, H>,
+}
+
+impl<S: Real, const N: usize, const M: usize, const H: usize, const C: usize> Gear<S, N, M, H, C> {
+    fn new(inputs: SMatrix<S, M, H>, outputs: SMatrix<S, C, H>) -> Self {
+        Self {
+            inputs,
+            outputs,
+            gains: [SMatrix::zeros(); H],
+            inverses: [SMatrix::zeros(); H],
+            pushes: SMatrix::zeros(),
+        }
+    }
+
+    fn cast<T: Real>(&self) -> Gear<T, N, M, H, C> {
+        Gear {
+            inputs: cast(&self.inputs),
+            outputs: cast(&self.outputs),
+            gains: self.gains.map(|gain| cast(&gain)),
+            inverses: self.inverses.map(|inverse| cast(&inverse)),
+            pushes: cast(&self.pushes),
+        }
+    }
+}
+
+/// How far it got with new gains.
+#[derive(Clone, Copy, Debug)]
+struct Shift<S, const N: usize> {
+    /// The steps before this one are still to come.
+    before: usize,
+    /// How much the state after the step before counts, with everything later.
+    later: SMatrix<S, N, N>,
 }
 
 /// A plan in the making.
@@ -313,13 +360,35 @@ struct Run<S, const N: usize, const M: usize, const H: usize, const C: usize> {
     /// The time since the plan that it remembers, in seconds.
     waited: S,
     rounds: u32,
+    /// After so many rounds, it looks whether a limit needs a larger weight.
+    look_at: u32,
+    /// Whether it uses the strict gear.
+    is_strict: bool,
+    /// How often it has gone back from there to the usual one.
+    returns: u32,
+    /// New gains in the making.
+    shift: Option<Shift<S, N>>,
     settled: bool,
     is_late: bool,
 }
 
-/// The gain of each step, and the inverse of how steeply the cost grows with its input.
-type Gains<S, const N: usize, const M: usize, const H: usize> =
-    ([SMatrix<S, M, N>; H], [SMatrix<S, M, M>; H]);
+/// It looks for the first time after so many rounds whether a limit needs a larger weight.
+const LOOK: u32 = 15;
+
+/// And if none did, again after so many more.
+const LOOK_AGAIN: u32 = 5;
+
+/// New gains take so many portions.
+const SHIFT: u32 = 5;
+
+/// By how much a weight grows at once.
+const RAISE: f64 = 10.0;
+
+/// How much larger a weight can get at most.
+const MOST: f64 = 1e4;
+
+/// So often, a plan that settles with large weights has to do so with the usual ones as well.
+const RETURNS: u32 = 2;
 
 impl<S, U, Y, const N: usize, const M: usize, const H: usize, const C: usize>
     LinearMpc<S, N, M, H, C, U, Y>
@@ -348,13 +417,12 @@ where
         let mut new = Self {
             task,
             step: seconds,
-            gains: [SMatrix::zeros(); H],
-            inverses: [SMatrix::zeros(); H],
             weights: (SVector::zeros(), SVector::zeros()),
+            usual_gear: Gear::new(SMatrix::zeros(), SMatrix::zeros()),
+            strict_gear: Gear::new(SMatrix::zeros(), SMatrix::zeros()),
             targets: SMatrix::zeros(),
             usual: SMatrix::zeros(),
             drift: SVector::zeros(),
-            pushes: SMatrix::zeros(),
             rounds: 100,
             tolerance: real(1e-3),
             price: <S as FloatCore>::infinity(),
@@ -362,9 +430,9 @@ where
             run: None,
         };
         // Without weights at first, to see how strongly everything reacts.
-        (new.gains, new.inverses) = new.find_gains()?;
+        new.find_gains()?;
         new.weights = new.even(new.good_weights());
-        (new.gains, new.inverses) = new.find_gains()?;
+        new.find_gains()?;
         Ok(new)
     }
 
@@ -390,13 +458,12 @@ where
                 limits: self.task.limits.cast(),
             },
             step: number(self.step),
-            gains: self.gains.map(|gain| cast(&gain)),
-            inverses: self.inverses.map(|inverse| cast(&inverse)),
             weights: (cast(&self.weights.0), cast(&self.weights.1)),
+            usual_gear: self.usual_gear.cast(),
+            strict_gear: self.strict_gear.cast(),
             targets: cast(&self.targets),
             usual: cast(&self.usual),
             drift: cast(&self.drift),
-            pushes: cast(&self.pushes),
             rounds: self.rounds,
             tolerance: number(self.tolerance),
             price: number(self.price),
@@ -440,7 +507,8 @@ where
     /// textbooks). It has no influence on the best plan, only on how fast it is found.
     ///
     /// [`new`](Self::new) chooses them so that it works well for most tasks. If yours takes long, try 3 times
-    /// more and less. It computes all gains again.
+    /// more and less. It computes all gains again. These are the weights that each plan starts with. If a limit needs a larger
+    /// one, it finds that out by itself.
     ///
     /// Numbers that depend on each other, such as those of a [cone](super::sets::Cone), have to count the same. It
     /// takes the geometric mean of the least and the largest weight for them.
@@ -457,8 +525,7 @@ where
             return Err(DesignError::NoSolution);
         }
         self.weights = self.even((inputs, outputs));
-        (self.gains, self.inverses) = self.find_gains()?;
-        self.set_drift(self.drift);
+        self.find_gains()?;
         // The prices are in units of the weights.
         self.memory = LinearMpcState::blank();
         self.run = None;
@@ -502,17 +569,16 @@ where
     /// plan again.
     pub fn set_drift(&mut self, drift: SVector<S, N>) {
         self.drift = drift;
-
-        let effort = self.input_cost();
-        let mut later = self.state_cost(H - 1);
+        let gear = &self.usual_gear;
+        let mut later = self.state_cost(H - 1, gear);
         let mut pushes = SMatrix::<S, N, H>::zeros();
         for k in (0..H).rev() {
             pushes.set_column(k, &(later * drift));
             if k > 0 {
-                later = self.state_cost(k - 1) + self.cost_before(k, &effort, &later);
+                later = self.state_cost(k - 1, gear) + self.cost_before(k, gear, &later);
             }
         }
-        self.pushes = pushes;
+        self.usual_gear.pushes = pushes;
     }
 
     /// The planned inputs, one column for each step. All of them are allowed.
@@ -534,10 +600,10 @@ where
     }
 
     /// How much the state after step `k` counts, with the weights.
-    fn state_cost(&self, k: usize) -> SMatrix<S, N, N> {
+    fn state_cost(&self, k: usize, gear: &Gear<S, N, M, H, C>) -> SMatrix<S, N, N> {
         let LinearTask { outputs, .. } = &self.task;
-        self.state_error(k)
-            + outputs.transpose() * SMatrix::from_diagonal(&self.weights.1) * outputs
+        let weights = SMatrix::from_diagonal(&gear.outputs.column(k));
+        self.state_error(k) + outputs.transpose() * weights * outputs
     }
 
     const fn state_error(&self, k: usize) -> &SMatrix<S, N, N> {
@@ -548,53 +614,81 @@ where
         }
     }
 
-    /// How much an input counts, with the weights.
-    fn input_cost(&self) -> SMatrix<S, M, M> {
-        self.task.effort + SMatrix::from_diagonal(&self.weights.0)
+    /// How much the input of step `k` counts, with the weights.
+    fn input_cost(&self, k: usize, gear: &Gear<S, N, M, H, C>) -> SMatrix<S, M, M> {
+        self.task.effort + SMatrix::from_diagonal(&gear.inputs.column(k))
     }
 
     /// What step `k` with its gain and everything `later` cost, as a function of the state before it.
     fn cost_before(
         &self,
         k: usize,
-        effort: &SMatrix<S, M, M>,
+        gear: &Gear<S, N, M, H, C>,
         later: &SMatrix<S, N, N>,
     ) -> SMatrix<S, N, N> {
         // A sum of squares, so rounding cannot make it negative. (This is known as the Joseph form.)
-        let gain = &self.gains[k];
+        let gain = &gear.gains[k];
         let closed = self.task.model.transition + self.task.model.input * gain;
-        symmetric(gain.transpose() * effort * gain + closed.transpose() * later * closed)
+        symmetric(
+            gain.transpose() * self.input_cost(k, gear) * gain
+                + closed.transpose() * later * closed,
+        )
     }
 
-    /// The best gain for each step, from the last one to the first. (Riccati recursion.)
-    fn find_gains(&self) -> Result<Gains<S, N, M, H>, DesignError> {
+    /// The best gain for each step with the usual weights.
+    fn find_gains(&mut self) -> Result<(), DesignError> {
+        let (inputs, outputs) = self.weights;
+        let mut gear = Gear::new(
+            SMatrix::from_fn(|i, _| inputs[i]),
+            SMatrix::from_fn(|i, _| outputs[i]),
+        );
+        let mut shift = self.start_shift(&gear);
+        while shift.before > 0 {
+            self.shift(&mut gear, &mut shift)
+                .ok_or(DesignError::NoSolution)?;
+        }
+        self.usual_gear = gear;
+        Ok(())
+    }
+
+    fn start_shift(&self, gear: &Gear<S, N, M, H, C>) -> Shift<S, N> {
+        Shift {
+            before: H,
+            later: self.state_cost(H - 1, gear),
+        }
+    }
+
+    /// Finds the best gains for the weights of a gear, from the last step to the first. (Riccati recursion.) Each time, it does
+    /// a part of them. `None` if the numbers get out of hand.
+    fn shift(&self, gear: &mut Gear<S, N, M, H, C>, shift: &mut Shift<S, N>) -> Option<()> {
         let Sampled { transition, input } = &self.task.model;
-        let effort = self.input_cost();
-        let mut found = *self;
-        let mut later = self.state_cost(H - 1);
-        for k in (0..H).rev() {
+        let first = shift.before.saturating_sub(H.div_ceil(SHIFT as usize));
+        for k in (first..shift.before).rev() {
+            let later = &shift.later;
+            gear.pushes.set_column(k, &(later * self.drift));
             let push = input.transpose() * later;
-            let inverse = symmetric(effort + push * input)
-                .cholesky()
-                .ok_or(DesignError::NoSolution)?
+            let inverse = symmetric(self.input_cost(k, gear) + push * input)
+                .cholesky()?
                 .inverse();
-            found.inverses[k] = inverse;
-            found.gains[k] = -inverse * push * transition;
-            if !(all_finite(&inverse) && all_finite(&found.gains[k])) {
-                return Err(DesignError::NoSolution);
+            gear.inverses[k] = inverse;
+            gear.gains[k] = -inverse * push * transition;
+            if !(all_finite(&inverse) && all_finite(&gear.gains[k])) {
+                return None;
             }
             if k > 0 {
-                later = self.state_cost(k - 1) + found.cost_before(k, &effort, &later);
+                shift.later = self.state_cost(k - 1, gear) + self.cost_before(k, gear, later);
             }
         }
-        Ok((found.gains, found.inverses))
+        shift.before = first;
+        Some(())
     }
 
     /// Weights that take few rounds. The gains must be those without any.
     ///
     /// For limits on the inputs alone, the best choice is known: the geometric mean of the least and the
     /// most curved direction of the cost (Ghadimi, Teixeira, Shames and Johansson, 2015). The least one is
-    /// about the effort itself. For an output, it takes the curvature that is left if all inputs do their best to
+    /// about the effort itself. That is for the worst case, though. Most limits are not in the way, and then
+    /// a fifth of it takes fewer rounds. For an output, it takes the curvature that is left if all inputs do their best to
     /// move it.
     fn good_weights(&self) -> (SVector<S, M>, SVector<S, C>) {
         let Sampled { transition, input } = &self.task.model;
@@ -627,7 +721,8 @@ where
         // How far the outputs move for each unit of slope.
         let mut reach = SMatrix::<S, N, N>::zeros();
         let mut furthest = SVector::<S, C>::zeros();
-        for (gain, inverse) in self.gains.iter().zip(&self.inverses) {
+        let gear = &self.usual_gear;
+        for (gain, inverse) in gear.gains.iter().zip(&gear.inverses) {
             let closed = transition + input * gain;
             reach = symmetric(
                 closed * reach * closed.transpose() + input * inverse * input.transpose(),
@@ -643,7 +738,7 @@ where
                 S::one()
             }
         });
-        (effort * ratio, output)
+        (effort * (ratio * real(0.2)), output)
     }
 
     /// The same weight for all numbers that depend on each other. Otherwise the nearest point in a set would not be
@@ -656,15 +751,17 @@ where
     }
 
     /// One round. Returns whether both copies agree, or `None` if the numbers got out of hand.
+    ///
+    /// `raises` is where to write by how much each weight has to grow, if it should look for that.
     fn round(
         &self,
-        from: &SVector<S, N>,
-        slopes: &(SMatrix<S, N, H>, SMatrix<S, M, H>),
-        plan: &mut LinearMpcState<S, M, H, C>,
+        run: &mut Run<S, N, M, H, C>,
+        mut raises: Option<&mut (SMatrix<S, M, H>, SMatrix<S, C, H>)>,
     ) -> Option<bool> {
         let task = &self.task;
         let Sampled { transition, input } = &task.model;
-        let (input_weights, output_weights) = &self.weights;
+        let gear = self.gear(run);
+        let (plan, slopes) = (&mut run.plan, &run.slopes);
 
         // Backward: the slope of the cost, as if each step used only its gain.
         let mut extra = SMatrix::<S, M, H>::zeros();
@@ -672,43 +769,58 @@ where
         for k in (0..H).rev() {
             let wanted = plan.outputs.column(k) - plan.output_prices.column(k);
             later += slopes.0.column(k)
-                - task.outputs.transpose() * output_weights.component_mul(&wanted);
+                - task.outputs.transpose() * gear.outputs.column(k).component_mul(&wanted);
             let wanted = plan.inputs.column(k) - plan.input_prices.column(k);
             let slope = input.transpose() * later + slopes.1.column(k)
-                - input_weights.component_mul(&wanted);
-            extra.set_column(k, &-(self.inverses[k] * slope));
-            later = transition.transpose() * later + self.gains[k].transpose() * slope;
+                - gear.inputs.column(k).component_mul(&wanted);
+            extra.set_column(k, &-(gear.inverses[k] * slope));
+            later = transition.transpose() * later + gear.gains[k].transpose() * slope;
         }
 
+        // Going a bit too far saves rounds, and the more the longer it takes. (This is known as over-relaxation.)
+        let ahead = real::<S>(if run.rounds < 5 { 1.3 } else { 1.6 });
         // Forward: where that leads. Cut off what is beyond the limits, and remember it.
-        let mut state = *from;
+        let mut state = run.from;
         let mut worst = S::zero();
-        for (k, gain) in self.gains.iter().enumerate() {
+        for (k, gain) in gear.gains.iter().enumerate() {
             let wanted = gain * state + extra.column(k);
             state = self.next(&state, &wanted);
             if !(all_finite(&wanted) && all_finite(&state)) {
                 return None;
             }
+            let old = plan.inputs.column(k).into_owned();
             let (best, price) = split(
                 &wanted,
-                &plan.inputs.column(k).into_owned(),
+                &old,
                 &plan.input_prices.column(k).into_owned(),
                 &task.inputs,
                 None,
-                &mut worst,
+                ahead,
             );
+            worst = FloatCore::max(worst, gap(&wanted, &old, &best));
+            if let Some(raises) = &mut raises {
+                let raise = self.raise(&wanted, &old, &best, &task.inputs.groups());
+                raises.0.set_column(k, &raise);
+            }
             plan.inputs.set_column(k, &best);
             plan.input_prices.set_column(k, &price);
             if C > 0 {
                 let half = self.price * real(0.5);
+                let wanted = task.outputs * state;
+                let old = plan.outputs.column(k).into_owned();
                 let (best, price) = split(
-                    &(task.outputs * state),
-                    &plan.outputs.column(k).into_owned(),
+                    &wanted,
+                    &old,
                     &plan.output_prices.column(k).into_owned(),
                     &task.limits,
-                    Some(output_weights.map(|weight| half / weight)),
-                    &mut worst,
+                    Some(gear.outputs.column(k).map(|weight| half / weight)),
+                    ahead,
                 );
+                worst = FloatCore::max(worst, gap(&wanted, &old, &best));
+                if let Some(raises) = &mut raises {
+                    let raise = self.raise(&wanted, &old, &best, &task.limits.groups());
+                    raises.1.set_column(k, &raise);
+                }
                 plan.outputs.set_column(k, &best);
                 plan.output_prices.set_column(k, &price);
             }
@@ -716,9 +828,156 @@ where
         Some(worst <= self.tolerance)
     }
 
+    const fn gear(&self, run: &Run<S, N, M, H, C>) -> &Gear<S, N, M, H, C> {
+        if run.is_strict {
+            &self.strict_gear
+        } else {
+            &self.usual_gear
+        }
+    }
+
+    /// By how much the weight of each number has to grow: only if the two copies still disagree although the one that
+    /// keeps the limits hardly moves any more. Then a price is on its way to where it has to be, and that is far.
+    fn raise<const D: usize>(
+        &self,
+        wanted: &SVector<S, D>,
+        old: &SVector<S, D>,
+        best: &SVector<S, D>,
+        groups: &[usize; D],
+    ) -> SVector<S, D> {
+        let largest = |i: usize, values: SVector<S, D>| {
+            let group = values.iter().zip(groups).filter(|(_, g)| **g == groups[i]);
+            group.fold(S::zero(), |most, (x, _)| {
+                FloatCore::max(most, FloatCore::abs(*x))
+            })
+        };
+        SVector::from_fn(|i, _| {
+            let (off, moved) = (largest(i, wanted - best), largest(i, best - old));
+            if off > self.tolerance && off > moved * real(5.0) {
+                real(RAISE)
+            } else {
+                S::one()
+            }
+        })
+    }
+
+    /// Makes the weights larger, and starts to work out the gains for that. Does nothing if no weight has to grow, or if
+    /// they are as large as they may get.
+    fn grow(
+        &mut self,
+        run: &mut Run<S, N, M, H, C>,
+        raises: &(SMatrix<S, M, H>, SMatrix<S, C, H>),
+    ) {
+        let mut gear = *self.gear(run);
+        let most = real::<S>(MOST / RAISE * 1.001);
+        let mut has_changed = false;
+        let mut raise = |weight: &mut S, price: &mut S, raise: S, usual: S| {
+            if raise > S::one() && *weight <= usual * most {
+                *weight *= raise;
+                // It is in units of the weight.
+                *price /= raise;
+                has_changed = true;
+            }
+        };
+        for k in 0..H {
+            for i in 0..M {
+                raise(
+                    &mut gear.inputs[(i, k)],
+                    &mut run.plan.input_prices[(i, k)],
+                    raises.0[(i, k)],
+                    self.weights.0[i],
+                );
+            }
+            for i in 0..C {
+                raise(
+                    &mut gear.outputs[(i, k)],
+                    &mut run.plan.output_prices[(i, k)],
+                    raises.1[(i, k)],
+                    self.weights.1[i],
+                );
+            }
+        }
+        if has_changed {
+            run.slopes.0 -= gear.pushes;
+            run.shift = Some(self.start_shift(&gear));
+            run.is_strict = true;
+            self.strict_gear = gear;
+        }
+    }
+
+    /// The same prices in units of the usual weights.
+    fn relaxed(&self, plan: &LinearMpcState<S, M, H, C>) -> LinearMpcState<S, M, H, C> {
+        let mut plan = *plan;
+        let (usual, strict) = (&self.usual_gear, &self.strict_gear);
+        plan.input_prices
+            .component_mul_assign(&strict.inputs.component_div(&usual.inputs));
+        plan.output_prices
+            .component_mul_assign(&strict.outputs.component_div(&usual.outputs));
+        plan
+    }
+
+    /// Whether the prices are small enough to see whether a plan settles. A round adds what the two copies disagree about to
+    /// them, and has to notice much less than the tolerance.
+    fn has_digits(&self, plan: &LinearMpcState<S, M, H, C>) -> bool {
+        let highest = FloatCore::max(plan.input_prices.amax(), plan.output_prices.amax());
+        highest * <S as FloatCore>::epsilon() * real(10.0) < self.tolerance
+    }
+
+    /// Goes on with new gains, or does a round.
+    fn go_on(&mut self, run: &mut Run<S, N, M, H, C>) -> Option<()> {
+        if let Some(mut shift) = run.shift.take() {
+            let mut gear = self.strict_gear;
+            let is_fine = self.shift(&mut gear, &mut shift).is_some();
+            self.strict_gear = gear;
+            if !is_fine {
+                // Not enough digits for weights this large. Then it has to do with the usual ones.
+                run.plan = self.relaxed(&run.plan);
+                run.slopes.0 += self.usual_gear.pushes;
+                run.is_strict = false;
+                run.look_at = u32::MAX;
+                return Some(());
+            }
+            if shift.before > 0 {
+                run.shift = Some(shift);
+            } else {
+                run.slopes.0 += self.strict_gear.pushes;
+                run.look_at = run.rounds + LOOK;
+            }
+            return Some(());
+        }
+        // Not if there is no time left to use new gains.
+        if run.rounds >= run.look_at && run.rounds + 2 * SHIFT < self.rounds {
+            let mut raises = (SMatrix::zeros(), SMatrix::zeros());
+            run.settled = self.round(run, Some(&mut raises))?;
+            run.look_at = run.rounds + LOOK_AGAIN;
+            if !run.settled {
+                self.grow(run, &raises);
+            }
+        } else {
+            run.settled = self.round(run, None)?;
+        }
+        // Large weights hold a plan where it is, even if it is not the best one. So it has to settle with the usual ones as
+        // well. The prices are about right by now, so that takes few rounds.
+        if run.settled && run.is_strict && run.returns < RETURNS {
+            let plan = self.relaxed(&run.plan);
+            if self.has_digits(&plan) {
+                run.plan = plan;
+                run.slopes.0 += self.usual_gear.pushes - self.strict_gear.pushes;
+                (run.settled, run.is_strict) = (false, false);
+                run.look_at = run.rounds + LOOK;
+                run.returns += 1;
+            }
+        }
+        Some(())
+    }
+
     /// Follows the finished plan, and says how good it is.
     fn conclude(&mut self, run: &Run<S, N, M, H, C>) -> Option<Decision<S, M>> {
         let mut plan = run.plan;
+        // The next plan starts with the usual weights.
+        if run.is_strict {
+            plan = self.relaxed(&plan);
+        }
         // What is left of an old plan may never have met the limits.
         for k in 0..H {
             let mut input = plan.inputs.column(k).into_owned();
@@ -761,9 +1020,12 @@ impl<S, U, Y, const N: usize, const M: usize, const H: usize, const C: usize> Pl
     for LinearMpc<S, N, M, H, C, U, Y>
 where
     S: Real,
-    U: Set<S, M> + Copy,
-    Y: Set<S, C> + Copy,
+    U: Shrink<S, M, Output: Set<S, M>> + Copy,
+    Y: Shrink<S, C, Output: Set<S, C>> + Copy,
 {
+    type Plan = SMatrix<S, M, H>;
+    const STEPS: usize = H;
+
     fn steps_in(&self, seconds: S) -> Option<usize> {
         let waited = self.run.map_or_else(S::zero, |run| run.waited) + seconds;
         whole_steps(self.memory.passed + waited / self.step, H).map(|(gone, _)| gone)
@@ -772,21 +1034,88 @@ where
     fn after(&self, state: &SVector<S, N>, input: &SVector<S, M>) -> SVector<S, N> {
         self.next(state, input)
     }
+
+    fn plan(&self) -> Self::Plan {
+        self.memory.inputs
+    }
+
+    fn plan_of(mut input: impl FnMut(usize) -> SVector<S, M>) -> Self::Plan {
+        let mut plan = SMatrix::<S, M, H>::zeros();
+        for k in 0..H {
+            plan.set_column(k, &input(k));
+        }
+        plan
+    }
+
+    fn input_of(plan: &Self::Plan, step: usize) -> Option<SVector<S, M>> {
+        (step < H).then(|| plan.column(step).into_owned())
+    }
+
+    fn follow(
+        &self,
+        from: &SVector<S, N>,
+        plan: &Self::Plan,
+        steps: usize,
+        slack: S,
+    ) -> Option<SVector<S, N>> {
+        let mut state = *from;
+        for input in plan.column_iter().take(steps) {
+            let input = input.into_owned();
+            state = self.next(&state, &input);
+            let is_fine = is_near(&self.task.inputs, &input, slack)
+                && is_near(&self.task.limits, &(self.task.outputs * state), slack);
+            if !is_fine {
+                return None;
+            }
+        }
+        all_finite(&state).then_some(state)
+    }
+
+    fn brake(&self, mut input: SVector<S, M>, _: usize) -> SVector<S, M> {
+        self.task.inputs.project(&mut input);
+        input
+    }
+
+    fn is_kept(&self, state: &SVector<S, N>, _: usize, slack: S) -> bool {
+        is_near(&self.task.limits, &(self.task.outputs * state), slack)
+    }
+
+    fn allows(
+        &self,
+        (state, input): (&SVector<S, N>, &SVector<S, M>),
+        pushes: (&impl Fn(&SVector<S, N>) -> S, &impl Fn(&SVector<S, M>) -> S),
+        slack: S,
+    ) -> bool {
+        let LinearTask {
+            inputs,
+            outputs,
+            limits,
+            ..
+        } = &self.task;
+        let back = outputs.transpose();
+        let (inputs, limits) = (
+            inputs.shrink(pushes.1),
+            limits.shrink(&|along| pushes.0(&(back * along))),
+        );
+        inputs.is_some_and(|set| is_near(&set, input, slack))
+            && limits.is_some_and(|set| is_near(&set, &(outputs * state), slack))
+    }
+
+    fn leaves_room(&self) -> bool {
+        false
+    }
 }
 
-/// The new copy that keeps the limits, and the new price. `most` is how high a price may get.
-///
-/// `worst` keeps the largest disagreement and the largest change.
+/// The new copy that keeps the limits, and the new price. `most` is how high a price may get, and `ahead` how much of the way to
+/// what is `wanted` it goes.
 fn split<S: Real, const D: usize>(
     wanted: &SVector<S, D>,
     old: &SVector<S, D>,
     price: &SVector<S, D>,
     allowed: &impl Set<S, D>,
     most: Option<SVector<S, D>>,
-    worst: &mut S,
+    ahead: S,
 ) -> (SVector<S, D>, SVector<S, D>) {
-    // Going a bit too far saves rounds. (This is known as over-relaxation.)
-    let ahead = real::<S>(1.6);
     let point = wanted * ahead + old * (S::one() - ahead) + price;
     let mut best = point;
     allowed.project(&mut best);
@@ -796,8 +1125,6 @@ fn split<S: Real, const D: usize>(
         // Beyond that price, the limit gives way.
         best = point - price;
     }
-    let off = FloatCore::max(largest(&(wanted - best)), largest(&(best - old)));
-    *worst = FloatCore::max(*worst, off);
     (best, price)
 }
 
@@ -835,6 +1162,15 @@ fn even<S: Real, const D: usize>(weights: &SVector<S, D>, groups: &[usize; D]) -
             weights[i]
         }
     })
+}
+
+/// How much the two copies disagree, or how much the one that keeps the limits has moved, whichever is more.
+fn gap<S: Real, const D: usize>(
+    wanted: &SVector<S, D>,
+    old: &SVector<S, D>,
+    best: &SVector<S, D>,
+) -> S {
+    FloatCore::max(largest(&(wanted - best)), largest(&(best - old)))
 }
 
 /// The largest absolute value, or 0 if there is none.
@@ -884,7 +1220,7 @@ where
     }
 }
 
-/// Each portion is one round, or less.
+/// Each portion is one round, or a part of the way to new gains that takes about as long.
 impl<S, U, Y, const N: usize, const M: usize, const H: usize, const C: usize> Anytime
     for LinearMpc<S, N, M, H, C, U, Y>
 where
@@ -899,7 +1235,7 @@ where
         }
         // The time of a plan that was not finished counts as well.
         let waited = self.run.map_or_else(S::zero, |run| run.waited) + time.since_last;
-        let mut slopes = (self.pushes, -self.task.effort * self.usual);
+        let mut slopes = (self.usual_gear.pushes, -self.task.effort * self.usual);
         for (k, mut slope) in slopes.0.column_iter_mut().enumerate() {
             slope -= self.state_error(k) * self.targets.column(k);
         }
@@ -909,6 +1245,10 @@ where
             plan: self.memory.after(waited / self.step),
             waited,
             rounds: 0,
+            look_at: LOOK,
+            is_strict: false,
+            returns: 0,
+            shift: None,
             settled: false,
             is_late: false,
         });
@@ -922,10 +1262,9 @@ where
         if run.settled || run.is_late || run.rounds >= self.rounds {
             return Poll::Ready(self.conclude(&run));
         }
-        let Some(settled) = self.round(&run.from, &run.slopes, &mut run.plan) else {
+        if self.go_on(&mut run).is_none() {
             return Poll::Ready(None);
-        };
-        run.settled = settled;
+        }
         run.rounds += 1;
         self.run = Some(run);
         Poll::Pending
@@ -935,5 +1274,75 @@ where
         if let Some(run) = &mut self.run {
             run.is_late = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nalgebra::{Matrix1, Matrix2, RowVector2, Vector2};
+
+    use super::*;
+
+    type Control = LinearMpc<f32, 2, 1, 20, 1>;
+
+    fn cart() -> Control {
+        let model = Sampled {
+            transition: Matrix2::new(1.0, 0.1, 0.0, 1.0),
+            input: Vector2::new(0.005, 0.1),
+        };
+        let error = Matrix2::<f64>::identity();
+        let task = LinearTask::new(model, error, Matrix1::new(0.1), Range::within(1.0))
+            .unwrap()
+            .with_outputs(RowVector2::new(0.0, 1.0), Range::within(0.5));
+        LinearMpc::new(task, 0.1).unwrap().cast()
+    }
+
+    /// Begins with a plan, and lets all weights grow after some rounds.
+    fn growing(state: Vector2<f32>) -> (Control, Run<f32, 2, 1, 20, 1>) {
+        let mut control = cart();
+        assert!(control.begin(&state, Elapsed::START));
+        let mut run = control.run.take().unwrap();
+        for _ in 0..3 {
+            control.go_on(&mut run).unwrap();
+        }
+        control.grow(&mut run, &(SMatrix::repeat(10.0), SMatrix::repeat(10.0)));
+        assert!(run.is_strict && run.shift.is_some());
+        (control, run)
+    }
+
+    /// Whatever happens on the way, the plan is the same.
+    #[test]
+    fn larger_weights_do_not_change_the_plan() {
+        let state = Vector2::new(-2.0, 0.3);
+        let usual = cart().step(&state, Elapsed::START).unwrap();
+        assert_eq!(usual.status, Status::Solved);
+        let (mut control, run) = growing(state);
+        control.run = Some(run);
+        let decision = control.finish().unwrap();
+        assert_eq!(decision.status, Status::Solved);
+        assert!((decision.input - usual.input).amax() < 5e-3);
+
+        // Without digits for new gains, it goes on with the old ones.
+        let (mut control, mut run) = growing(state);
+        control.strict_gear.inputs[7] = -1e9;
+        while run.shift.is_some() {
+            control.go_on(&mut run).unwrap();
+        }
+        assert!(!run.is_strict);
+        control.run = Some(run);
+        let decision = control.finish().unwrap();
+        assert_eq!(decision.status, Status::Solved);
+        assert!((decision.input - usual.input).amax() < 5e-3);
+    }
+
+    #[test]
+    fn high_prices_leave_no_digits() {
+        let control = cart();
+        let mut plan = LinearMpcState::blank();
+        plan.input_prices[3] = 500.0;
+        assert!(control.has_digits(&plan));
+        plan.output_prices[5] = -5000.0;
+        assert!(!control.has_digits(&plan));
+        assert!(control.with_tolerance(0.1).has_digits(&plan));
     }
 }

@@ -88,6 +88,7 @@ fn a_rocket_lands_like_that_of_clarabel() {
         ("rocket0", Status::Solved),
         ("rocket1", Status::Solved),
         ("outside", Status::Stuck),
+        ("gust", Status::Stuck),
     ] {
         let number = |what| number(&answers, name, what);
         let engine = RoundCone {
@@ -240,6 +241,29 @@ fn nonlinear_solvers_land_the_rocket_as_well() {
     }
 }
 
+/// The price of the corridor has to climb from 0 to the most that it may be, although the plan leaves it by
+/// millimeters only. With the usual weights, that takes thousands of rounds.
+#[test]
+fn a_hopeless_limit_is_given_up_soon() {
+    let answers = Answers::read(include_str!("reference/cone.txt"));
+    let engine = RoundCone {
+        slope: 0.3,
+        radius: 14.0,
+    };
+    let glide = Cone { slope: 0.8 };
+    let mut known = Known::<6, 3, 20, 3, _, _>::with_sets(&answers, "gust", engine, glide);
+    known.task.outputs = SMatrix::identity();
+    let design = LinearMpc::<f64, 6, 3, 20, 3, _, _>::new(known.task, 0.25).unwrap();
+    let mut control = design.with_price(1000.0).cast::<f32>().with_rounds(400);
+    control.set_drift(known.drift.cast());
+    control.set_path(known.targets.cast(), known.usual.cast());
+    let decision = control.step(&known.start.cast(), Elapsed::START).unwrap();
+    let off = (decision.input.cast::<f64>() - known.inputs.column(0)).amax();
+    println!("off by {off:.1e} after {} passes", decision.passes);
+    assert_eq!(decision.status, Status::Stuck);
+    assert!(decision.passes < 500 && off < 0.05, "{off} {decision:?}");
+}
+
 /// Lands from many places, with gusts and with a new plan in each step, as on a chip.
 #[test]
 fn a_rocket_lands_in_gusts() {
@@ -286,7 +310,7 @@ fn a_rocket_lands_in_gusts() {
         assert!(state.norm() < 0.1, "{state}");
     }
     println!("{most} passes at most, and {late} of 1200 plans were late");
-    assert!(late < 12);
+    assert!(late == 0 && most < 600);
 }
 
 /// Numbers in one cone get one weight, whatever their efforts are, and others keep their own.
