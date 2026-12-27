@@ -2,7 +2,8 @@
 //!
 //! [`LinearMpc`] is for a system that moves in straight lines, `next = A x + B u + drift`, with a cost of
 //! squares and a lowest and a highest value for each input and for some of the states. That is less than an
-//! [`Mpc`](super::Mpc) can do, but it is many times faster, and it finds the best plan of all.
+//! [`Mpc`](super::Mpc) can do, but it finds the best plan of all. For a small problem both take about as long;
+//! with more states and limits in the way, this one is much faster.
 //!
 //! # How it works
 //!
