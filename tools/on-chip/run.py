@@ -13,6 +13,7 @@ at higher clock rates, and an interrupt can come in between. The number of instr
 import argparse
 import re
 import struct
+import subprocess
 from collections import Counter
 from pathlib import Path
 
@@ -101,6 +102,25 @@ class Program:
         return self.blocks[address, size]
 
 
+def lines(program, path, results):
+    """Cycles by the innermost line of Skeg or of the scene that each instruction comes from."""
+    costs = Counter()
+    for r in results:
+        for (address, size), times in r["blocks"].items():
+            code = program.code[address - FLASH : address - FLASH + size]
+            for i in program.disassembler.disasm(code, address):
+                costs[i.address] += cycles(i.mnemonic, i.op_str) * times
+    asked = "\n".join(hex(address) for address in costs)
+    command = ["llvm-symbolizer", "--inlines", "--functions=none", f"--obj={path}"]
+    told = subprocess.run(command, input=asked, capture_output=True, text=True, check=True).stdout
+    by_line = Counter()
+    for cost, frames in zip(costs.values(), told.strip().split("\n\n"), strict=True):
+        ours = [f for f in frames.splitlines() if re.search(r"/crates/skeg/|on-chip/src/", f)]
+        line = ours[0].rsplit(":", 1)[0].split("/crates/skeg/")[-1] if ours else "elsewhere"
+        by_line[line] += cost
+    return by_line
+
+
 def demangle(name):
     if not name.startswith("_ZN"):
         return name
@@ -170,6 +190,7 @@ def main():
     parser.add_argument("--rounds", type=int, default=50)
     parser.add_argument("--clock", type=float, default=168.0, help="in MHz")
     parser.add_argument("--where", action="store_true", help="also show which functions and instructions take the time")
+    parser.add_argument("--lines", action="store_true", help="also show which lines do (needs llvm-symbolizer)")
     parser.add_argument("--program", default=here / "target/thumbv7em-none-eabihf/release/on-chip")
     options = parser.parse_args()
     program = Program(options.program)
@@ -193,6 +214,9 @@ def main():
             for table in (by_function, by_kind):
                 print("  " + "\n  ".join(f"{100 * v / all.sum():5.1f} %  {k[:110]}" for k, v in table.most_common(12)))
                 print()
+        if options.lines:
+            table = lines(program, options.program, results).most_common(40)
+            print("  " + "\n  ".join(f"{100 * v / all.sum():5.1f} %  {k}" for k, v in table) + "\n")
 
 
 if __name__ == "__main__":
