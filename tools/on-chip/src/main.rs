@@ -1,0 +1,195 @@
+//! Controllers that hold a system on a chip, for `run.py`, which counts the clock cycles of each step.
+//!
+//! Each scene is a loop as on real hardware: the state comes in, the controller decides, and the system moves on.
+//! Only what lies between [`start`] and [`stop`] counts.
+#![no_std]
+#![no_main]
+
+use core::{hint::black_box, panic::PanicInfo};
+
+use skeg::{
+    Controller, Elapsed,
+    design::Sampled,
+    nalgebra::{SMatrix, SVector, Vector1, Vector4},
+    optimize::{
+        Decision, Mpc, Status,
+        exact::ExactMpc,
+        ilqr::Ilqr,
+        linear::{LinearMpc, LinearTask},
+        sets::Range,
+    },
+    sim::rk4,
+};
+
+#[path = "../../../crates/skeg/examples/cart_pole/model.rs"]
+mod model;
+
+#[panic_handler]
+fn panic(_: &PanicInfo<'_>) -> ! {
+    failed()
+}
+
+/// `run.py` stops here and complains.
+#[unsafe(no_mangle)]
+#[inline(never)]
+extern "C" fn failed() -> ! {
+    loop {
+        black_box(0);
+    }
+}
+
+/// From here on, the clock runs.
+#[unsafe(no_mangle)]
+#[inline(never)]
+extern "C" fn start() {
+    black_box(0);
+}
+
+/// The clock stops. Tells how many passes it took, whether it was late, and the first input.
+#[unsafe(no_mangle)]
+#[inline(never)]
+extern "C" fn stop(passes: u32, late: u32, input: u32) {
+    black_box((passes, late, input));
+}
+
+fn timed<C, const N: usize, const M: usize>(
+    control: &mut C,
+    state: &SVector<f32, N>,
+    seconds: f32,
+) -> SVector<f32, M>
+where
+    C: Controller<Scalar = f32, Input = SVector<f32, N>, Output = Decision<f32, M>>,
+{
+    let time = Elapsed::seconds(seconds);
+    start();
+    let decision = black_box(&mut *control).step(black_box(state), time);
+    let Some(decision) = black_box(decision) else {
+        failed()
+    };
+    let is_late = decision.status == Status::OutOfTime;
+    stop(decision.passes, is_late.into(), decision.input[0].to_bits());
+    decision.input
+}
+
+/// Evenly spread numbers from -1 to 1 (xorshift).
+struct Random(u32);
+
+impl Random {
+    fn next(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        f64::from(self.0) / f64::from(u32::MAX) * 2.0 - 1.0
+    }
+}
+
+/// A random system that is a bit unstable, with gusts, and a strong one every 25 steps, like in
+/// `linear_mpc_timing`.
+fn linear<C, const N: usize, const M: usize, const H: usize>(
+    steps: u32,
+    controller: impl FnOnce(LinearTask<f64, N, M>) -> Option<C>,
+) where
+    C: Controller<Scalar = f32, Input = SVector<f32, N>, Output = Decision<f32, M>>,
+{
+    let mut random = Random(5);
+    let scale = [
+        1.0, 0.7071, 0.5774, 0.5, 0.4472, 0.4082, 0.378, 0.3536, 0.3333, 0.3162, 0.3015, 0.2887,
+    ];
+    let transition = SMatrix::<f64, N, N>::from_fn(|i, j| {
+        if i == j {
+            1.02
+        } else {
+            0.1 * random.next() * scale[N - 1]
+        }
+    });
+    let input = SMatrix::<f64, N, M>::from_fn(|_, _| 0.2 * random.next());
+    let model = Sampled { transition, input };
+    let (error, effort) = (SMatrix::identity(), SMatrix::identity() * 0.1);
+    let Ok(task) = LinearTask::new(model, error, effort, Range::within(1.0)) else {
+        failed()
+    };
+    let Some(mut control) = controller(task) else {
+        failed()
+    };
+    let (a, b) = (transition.cast::<f32>(), input.cast::<f32>());
+    let mut state = SVector::<f32, N>::zeros();
+    for k in 0..steps {
+        let input = timed(&mut control, &state, 0.02);
+        let size = if k.is_multiple_of(25) { 0.25 } else { 0.01 };
+        state = a * state + b * input + SVector::from_fn(|_, _| (size * random.next()) as f32);
+    }
+}
+
+/// A size of the linear problem, once for each solver.
+macro_rules! linear {
+    ($spread:ident, $exact:ident, $n:literal, $m:literal, $h:literal) => {
+        #[unsafe(no_mangle)]
+        extern "C" fn $spread(steps: u32, rounds: u32) {
+            linear::<_, $n, $m, $h>(steps, |task| {
+                let design = LinearMpc::<f64, $n, $m, $h>::new(task, 0.02).ok()?;
+                Some(design.cast::<f32>().with_rounds(rounds))
+            });
+        }
+
+        #[unsafe(no_mangle)]
+        extern "C" fn $exact(steps: u32, rounds: u32) {
+            linear::<_, $n, $m, $h>(steps, |task| {
+                let design = ExactMpc::<f64, $n, $m, $h, { $m * $h }>::new(task, 0.02).ok()?;
+                Some(design.cast::<f32>().with_rounds(rounds))
+            });
+        }
+    };
+}
+
+/// Two of the states have limits as well, and breaking them has a price.
+macro_rules! walls {
+    ($name:ident, $solver:ident, $($more:tt)*) => {
+        #[unsafe(no_mangle)]
+        extern "C" fn $name(steps: u32, rounds: u32) {
+            linear::<_, 4, 2, 15>(steps, |task| {
+                let speeds = SMatrix::<f64, 2, 4>::identity();
+                let task = task.with_outputs(speeds, Range::within(0.3));
+                let design = $solver::<f64, 4, 2, 15, $($more)*>::new(task, 0.02).ok()?;
+                Some(design.with_price(300.0).cast::<f32>().with_rounds(rounds))
+            });
+        }
+    };
+}
+
+walls!(linear_walls, LinearMpc, 2);
+walls!(exact_walls, ExactMpc, 60, 2);
+
+linear!(linear_2_1_20, exact_2_1_20, 2, 1, 20);
+linear!(linear_6_2_20, exact_6_2_20, 6, 2, 20);
+linear!(linear_12_4_10, exact_12_4_10, 12, 4, 10);
+linear!(linear_12_4_20, exact_12_4_20, 12, 4, 20);
+
+const CART: model::SwingUp = model::SwingUp {
+    step: 0.025,
+    force: 5.0,
+    rail: 0.4,
+};
+
+/// Swings a pendulum up on a cart, as in `ilqr_realtime`.
+fn cart_pole<C>(mut control: C, steps: u32)
+where
+    C: Controller<Scalar = f32, Input = Vector4<f32>, Output = Decision<f32, 1>>,
+{
+    let mut state = Vector4::new(0.0_f32, 0.0, 3.1, 0.0);
+    for _ in 0..steps {
+        let input: Vector1<f32> = timed(&mut control, &state, 0.025);
+        state = rk4(|x| model::rates::<f32, f32>(x, input[0]), &state, 0.025);
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn cart_pole_ilqr(steps: u32, _: u32) {
+    let control = Ilqr::<f32, _, 4, 1, 30, 2>::new(CART, 0.025);
+    cart_pole(control.in_real_time().with_limits(0.01, 3e3), steps);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn cart_pole_mpc(steps: u32, passes: u32) {
+    let control = Mpc::<f32, _, 4, 1, 30, 2>::new(CART, 0.025);
+    cart_pole(control.with_passes(passes), steps);
+}

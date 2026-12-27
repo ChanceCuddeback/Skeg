@@ -27,7 +27,7 @@ use skeg::{
 const STEPS: usize = 30;
 const DT: f64 = 0.025;
 
-/// Counts how often the model is asked, and can turn nasty.
+/// Counts how much it asks the model, and can turn nasty.
 #[derive(Clone, Copy)]
 struct Counted<'a> {
     calls: &'a Cell<u32>,
@@ -48,7 +48,10 @@ impl Counted<'_> {
 
 impl<S: Real> Task<S, 4, 1, 2> for Counted<'_> {
     fn next<T: Number<S>>(&self, x: &Vector4<T>, u: &Vector1<T>) -> Vector4<T> {
-        self.calls.set(self.calls.get() + 1);
+        // One with all slopes takes about as long as two or more without.
+        let is_plain = size_of::<T>() == size_of::<S>();
+        self.calls
+            .set(self.calls.get() + if is_plain { 1 } else { 2 });
         let mut next = Task::<S, 4, 1, 2>::next(&self.task(), x, u);
         if x[1].value() > real(self.broken_from) {
             next[0] /= T::zero();

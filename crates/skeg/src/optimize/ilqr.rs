@@ -12,17 +12,14 @@
 //! - Take an [`Mpc`](super::Mpc) if there are many inputs, since its work grows more slowly with their number
 //!   and with that of the states. Its memory does as well.
 
-use core::{
-    ops::{Add, AddAssign, ControlFlow, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign},
-    task::Poll,
-};
+use core::{ops::ControlFlow, task::Poll};
 
-use nalgebra::{ComplexField, RealField, SMatrix, SVector};
-use num_traits::{One, Zero, float::FloatCore};
+use nalgebra::{ComplexField, SMatrix, SVector};
+use num_traits::float::FloatCore;
 
 use super::{
-    Decision, Limit, Number, Plan, Status, Task,
-    number::{jacobian, varying},
+    Decision, Limit, Plan, Status, Task,
+    curved::{Bends, Curved, Sloped, slopes},
     plan::Track,
     sets::Set,
 };
@@ -466,12 +463,14 @@ where
             run.iterations += 1;
             let end = self
                 .task
-                .final_cost(&Curved::<S, N, 0>::states(&self.work.path.end));
+                .final_cost(&Curved::<S, N, 0, Bends<S, N, 0>>::states(
+                    &self.work.path.end,
+                ));
             Phase::Sweep(Sweep {
                 before: H,
                 later: Later {
                     slope: end.x,
-                    bend: end.xx,
+                    bend: end.bends.xx(),
                 },
                 slope: S::zero(),
                 remaining: S::zero(),
@@ -513,14 +512,15 @@ where
             path.inputs.column(k).into_owned(),
         );
         let (curved_x, curved_u) = (Curved::states(&x), Curved::inputs(&u));
-        let cost = self.task.cost(k, &curved_x, &curved_u);
+        let cost: Curved<S, N, M, Bends<S, N, M>> = self.task.cost(k, &curved_x, &curved_u);
+        let uu = cost.bends.uu();
         let mut around = Around {
             x: cost.x,
             u: cost.u,
-            xx: cost.xx,
-            ux: cost.ux,
-            uu: cost.uu,
-            size: size(&cost.uu),
+            xx: cost.bends.xx(),
+            ux: *cost.bends.ux(),
+            uu,
+            size: size(&uu),
         };
 
         // What comes after the step depends on the state then, and the limits also on the input itself.
@@ -541,14 +541,14 @@ where
             a = SMatrix::from_fn(|i, j| next[i].x[j]);
             b = SMatrix::from_fn(|i, j| next[i].u[j]);
             for (next, slope) in next.iter().zip(later.slope.iter()) {
-                around.xx += next.xx * *slope;
-                around.ux += next.ux * *slope;
-                around.uu += next.uu * *slope;
-                around.size += size(&next.uu) * FloatCore::abs(*slope);
+                let uu = next.bends.uu();
+                around.xx += next.bends.xx() * *slope;
+                around.ux += next.bends.ux() * *slope;
+                around.uu += uu * *slope;
+                around.size += size(&uu) * FloatCore::abs(*slope);
             }
         } else {
-            a = jacobian(&self.task.next(&varying(&x), &u.map(Into::into)));
-            b = jacobian(&self.task.next(&x.map(Into::into), &varying(&u)));
+            (_, a, b) = slopes(&self.task.next(&Curved::states(&x), &Curved::inputs(&u)));
         }
         let (a_t, b_t) = (a.transpose(), b.transpose());
         around.x += a_t * later.slope;
@@ -593,23 +593,24 @@ where
             push
         };
         if self.settings.has_bends {
-            let excess = self
-                .task
-                .excess(k, &Curved::states(after), &Curved::inputs(input));
+            let excess: SVector<Curved<S, N, M, Bends<S, N, M>>, C> =
+                self.task
+                    .excess(k, &Curved::states(after), &Curved::inputs(input));
             let pushes: SVector<S, C> = SVector::from_fn(|row, _| {
                 let excess = &excess[row];
                 add(row, excess.value, excess.x, excess.u)
             });
             for (excess, push) in excess.iter().zip(pushes.iter()) {
-                later.bend += excess.xx * *push;
-                direct.ux += excess.ux * *push;
-                direct.uu += excess.uu * *push;
+                later.bend += excess.bends.xx() * *push;
+                direct.ux += excess.bends.ux() * *push;
+                direct.uu += excess.bends.uu() * *push;
             }
         } else {
-            let with_x = self.task.excess(k, &varying(after), &input.map(Into::into));
-            let with_u = self.task.excess(k, &after.map(Into::into), &varying(input));
-            for (row, (x, u)) in with_x.iter().zip(with_u.iter()).enumerate() {
-                add(row, x.value, x.slopes.into(), u.slopes.into());
+            let excess: SVector<Sloped<S, N, M>, C> =
+                self.task
+                    .excess(k, &Curved::states(after), &Curved::inputs(input));
+            for (row, excess) in excess.iter().enumerate() {
+                add(row, excess.value, excess.x, excess.u);
             }
         }
         direct
@@ -1315,312 +1316,11 @@ where
     }
 }
 
-/// A number that knows how it changes with a state and an input, and how these slopes change in turn.
-/// (Known as a second-order dual number.)
-///
-/// A [`Slope`](super::Slope) of a `Slope` would do the same, but computes every mixed slope twice, and a
-/// `Slope` is not a [`Real`]. The size is fixed: `1 + D + D²` numbers for `D = N + M`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Curved<S, const N: usize, const M: usize> {
-    value: S,
-    x: SVector<S, N>,
-    u: SVector<S, M>,
-    xx: SMatrix<S, N, N>,
-    ux: SMatrix<S, M, N>,
-    uu: SMatrix<S, M, M>,
-}
-
-impl<S: Real, const N: usize, const M: usize> Curved<S, N, M> {
-    /// The numbers of a state, which each change with themselves only.
-    fn states(values: &SVector<S, N>) -> SVector<Self, N> {
-        SVector::from_fn(|i, _| {
-            let mut number = Self::from(values[i]);
-            number.x[i] = S::one();
-            number
-        })
-    }
-
-    /// The same for an input.
-    fn inputs(values: &SVector<S, M>) -> SVector<Self, M> {
-        SVector::from_fn(|i, _| {
-            let mut number = Self::from(values[i]);
-            number.u[i] = S::one();
-            number
-        })
-    }
-
-    /// All slopes and bends times a factor.
-    fn scaled(mut self, value: S, factor: S) -> Self {
-        self.value = value;
-        self.x *= factor;
-        self.u *= factor;
-        self.xx *= factor;
-        self.ux *= factor;
-        self.uu *= factor;
-        self
-    }
-
-    /// A function of this number, with its slope and its bend there. (The chain rule.)
-    fn chain(self, value: S, slope: S, bend: S) -> Self {
-        let (x, u) = (self.x * bend, self.u * bend);
-        let mut result = self.scaled(value, slope);
-        result.xx += x * self.x.transpose();
-        result.ux += u * self.x.transpose();
-        result.uu += u * self.u.transpose();
-        result
-    }
-}
-
-impl<S: Real, const N: usize, const M: usize> Number<S> for Curved<S, N, M> {
-    fn value(self) -> S {
-        self.value
-    }
-
-    fn constant(value: f64) -> Self {
-        real::<S>(value).into()
-    }
-
-    fn sin_cos(self) -> (Self, Self) {
-        let (sin, cos) = Number::<S>::sin_cos(self.value);
-        (self.chain(sin, cos, -sin), self.chain(cos, -sin, -cos))
-    }
-
-    fn exp(self) -> Self {
-        let exp = ComplexField::exp(self.value);
-        self.chain(exp, exp, exp)
-    }
-
-    fn ln(self) -> Self {
-        let inverse = S::one() / self.value;
-        self.chain(ComplexField::ln(self.value), inverse, -inverse * inverse)
-    }
-
-    fn sqrt(self) -> Self {
-        let sqrt = ComplexField::sqrt(self.value);
-        let slope = real::<S>(0.5) / sqrt;
-        self.chain(sqrt, slope, -slope * real(0.5) / self.value)
-    }
-
-    fn tanh(self) -> Self {
-        let tanh = ComplexField::tanh(self.value);
-        let slope = S::one() - tanh * tanh;
-        self.chain(tanh, slope, -tanh * slope * real(2.0))
-    }
-
-    fn atan2(self, x: Self) -> Self {
-        // Close to this point, the angle is that of a point next to the x axis, plus a constant.
-        let square = self.value * self.value + x.value * x.value;
-        let (cos, sin) = (x.value / square, self.value / square);
-        let ahead = self * sin + x * cos;
-        let aside = self * cos - x * sin;
-        let slope = aside / ahead;
-        let angle = RealField::atan2(self.value, x.value);
-        // The slope is 0 here, and there the arc tangent has the slope 1 and no bend.
-        slope.scaled(angle, S::one())
-    }
-
-    /// Costs are full of squares, and this takes half as long as a product.
-    fn squared(self) -> Self {
-        let two = real::<S>(2.0);
-        self.chain(self.value * self.value, self.value * two, two)
-    }
-}
-
-impl<S: Real, const N: usize, const M: usize> From<S> for Curved<S, N, M> {
-    fn from(value: S) -> Self {
-        Self {
-            value,
-            x: SVector::zeros(),
-            u: SVector::zeros(),
-            xx: SMatrix::zeros(),
-            ux: SMatrix::zeros(),
-            uu: SMatrix::zeros(),
-        }
-    }
-}
-
-impl<S: Real, const N: usize, const M: usize> Zero for Curved<S, N, M> {
-    fn zero() -> Self {
-        S::zero().into()
-    }
-
-    fn is_zero(&self) -> bool {
-        *self == Self::zero()
-    }
-}
-
-impl<S: Real, const N: usize, const M: usize> One for Curved<S, N, M> {
-    fn one() -> Self {
-        S::one().into()
-    }
-}
-
-impl<S: Real, const N: usize, const M: usize> Neg for Curved<S, N, M> {
-    type Output = Self;
-
-    fn neg(self) -> Self {
-        self.scaled(-self.value, -S::one())
-    }
-}
-
-impl<S: Real, const N: usize, const M: usize> Add for Curved<S, N, M> {
-    type Output = Self;
-
-    fn add(mut self, other: Self) -> Self {
-        self.value += other.value;
-        self.x += other.x;
-        self.u += other.u;
-        self.xx += other.xx;
-        self.ux += other.ux;
-        self.uu += other.uu;
-        self
-    }
-}
-
-impl<S: Real, const N: usize, const M: usize> Sub for Curved<S, N, M> {
-    type Output = Self;
-
-    fn sub(self, other: Self) -> Self {
-        self + -other
-    }
-}
-
-impl<S: Real, const N: usize, const M: usize> Mul for Curved<S, N, M> {
-    type Output = Self;
-
-    fn mul(self, other: Self) -> Self {
-        let mut product = self.scaled(self.value * other.value, other.value)
-            + other.scaled(S::zero(), self.value);
-        product.xx += self.x * other.x.transpose() + other.x * self.x.transpose();
-        product.ux += self.u * other.x.transpose() + other.u * self.x.transpose();
-        product.uu += self.u * other.u.transpose() + other.u * self.u.transpose();
-        product
-    }
-}
-
-impl<S: Real, const N: usize, const M: usize> Div for Curved<S, N, M> {
-    type Output = Self;
-
-    fn div(self, other: Self) -> Self {
-        let inverse = S::one() / other.value;
-        let square = inverse * inverse;
-        self * other.chain(inverse, -square, square * inverse * real(2.0))
-    }
-}
-
-impl<S: Real, const N: usize, const M: usize> Add<S> for Curved<S, N, M> {
-    type Output = Self;
-
-    fn add(mut self, other: S) -> Self {
-        self.value += other;
-        self
-    }
-}
-
-impl<S: Real, const N: usize, const M: usize> Sub<S> for Curved<S, N, M> {
-    type Output = Self;
-
-    fn sub(mut self, other: S) -> Self {
-        self.value -= other;
-        self
-    }
-}
-
-impl<S: Real, const N: usize, const M: usize> Mul<S> for Curved<S, N, M> {
-    type Output = Self;
-
-    fn mul(self, other: S) -> Self {
-        self.scaled(self.value * other, other)
-    }
-}
-
-impl<S: Real, const N: usize, const M: usize> Div<S> for Curved<S, N, M> {
-    type Output = Self;
-
-    // One division and then products, because dividing is slow on small chips.
-    fn div(self, other: S) -> Self {
-        self * (S::one() / other)
-    }
-}
-
-impl<S: Real, const N: usize, const M: usize> AddAssign for Curved<S, N, M> {
-    fn add_assign(&mut self, other: Self) {
-        *self = *self + other;
-    }
-}
-
-impl<S: Real, const N: usize, const M: usize> SubAssign for Curved<S, N, M> {
-    fn sub_assign(&mut self, other: Self) {
-        *self = *self - other;
-    }
-}
-
-impl<S: Real, const N: usize, const M: usize> MulAssign for Curved<S, N, M> {
-    fn mul_assign(&mut self, other: Self) {
-        *self = *self * other;
-    }
-}
-
-impl<S: Real, const N: usize, const M: usize> DivAssign for Curved<S, N, M> {
-    fn div_assign(&mut self, other: Self) {
-        *self = *self / other;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use nalgebra::{Vector1, Vector2};
 
     use super::*;
-    use crate::optimize::Slope;
-
-    /// Each function once, with numbers that depend on everything.
-    fn values<T: Number<f64>>(x: &Vector2<T>, u: &Vector1<T>) -> [T; 9] {
-        let (a, b) = (x[0] * u[0] + x[1], x[1].squared() * u[0] + 2.0);
-        [
-            a.sin(),
-            b.cos() * a,
-            a.exp(),
-            b.ln(),
-            b.sqrt(),
-            a.tanh(),
-            // On both sides of the line where it jumps by a whole turn, and across the y axis.
-            a.atan2(-b) + b.atan2(-a),
-            a / b - T::constant(3.0) / a,
-            (a - b) * 0.5 / 4.0 + b * b * b,
-        ]
-    }
-
-    /// The slopes are those of a [`Slope`], and the bends are how these change.
-    #[test]
-    fn slopes_and_bends_are_right() {
-        let (x, u) = (Vector2::new(0.7, -1.1), Vector1::new(0.4));
-        let slopes = |z: [f64; 3]| {
-            let [a, b, c] = Slope::inputs(z);
-            values(&Vector2::new(a, b), &Vector1::new(c))
-        };
-        let curved = values(&Curved::states(&x), &Curved::inputs(&u));
-        let z = [x[0], x[1], u[0]];
-        for (i, (ours, theirs)) in curved.iter().zip(slopes(z)).enumerate() {
-            assert!((ours.value - theirs.value).abs() < 1e-14, "{i}");
-            let slope = [ours.x[0], ours.x[1], ours.u[0]];
-            let bend = [
-                [ours.xx[(0, 0)], ours.xx[(0, 1)], ours.ux[(0, 0)]],
-                [ours.xx[(1, 0)], ours.xx[(1, 1)], ours.ux[(0, 1)]],
-                [ours.ux[(0, 0)], ours.ux[(0, 1)], ours.uu[(0, 0)]],
-            ];
-            for (k, bend) in bend.iter().enumerate() {
-                assert!((slope[k] - theirs.slopes[k]).abs() < 1e-13, "{i} {k}");
-                let (mut less, mut more) = (z, z);
-                less[k] -= 1e-5;
-                more[k] += 1e-5;
-                let changes = slopes(more)[i] - slopes(less)[i];
-                for (bend, change) in bend.iter().zip(changes.slopes) {
-                    assert!((bend - change / 2e-5).abs() < 1e-7, "{i} {k}");
-                }
-            }
-        }
-    }
 
     #[test]
     fn a_system_is_solved_in_any_order() {

@@ -170,6 +170,7 @@ examples/
     ua-legs/           rimless_wheel, compass_gait, slip, van_der_pol_orbit, zmp_walking
 reference/
   databook_python/  git submodule: the book's Python notebooks and DATA/
+tools/on-chip/    Counts the clock cycles of the real-time controllers on a Cortex-M4F, in an emulator
 py/               Python scripts that export reference arrays (.npy) for comparison tests
 pixi.toml         Python environment for the notebooks and reference scripts
 data/             extra datasets of your own (not committed)
@@ -428,7 +429,8 @@ header of each binary names them. The main differences:
   younger, run on one core, and have no second-order cones and no warm start. The semidefinite solver stores
   full matrices, so some 2500 constraints are its limit. The largest region of attraction in the tests
   has four states.
-- Times per control step in the examples are from a desktop computer. Nothing has been timed on a chip.
+- Times per control step in the examples are from a desktop computer. `tools/on-chip` counts the clock cycles on a
+  Cortex-M4F in an emulator. That includes neither waiting for flash memory nor interrupts, so measure on your own chip.
 
 ## Comparing against the Python reference
 

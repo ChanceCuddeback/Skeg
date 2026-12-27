@@ -54,6 +54,11 @@ impl<S: Real, const M: usize> Range<S, M> {
     pub fn within(limit: S) -> Self {
         Self::new(SVector::repeat(-limit), SVector::repeat(limit))
     }
+
+    /// The lowest and the highest value of one number.
+    pub(super) fn ends(&self, i: usize) -> (S, S) {
+        (self.low[i], self.high[i])
+    }
 }
 
 impl<S: Real, const M: usize> Set<S, M> for Range<S, M> {
