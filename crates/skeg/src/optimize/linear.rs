@@ -66,6 +66,7 @@ use num_traits::float::FloatCore;
 use super::{
     Decision, Status,
     sets::{Cast, Range, Set},
+    tube::Planner,
 };
 use crate::{
     Anytime, Controller, Elapsed,
@@ -753,6 +754,23 @@ where
             excess,
             passes: 2 * run.rounds + 1,
         })
+    }
+}
+
+impl<S, U, Y, const N: usize, const M: usize, const H: usize, const C: usize> Planner<S, N, M>
+    for LinearMpc<S, N, M, H, C, U, Y>
+where
+    S: Real,
+    U: Set<S, M> + Copy,
+    Y: Set<S, C> + Copy,
+{
+    fn steps_in(&self, seconds: S) -> Option<usize> {
+        let waited = self.run.map_or_else(S::zero, |run| run.waited) + seconds;
+        whole_steps(self.memory.passed + waited / self.step, H).map(|(gone, _)| gone)
+    }
+
+    fn after(&self, state: &SVector<S, N>, input: &SVector<S, M>) -> SVector<S, N> {
+        self.next(state, input)
     }
 }
 

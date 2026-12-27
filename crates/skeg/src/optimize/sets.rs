@@ -9,7 +9,7 @@ use nalgebra::{ComplexField, SVector};
 use num_traits::float::FloatCore;
 
 use super::linear::number;
-use crate::real::{Real, real};
+use crate::real::{Real, all_finite, real};
 
 /// The allowed values of `M` numbers.
 ///
@@ -38,6 +38,29 @@ pub trait Cast<T> {
     fn cast(&self) -> Self::Output;
 }
 
+/// A set that can leave some room at its edge, for a [`Tube`](super::tube::Tube).
+pub trait Shrink<S, const M: usize>: Set<S, M> {
+    /// The same kind of set.
+    type Output;
+
+    /// All points that stay in the set whatever pushes them, or somewhat fewer. `None` if there are none.
+    ///
+    /// `reach` says how far something can push in a direction: the most of `direction · push`. It is as far in the
+    /// opposite direction.
+    fn shrink(&self, reach: &impl Fn(&SVector<S, M>) -> S) -> Option<Self::Output>;
+}
+
+/// How far something can push each number.
+fn reaches<S: Real, const M: usize>(reach: &impl Fn(&SVector<S, M>) -> S) -> SVector<S, M> {
+    SVector::from_fn(|i, _| {
+        reach(&SVector::from_fn(
+            |j, _| {
+                if i == j { S::one() } else { S::zero() }
+            },
+        ))
+    })
+}
+
 fn rounded<S: Real, T: Real, const M: usize>(vector: &SVector<S, M>) -> SVector<T, M> {
     vector.map(number)
 }
@@ -59,6 +82,14 @@ impl<T> Cast<T> for Everything {
 
     fn cast(&self) -> Self {
         *self
+    }
+}
+
+impl<S, const M: usize> Shrink<S, M> for Everything {
+    type Output = Self;
+
+    fn shrink(&self, _: &impl Fn(&SVector<S, M>) -> S) -> Option<Self> {
+        Some(*self)
     }
 }
 
@@ -118,6 +149,17 @@ impl<S: Real, T: Real, const M: usize> Cast<T> for Range<S, M> {
     }
 }
 
+impl<S: Real, const M: usize> Shrink<S, M> for Range<S, M> {
+    type Output = Self;
+
+    fn shrink(&self, reach: &impl Fn(&SVector<S, M>) -> S) -> Option<Self> {
+        let room = reaches(reach);
+        let (low, high) = (self.low + room, self.high - room);
+        let is_left = low.iter().zip(high.iter()).all(|(low, high)| low <= high);
+        is_left.then_some(Self { low, high })
+    }
+}
+
 /// Everything that is not further than `radius` from `center`, such as a thrust in any direction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ball<S, const M: usize> {
@@ -145,6 +187,17 @@ impl<S: Real, T: Real, const M: usize> Cast<T> for Ball<S, M> {
             center: rounded(&self.center),
             radius: number(self.radius),
         }
+    }
+}
+
+impl<S: Real, const M: usize> Shrink<S, M> for Ball<S, M> {
+    type Output = Self;
+
+    fn shrink(&self, reach: &impl Fn(&SVector<S, M>) -> S) -> Option<Self> {
+        // No push is longer than the diagonal of the box around all of them.
+        let radius = self.radius - reaches(reach).norm();
+        let center = self.center;
+        (radius >= S::zero()).then_some(Self { center, radius })
     }
 }
 
@@ -216,6 +269,16 @@ impl<S: Real, T: Real, const M: usize> Cast<T> for HalfSpace<S, M> {
     }
 }
 
+impl<S: Real, const M: usize> Shrink<S, M> for HalfSpace<S, M> {
+    type Output = Self;
+
+    fn shrink(&self, reach: &impl Fn(&SVector<S, M>) -> S) -> Option<Self> {
+        let most = self.most - reach(&self.direction);
+        let direction = self.direction;
+        FloatCore::is_finite(most).then_some(Self { direction, most })
+    }
+}
+
 /// A plane: `direction · x` must be `value`. For instance, forces that must add up to something.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Plane<S, const M: usize> {
@@ -283,6 +346,24 @@ impl<S: Real, T: Real> Cast<T> for Cone<S> {
     }
 }
 
+/// How much higher the tip of a cone has to be, so that something above it stays above the old one.
+fn raise<S: Real, const M: usize>(slope: S, room: &SVector<S, M>) -> SVector<S, M> {
+    let mut side = *room;
+    side[M - 1] = S::zero();
+    let up = side.norm() / slope + room[M - 1];
+    SVector::from_fn(|i, _| if i + 1 == M { up } else { S::zero() })
+}
+
+/// The tip is higher. This leaves the least room that is enough if the pushes to the sides are independent.
+impl<S: Real, const M: usize> Shrink<S, M> for Cone<S> {
+    type Output = Moved<Self, S, M>;
+
+    fn shrink(&self, reach: &impl Fn(&SVector<S, M>) -> S) -> Option<Moved<Self, S, M>> {
+        let (set, by) = (*self, raise(self.slope, &reaches(reach)));
+        all_finite(&by).then_some(Moved { set, by })
+    }
+}
+
 /// A [`Cone`] that ends at a distance from its tip.
 ///
 /// That is what a rocket engine can do: it tilts by an angle whose tangent is `slope`, and the thrust has a
@@ -313,6 +394,21 @@ impl<S: Real, T: Real> Cast<T> for RoundCone<S> {
             slope: number(self.slope),
             radius: number(self.radius),
         }
+    }
+}
+
+/// The tip is higher, and the end closer. That leaves out a bit more than necessary at the round end.
+impl<S: Real, const M: usize> Shrink<S, M> for RoundCone<S> {
+    type Output = Moved<Self, S, M>;
+
+    fn shrink(&self, reach: &impl Fn(&SVector<S, M>) -> S) -> Option<Moved<Self, S, M>> {
+        let room = reaches(reach);
+        let by = raise(self.slope, &room);
+        let set = Self {
+            slope: self.slope,
+            radius: self.radius - room.norm() - by[M - 1],
+        };
+        (set.radius >= S::zero()).then_some(Moved { set, by })
     }
 }
 
@@ -352,6 +448,53 @@ impl<S: Real, T: Real> Cast<T> for FlatCone<S> {
         FlatCone {
             slope: number(self.slope),
             height: number(self.height),
+        }
+    }
+}
+
+/// The tip is higher, and the lid lower.
+impl<S: Real, const M: usize> Shrink<S, M> for FlatCone<S> {
+    type Output = Moved<Self, S, M>;
+
+    fn shrink(&self, reach: &impl Fn(&SVector<S, M>) -> S) -> Option<Moved<Self, S, M>> {
+        let room = reaches(reach);
+        let by = raise(self.slope, &room);
+        let set = Self {
+            slope: self.slope,
+            height: self.height - room[M - 1] - by[M - 1],
+        };
+        (set.height >= S::zero()).then_some(Moved { set, by })
+    }
+}
+
+/// Another set, somewhere else. Such as a [`Cone`] over a landing pad that is not at 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Moved<F, S, const M: usize> {
+    /// The set.
+    pub set: F,
+    /// How far each point of it moves.
+    pub by: SVector<S, M>,
+}
+
+impl<S: Real, F: Set<S, M>, const M: usize> Set<S, M> for Moved<F, S, M> {
+    fn project(&self, point: &mut SVector<S, M>) {
+        *point -= self.by;
+        self.set.project(point);
+        *point += self.by;
+    }
+
+    fn groups(&self) -> [usize; M] {
+        self.set.groups()
+    }
+}
+
+impl<S: Real, T: Real, F: Cast<T>, const M: usize> Cast<T> for Moved<F, S, M> {
+    type Output = Moved<F::Output, T, M>;
+
+    fn cast(&self) -> Self::Output {
+        Moved {
+            set: self.set.cast(),
+            by: rounded(&self.by),
         }
     }
 }
@@ -453,5 +596,31 @@ impl<T, F: Cast<T>, R: Cast<T>, const A: usize, const B: usize> Cast<T> for Both
             first: self.first.cast(),
             rest: self.rest.cast(),
         }
+    }
+}
+
+impl<S, F, R, const A: usize, const B: usize, const M: usize> Shrink<S, M> for Both<F, R, A, B>
+where
+    S: Real,
+    F: Shrink<S, A>,
+    R: Shrink<S, B>,
+{
+    type Output = Both<F::Output, R::Output, A, B>;
+
+    fn shrink(&self, reach: &impl Fn(&SVector<S, M>) -> S) -> Option<Self::Output> {
+        let first = |along: &SVector<S, A>| {
+            reach(&SVector::from_fn(|i, _| {
+                along.get(i).copied().unwrap_or_else(S::zero)
+            }))
+        };
+        let rest = |along: &SVector<S, B>| {
+            reach(&SVector::from_fn(|i, _| {
+                if i < A { S::zero() } else { along[i - A] }
+            }))
+        };
+        Some(Both {
+            first: self.first.shrink(&first)?,
+            rest: self.rest.shrink(&rest)?,
+        })
     }
 }

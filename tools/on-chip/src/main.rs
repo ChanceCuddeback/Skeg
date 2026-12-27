@@ -9,14 +9,15 @@ use core::{hint::black_box, panic::PanicInfo};
 
 use skeg::{
     Controller, Elapsed,
-    design::Sampled,
-    nalgebra::{SMatrix, SVector, Vector1, Vector3, Vector4},
+    design::{Sampled, lqr, sample},
+    nalgebra::{SMatrix, SVector, Vector1, Vector2, Vector3, Vector4},
     optimize::{
         Decision, Limit, Mpc, Number, Status, Task,
         exact::ExactMpc,
         ilqr::Ilqr,
         linear::{LinearMpc, LinearTask},
         sets::{Cast, Cone, Range, RoundCone, Set},
+        tube::{Tube, TubeMpc},
     },
     real::{Real, real},
     sim::rk4,
@@ -277,6 +278,89 @@ impl<S: Real> Task<S, 6, 3, 3> for Rocket {
 extern "C" fn cone_ilqr(steps: u32, _: u32) {
     let control = Ilqr::<f32, _, 6, 3, 20, 3>::new(Rocket { drag: 0.05 }, ROCKET_STEP as f32);
     land(control.in_real_time().with_limits(0.01, 3e3), steps);
+}
+
+/// How a [`waiting cart`](wait) deals with gusts.
+#[derive(Clone, Copy)]
+enum Room {
+    /// Not at all.
+    None,
+    /// With the same room at all times.
+    Fixed,
+    /// With more and more room along the plan.
+    Growing,
+}
+
+/// A cart that waits at a wall in gusts, as in the documentation of `optimize::tube`.
+fn wait(steps: u32, rounds: u32, room: Room) {
+    let rates = SMatrix::<f64, 2, 2>::new(0.0, 1.0, 0.0, 0.0);
+    let model = sample(&rates, &Vector2::new(0.0, 1.0), 0.1);
+    let (error, effort) = (SMatrix::identity(), SMatrix::<f64, 1, 1>::new(0.1));
+    let push = Range::within(2.0);
+    let (Ok(task), Ok(gain)) = (
+        LinearTask::new(model, error, effort, push),
+        lqr(&model, &error, &effort),
+    ) else {
+        failed()
+    };
+    let task = task.with_outputs(SMatrix::<f64, 1, 2>::new(1.0, 0.0), Range::within(1.0));
+    let Ok(tube) = Tube::new(model, gain, model.input * 0.2) else {
+        failed()
+    };
+    let planned = match room {
+        Room::Fixed => tube.tighten(&task),
+        Room::None | Room::Growing => Some(task),
+    };
+    let Some(planned) = planned else { failed() };
+    let Ok(design) = ExactMpc::<f64, 2, 1, 20, 40, 1>::new(planned, 0.1) else {
+        failed()
+    };
+    let mut planner = design.cast::<f32>().with_rounds(rounds);
+    planner.set_target(Vector2::new(1.0, 0.0), Vector1::zeros());
+    let tube = tube.cast::<f32>();
+    let (a, b) = (model.transition.cast::<f32>(), model.input.cast::<f32>());
+    let mut random = Random(5);
+    let mut state = Vector2::<f32>::zeros();
+    let mut step = |input: Vector1<f32>| {
+        state = a * state + b * input.add_scalar(0.2 * random.next() as f32);
+        state
+    };
+    match room {
+        Room::Fixed => {
+            let mut control = TubeMpc::new(planner, tube, Range::within(2.0));
+            let mut state = Vector2::zeros();
+            for _ in 0..steps {
+                state = step(timed(&mut control, &state, 0.1));
+            }
+        }
+        Room::None | Room::Growing => {
+            if matches!(room, Room::Growing) {
+                let Ok(careful) = planner.with_tube(&tube) else {
+                    failed()
+                };
+                planner = careful;
+            }
+            let mut state = Vector2::zeros();
+            for _ in 0..steps {
+                state = step(timed(&mut planner, &state, 0.1));
+            }
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn tube_none(steps: u32, rounds: u32) {
+    wait(steps, rounds, Room::None);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn tube_fixed(steps: u32, rounds: u32) {
+    wait(steps, rounds, Room::Fixed);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn tube_growing(steps: u32, rounds: u32) {
+    wait(steps, rounds, Room::Growing);
 }
 
 const CART: model::SwingUp = model::SwingUp {

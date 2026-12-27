@@ -58,6 +58,7 @@ use super::{
     Decision, Status,
     linear::{LinearTask, cast, number, whole_steps},
     sets::{Cast, Set},
+    tube::{Planner, Tube},
 };
 use crate::{
     Anytime, Controller, Elapsed,
@@ -149,6 +150,8 @@ pub struct ExactMpc<
     rounds: u32,
     tolerance: S,
     price: S,
+    /// How much room to leave at both ends of each range.
+    room: SVector<S, V>,
     memory: ExactMpcState<S, V>,
     work: Work<S, V>,
     run: Option<Run<S, N>>,
@@ -367,6 +370,7 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const V: usize, co
             rounds: 100,
             tolerance: real(1e-3),
             price: task.last.diagonal().max() * real(10.0),
+            room: SVector::zeros(),
             memory: ExactMpcState::blank(),
             work: Work::blank(),
             run: None,
@@ -501,6 +505,7 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const V: usize, co
             rounds: self.rounds,
             tolerance: number(self.tolerance),
             price: number(self.price),
+            room: cast(&self.room),
             memory: ExactMpcState::blank(),
             work: Work::blank(),
             run: None,
@@ -537,6 +542,47 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const V: usize, co
     pub const fn with_price(mut self, price: S) -> Self {
         self.price = price;
         self
+    }
+
+    /// Leaves room for gusts: at each step of the plan, as much as they can do until then. (Tube MPC with a tube that
+    /// grows, after Chisci, Rossiter and Zappa, 2001.)
+    ///
+    /// Each plan starts from the real state. So there is no room to leave now, little at the next step, and all of
+    /// that of a [`TubeMpc`](super::tube::TubeMpc) only at the end. The system gets much closer to its limits that way.
+    ///
+    /// If the gusts are not stronger than the tube says, the real system keeps the limits after each step, as long as
+    /// the plans are [solved](Status::Solved), up to the [tolerance](Self::with_tolerance). If one plan is, the next one can
+    /// follow it with the gain of the tube, except for its last step. So plan long enough that no limit is
+    /// in the way at the end.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignError::NoSolution`] if there is no room left.
+    pub fn with_tube<const W: usize>(
+        mut self,
+        tube: &Tube<S, N, M, W>,
+    ) -> Result<Self, DesignError> {
+        for i in 0..M + C {
+            let along = if i < M {
+                tube.gain().row(i).transpose()
+            } else {
+                self.task.outputs.row(i - M).transpose()
+            };
+            // An input is chosen before the gust of its step, and an output comes after it.
+            for (k, reach) in tube
+                .growth(&along)
+                .skip(usize::from(i >= M))
+                .take(H)
+                .enumerate()
+            {
+                self.room[k * (M + C) + i] = reach;
+            }
+        }
+        let has_room = (0..V).all(|at| {
+            let (low, high, _) = self.limits(at);
+            low <= high
+        });
+        has_room.then_some(self).ok_or(DesignError::NoSolution)
     }
 
     /// The task.
@@ -604,14 +650,14 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const V: usize, co
 
     /// The limits of a number, and how hard anything may push there.
     fn limits(&self, at: usize) -> (S, S, S) {
-        let i = at % (M + C);
+        let (i, room) = (at % (M + C), self.room[at]);
         if i < M {
             let (low, high) = self.task.inputs.ends(i);
-            (low, high, <S as FloatCore>::infinity())
+            (low + room, high - room, <S as FloatCore>::infinity())
         } else {
             let (low, high) = self.task.limits.ends(i - M);
             // The slope of a square is twice the number, and everything here leaves out that 2.
-            (low, high, self.price * real(0.5))
+            (low + room, high - room, self.price * real(0.5))
         }
     }
 
@@ -961,7 +1007,7 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const V: usize, co
         let mut most = S::zero();
         for k in 0..H {
             let outputs = self.work.now.fixed_rows::<C>(k * (M + C) + M);
-            most = FloatCore::max(most, self.beyond_limits(&outputs.into_owned()));
+            most = FloatCore::max(most, self.beyond_limits(k, &outputs.into_owned()));
         }
         most
     }
@@ -969,19 +1015,20 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const V: usize, co
     /// The same for a plan that is not finished. Its inputs had to be cut off, so the outputs are not where it thinks.
     fn excess_from(&self, state: &SVector<S, N>) -> S {
         let outputs = |state| self.task.outputs * state;
-        self.states(state)
-            .into_iter()
-            .fold(S::zero(), |most, state| {
-                FloatCore::max(most, self.beyond_limits(&outputs(state)))
-            })
+        let states = self.states(state).into_iter().enumerate();
+        states.fold(S::zero(), |most, (k, state)| {
+            FloatCore::max(most, self.beyond_limits(k, &outputs(state)))
+        })
     }
 
-    fn beyond_limits(&self, outputs: &SVector<S, C>) -> S {
-        let mut allowed = *outputs;
-        self.task.limits.project(&mut allowed);
-        (outputs - allowed).iter().fold(S::zero(), |most, off| {
-            FloatCore::max(most, FloatCore::abs(*off))
-        })
+    /// How far the outputs after step `k` are beyond their limits, or beyond the room that it leaves there.
+    fn beyond_limits(&self, k: usize, outputs: &SVector<S, C>) -> S {
+        let mut most = S::zero();
+        for (i, output) in outputs.iter().enumerate() {
+            let (low, high, _) = self.limits(k * (M + C) + M + i);
+            most = FloatCore::max(most, FloatCore::max(*output - high, low - *output));
+        }
+        most
     }
 
     fn conclude(&mut self, run: &Run<S, N>) -> Option<Decision<S, M>> {
@@ -1075,5 +1122,20 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const V: usize, co
         if let Some(run) = &mut self.run {
             run.end = run.end.or(Some(Status::OutOfTime));
         }
+    }
+}
+
+impl<S, const N: usize, const M: usize, const H: usize, const V: usize, const C: usize>
+    Planner<S, N, M> for ExactMpc<S, N, M, H, V, C>
+where
+    S: Real,
+{
+    fn steps_in(&self, seconds: S) -> Option<usize> {
+        let waited = self.run.map_or_else(S::zero, |run| run.waited) + seconds;
+        whole_steps(self.memory.passed + waited / self.step, H).map(|(gone, _)| gone)
+    }
+
+    fn after(&self, state: &SVector<S, N>, input: &SVector<S, M>) -> SVector<S, N> {
+        self.task.model.transition * state + self.task.model.input * input + self.drift
     }
 }

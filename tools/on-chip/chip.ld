@@ -5,6 +5,7 @@ EXTERN(linear_2_1_20 linear_6_2_20 linear_12_4_10 linear_12_4_20)
 EXTERN(exact_2_1_20 exact_6_2_20 exact_12_4_10 exact_12_4_20)
 EXTERN(linear_walls exact_walls)
 EXTERN(cone_rocket cone_ilqr)
+EXTERN(tube_none tube_fixed tube_growing)
 EXTERN(cart_pole_ilqr cart_pole_mpc)
 SECTIONS
 {
