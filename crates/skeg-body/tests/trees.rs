@@ -4,10 +4,11 @@ mod common;
 
 use common::{Answers, link, matrix, vector};
 use skeg::{
+    Controller, Elapsed,
     nalgebra::{Matrix3, Rotation3, SMatrix, SVector, Vector1, Vector2, Vector3, Vector4},
     optimize::Slope,
 };
-use skeg_body::{Joint, Link, Tree};
+use skeg_body::{Follow, Joint, Joints, Link, Tree, Wanted};
 use skeg_lab_optimal::{
     System,
     systems::{Acrobot, CartPole},
@@ -284,4 +285,68 @@ fn a_jacobian_turns_forces_into_torques() {
             );
         }
     });
+}
+
+/// If the model is right, the error follows its own simple rule, whatever the robot does.
+#[test]
+fn the_error_goes_away_as_promised() {
+    each::<5>(&answers(), |case, _| {
+        let Case { tree, q, v, a } = case;
+        let stiffness = SVector::from([400.0, 100.0, 25.0, 900.0, 1.0]);
+        let mut follow = Follow::new(*tree, stiffness);
+        let wanted = Wanted {
+            positions: v * 0.1,
+            speeds: q * 0.5,
+            accelerations: *a,
+        };
+        let joints = Joints {
+            positions: *q,
+            speeds: *v,
+        };
+        let torques = follow
+            .step(&(joints, wanted), Elapsed::seconds(0.0))
+            .unwrap();
+        let damping = stiffness.map(|k| 2.0 * k.sqrt());
+        let right = a
+            + stiffness.component_mul(&(wanted.positions - q))
+            + damping.component_mul(&(wanted.speeds - v));
+        let off = tree.accelerations(q, v, &torques) - right;
+        assert!(off.amax() < 1e-9 * right.amax(), "{off}");
+    });
+}
+
+#[test]
+fn nonsense_has_no_answer() {
+    let tree = Tree::new([Link {
+        mass: 1.0,
+        ..blank()
+    }])
+    .unwrap();
+    let mut follow = Follow::new(tree, Vector1::new(100.0));
+    let zero = Vector1::zeros();
+    let fine = (
+        Joints {
+            positions: zero,
+            speeds: zero,
+        },
+        Wanted {
+            positions: zero,
+            speeds: zero,
+            accelerations: zero,
+        },
+    );
+    assert!(follow.step(&fine, Elapsed::seconds(0.0)).is_some());
+    for i in 0..5 {
+        let mut broken = fine;
+        let (joints, wanted) = (&mut broken.0, &mut broken.1);
+        let numbers = [
+            &mut joints.positions,
+            &mut joints.speeds,
+            &mut wanted.positions,
+            &mut wanted.speeds,
+            &mut wanted.accelerations,
+        ];
+        numbers.into_iter().nth(i).unwrap()[0] = f64::NAN;
+        assert_eq!(follow.step(&broken, Elapsed::seconds(0.0)), None, "{i}");
+    }
 }
