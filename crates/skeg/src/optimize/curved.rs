@@ -491,7 +491,7 @@ mod tests {
     use crate::optimize::Slope;
 
     /// Each function once, with numbers that depend on everything.
-    fn values<T: Number<f64>>(x: &Vector2<T>, u: &Vector1<T>) -> [T; 9] {
+    fn values<T: Number<f64>>(x: &Vector2<T>, u: &Vector1<T>) -> [T; 10] {
         let (a, b) = (x[0] * u[0] + x[1], x[1].squared() * u[0] + 2.0);
         [
             a.sin(),
@@ -504,6 +504,8 @@ mod tests {
             a.atan2(-b) + b.atan2(-a),
             a / b - T::constant(3.0) / a,
             (a - b) * 0.5 / 4.0 + b * b * b,
+            // Constants on either side take a shorter way.
+            T::constant(3.0) + T::constant(2.0) * a * T::one() - (T::one() - b * T::constant(0.7)),
         ]
     }
 
@@ -517,8 +519,8 @@ mod tests {
             let [a, b, c] = Slope::inputs(z);
             values(&Vector2::new(a, b), &Vector1::new(c))
         };
-        let curved: [Known; 9] = values(&Curved::states(&x), &Curved::inputs(&u));
-        let straight: [Sloped<f64, 2, 1>; 9] = values(&Curved::states(&x), &Curved::inputs(&u));
+        let curved: [Known; 10] = values(&Curved::states(&x), &Curved::inputs(&u));
+        let straight: [Sloped<f64, 2, 1>; 10] = values(&Curved::states(&x), &Curved::inputs(&u));
         let z = [x[0], x[1], u[0]];
         for (i, (ours, theirs)) in curved.iter().zip(slopes(z)).enumerate() {
             assert!((ours.value - theirs.value).abs() < 1e-14, "{i}");
