@@ -1028,19 +1028,13 @@ struct Signs(Vec<u64>);
 impl Signs {
     /// What no combination of the sets explains, the same for all that differ by one.
     fn rest(&self, set: u64) -> u64 {
-        // Each one has a highest bit that no other has.
+        // The highest bit of each one is in none that came later, so one pass clears them all.
         self.0.iter().fold(set, |rest, &own| rest.min(rest ^ own))
     }
 
     fn add(&mut self, set: u64) {
         let rest = self.rest(set);
         if rest != 0 {
-            let highest = 1 << rest.ilog2();
-            for other in &mut self.0 {
-                if *other & highest != 0 {
-                    *other ^= rest;
-                }
-            }
             self.0.push(rest);
         }
     }
@@ -1379,5 +1373,35 @@ mod tests {
         program.require_zero(&(q.coefficient(&[1]) - &Polynomial::constant(1, 0.5)));
         assert_eq!(Reduced::new(&program).unwrap().free, [true; 3]);
         assert!((program.solve().unwrap().number(&q.coefficient(&[1])) - 0.5).abs() < 1e-7);
+    }
+
+    #[test]
+    fn combinations_of_sets_are_told_apart() {
+        for sets in [
+            [0b0011, 0b0010, 0b1010],
+            [0b0001, 0b0111, 0b1100],
+            [0b1111, 0b0101, 0b1010],
+        ] {
+            let mut signs = Signs::default();
+            for set in sets {
+                signs.add(set);
+            }
+            let all: BTreeSet<u64> = (0..8_usize)
+                .map(|pick| {
+                    (0..3)
+                        .filter(|i| pick >> i & 1 == 1)
+                        .fold(0, |sum, i| sum ^ sets[i])
+                })
+                .collect();
+            for a in 0..16 {
+                for b in 0..16 {
+                    assert_eq!(
+                        signs.rest(a) == signs.rest(b),
+                        all.contains(&(a ^ b)),
+                        "{sets:?} {a} {b}"
+                    );
+                }
+            }
+        }
     }
 }
