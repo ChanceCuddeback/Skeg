@@ -7,7 +7,7 @@
 //! What all the laws here have in common is [`pump`]. The rest depends on the robot:
 //!
 //! - [`PendulumPump`]: a torque at the pivot, with a limit that may be far too small to lift the pendulum directly.
-//! - [`CartPolePump`]: chooses the acceleration of the cart ([collocated](crate::partial_feedback::collocated) linearization). The
+//! - [`CartPolePump`]: chooses the acceleration of the cart ([collocated] linearization). The
 //!   pole then moves like a pendulum whose torque is that acceleration times the cosine of its angle.
 //! - [`AcrobotPump`]: Spong's law. It keeps the elbow almost straight and pumps through it.
 //!
@@ -133,7 +133,7 @@ impl Policy for CartPolePump {
 
 /// Spong's swing-up of an [`Acrobot`], in the form that Drake has it.
 ///
-/// A [collocated](crate::partial_feedback::collocated) law keeps the elbow almost straight, and a torque on top of that pumps
+/// A [collocated] law keeps the elbow almost straight, and a torque on top of that pumps
 /// energy into it, through the speed of the elbow.
 ///
 /// The notes pump with an acceleration of the elbow instead, along with the speed of the *shoulder*. Both are published, and
