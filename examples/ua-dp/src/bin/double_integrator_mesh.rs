@@ -1,7 +1,7 @@
 //! Value iteration for the double integrator, "a brick on ice": the example of the notes on dynamic programming for the double
 //! integrator, with their mesh, inputs and costs.
 //!
-//! * `double_integrator.png`, top row: the shortest time to 0 with a force of at most 1. The policy is full force
+//! * `double_integrator_mesh.png`, top row: the shortest time to 0 with a force of at most 1. The policy is full force
 //!   to one side or the other, without ever having heard of that. But it brakes earlier than at the known switching curve `q = −q̇ |q̇| / 2` (black).
 //!   That is not a mistake in the program, and Drake gives the same numbers: between nodes, the mesh treats a state as a random one of its
 //!   neighbors, and to reach a small disc by chance takes longer. Steps of 10 ms are too short for cells of this size; see `mesh_refinement`.
@@ -11,7 +11,7 @@
 //!   time at every second node, up to the fact that it can switch only every 0.2 s. The exact quadratic cost
 //!   is that without a limit of the force, so part of the gap far from 0 is due to the limit.
 //!
-//! Run: `cargo run --release -p ua-dp --bin double_integrator`
+//! Run: `cargo run --release -p ua-dp --bin double_integrator_mesh`
 
 use skeg::{
     mesh::{Axis, Grid},
@@ -137,7 +137,7 @@ fn main() -> anyhow::Result<()> {
             Series::line(&positions, &slice(&quadratic, &positions)).label("mesh of the notes"),
         );
 
-    let path = output_path("ua-dp", "double_integrator.png");
+    let path = output_path("ua-dp", "double_integrator_mesh.png");
     Figure::new(2, 3)
         .panel_size(PANEL.0, PANEL.1)
         .panel(time)

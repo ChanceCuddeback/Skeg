@@ -11,7 +11,7 @@
 //!   With Euler steps, as in the notebook, the error falls with the step. With steps that hold the
 //!   force and are otherwise exact, it falls with its square.
 //!
-//! Run: `cargo run --release -p ua-trajopt --bin double_integrator`
+//! Run: `cargo run --release -p ua-trajopt --bin double_integrator_plans`
 
 use skeg::nalgebra::{self, Vector1, Vector2, matrix};
 use skeg_lab_optimal::transcription::{Limits, LinearAnswer, LinearPlan, Norm};
@@ -137,7 +137,7 @@ fn main() -> anyhow::Result<()> {
         errors = errors.series(Series::line(&x, &y).color(color).width(1).dashed());
     }
 
-    let path = skeg_lab_examples::output_path("ua-trajopt", "double_integrator.png");
+    let path = skeg_lab_examples::output_path("ua-trajopt", "double_integrator_plans.png");
     Figure::new(2, 2)
         .panel_size(620, 420)
         .panel(forces)

@@ -155,12 +155,12 @@ examples/
                        trajectory_stabilization
     ua-mpc/            linear_mpc, explicit_mpc, minimum_time, recursive_feasibility,
                        linear_mpc_timing, ilqr_swing_up, ilqr_realtime
-    ua-dp/             double_integrator, mesh_refinement, pendulum_swing_up,
+    ua-dp/             double_integrator_mesh, mesh_refinement, pendulum_swing_up,
                        neural_value_iteration, policy_on_chip
     ua-swing-up/       pendulum_energy_shaping, cart_pole_swing_up, acrobot_swing_up
     ua-lyapunov/       cubic_region, van_der_pol_region, lqr_region, pendulum_global,
                        common_lyapunov
-    ua-trajopt/        double_integrator, pendulum_dircol, cart_pole_dircol, acrobot_dircol,
+    ua-trajopt/        double_integrator_plans, pendulum_dircol, cart_pole_dircol, acrobot_dircol,
                        shooting_vs_collocation, perching, quadrotor_flatness
     ua-feedback-planning/  rrt, funnel, lqr_trees, switching_on_chip
     ua-policy-search/  lqr_landscape, gradient_methods, signal_to_noise, sampling_swing_up,
