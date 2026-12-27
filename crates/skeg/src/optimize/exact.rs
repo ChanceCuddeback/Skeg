@@ -151,12 +151,13 @@ pub struct ExactMpc<
     price: S,
     memory: ExactMpcState<S, V>,
     work: Work<S, V>,
-    run: Option<Run<S>>,
+    run: Option<Run<S, N>>,
 }
 
 /// A plan in the making.
 #[derive(Clone, Copy, Debug)]
-struct Run<S> {
+struct Run<S, const N: usize> {
+    from: SVector<S, N>,
     /// The time since the plan that it remembers, in seconds.
     waited: S,
     passed: S,
@@ -883,7 +884,7 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const V: usize, co
     }
 
     /// One turn. Returns how it ended, if it did.
-    fn turn(&mut self, run: &mut Run<S>) -> Option<Status> {
+    fn turn(&mut self, run: &mut Run<S, N>) -> Option<Status> {
         if run.turns < BOLD && !run.is_careful {
             for at in 0..V {
                 if let Some((_, side)) = self.beyond(at) {
@@ -958,18 +959,32 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const V: usize, co
     /// How far the outputs of the plan are beyond their limits.
     fn excess(&self) -> S {
         let mut most = S::zero();
-        for at in (0..V).filter(|at| at % (M + C) >= M) {
-            let (low, high, _) = self.limits(at);
-            let now = self.work.now[at];
-            most = FloatCore::max(most, FloatCore::max(now - high, low - now));
+        for k in 0..H {
+            let outputs = self.work.now.fixed_rows::<C>(k * (M + C) + M);
+            most = FloatCore::max(most, self.beyond_limits(&outputs.into_owned()));
         }
         most
     }
 
-    fn conclude(&mut self, run: &Run<S>) -> Option<Decision<S, M>> {
-        if !run.is_balanced {
-            self.look();
-        }
+    /// The same for a plan that is not finished. Its inputs had to be cut off, so the outputs are not where it thinks.
+    fn excess_from(&self, state: &SVector<S, N>) -> S {
+        let outputs = |state| self.task.outputs * state;
+        self.states(state)
+            .into_iter()
+            .fold(S::zero(), |most, state| {
+                FloatCore::max(most, self.beyond_limits(&outputs(state)))
+            })
+    }
+
+    fn beyond_limits(&self, outputs: &SVector<S, C>) -> S {
+        let mut allowed = *outputs;
+        self.task.limits.project(&mut allowed);
+        (outputs - allowed).iter().fold(S::zero(), |most, off| {
+            FloatCore::max(most, FloatCore::abs(*off))
+        })
+    }
+
+    fn conclude(&mut self, run: &Run<S, N>) -> Option<Decision<S, M>> {
         if !all_finite(&self.work.now) {
             return None;
         }
@@ -977,10 +992,15 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const V: usize, co
             pushes: self.work.pushes,
             passed: run.passed,
         };
+        let status = run.end.unwrap_or(Status::OutOfTime);
         Some(Decision {
             input: self.input(0),
-            status: run.end.unwrap_or(Status::OutOfTime),
-            excess: self.excess(),
+            status,
+            excess: if status == Status::OutOfTime && C > 0 {
+                self.excess_from(&run.from)
+            } else {
+                self.excess()
+            },
             passes: run.turns + 1,
         })
     }
@@ -1026,6 +1046,7 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const V: usize, co
         let left = whole_steps(self.memory.passed + waited / self.step, H);
         self.prepare(state, left.map(|(gone, _)| gone));
         self.run = Some(Run {
+            from: *state,
             waited,
             passed: left.map_or_else(S::zero, |(_, passed)| passed),
             turns: 0,

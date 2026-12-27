@@ -146,6 +146,30 @@ fn a_warm_start_changes_nothing_but_the_work() {
     assert!(limited > 100 && 3 * warm_turns < 2 * cold_turns);
 }
 
+/// The last plan, moved on by the time that has passed, is nearly the next one.
+#[test]
+fn a_plan_that_goes_on_takes_few_turns() {
+    let task = shaky(&mut Rng(5));
+    let control = ExactMpc::<f64, 4, 2, 15, 60, 2>::new(task, 0.1).unwrap();
+    let turns = |seconds: f64| {
+        let (mut control, mut x) = (control, Vector4::new(1.2, -0.8, 0.5, -0.5));
+        let mut sum = 0;
+        for k in 0..30 {
+            let time = Elapsed::seconds(if k == 0 { 0.0 } else { seconds });
+            let decision = control.step(&x, time).unwrap();
+            assert_ne!(decision.status, Status::OutOfTime);
+            // The first one has nothing to start from.
+            sum += if k == 0 { 0 } else { decision.passes };
+            x = task.model.transition * x + task.model.input * decision.input;
+        }
+        assert!(x.norm() < 0.2, "{x}");
+        sum
+    };
+    let (moving, still, late) = (turns(0.1), turns(0.0), turns(0.2));
+    println!("{moving} turns; {still} if time seems to stand still, {late} if it seems to run");
+    assert!(moving < still && moving < late);
+}
+
 /// A program can rely on each portion being one turn, and on an allowed input whenever time is up.
 #[test]
 fn work_is_limited_and_can_be_cut_short() {
@@ -176,10 +200,8 @@ fn work_is_limited_and_can_be_cut_short() {
             let real = states
                 .iter()
                 .fold(0.0_f32, |most, x| most.max(x[0].abs()).max(x[1].abs()));
-            if decision.status != Status::OutOfTime {
-                let gap = (real - 0.4).max(0.0) - decision.excess;
-                assert!(gap.abs() < 2e-3 * (1.0 + real), "{gap} {decision:?}");
-            }
+            let gap = (real - 0.4).max(0.0) - decision.excess;
+            assert!(gap.abs() < 2e-3 * (1.0 + real), "{gap} {decision:?}");
             late += u32::from(decision.status == Status::OutOfTime);
         }
     }
