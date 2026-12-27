@@ -879,6 +879,33 @@ mod tests {
         }
     }
 
+    /// The next round spreads as much as the elites of this one do around their own average.
+    #[test]
+    fn elites_narrow_the_search_to_their_own_spread() {
+        const ELITES: usize = 6;
+        let mut control =
+            SamplingMpc::<f64, _, 2, 1, STEPS, 0, ELITES>::new(Cart, 0.1, Combine::Elites)
+                .with_noise(Vector1::new(0.4), 3.0)
+                .with_samples(40, 1);
+        // Far from the goal, so that all elites push the same way and their average is not 0.
+        assert!(control.begin(&Vector2::new(5.0, 0.0), Elapsed::seconds(0.0)));
+        let mut run = control.run.take().unwrap();
+        while !matches!(run.phase, Phase::Check) {
+            control.go_on(&mut run);
+        }
+        let elites = run.best.map(|sample| {
+            let mut seed = sample.unwrap().seed;
+            control.vary(&run, &mut seed)
+        });
+        control.go_on(&mut run);
+        for k in 0..STEPS {
+            let of_step = elites.map(|inputs| inputs[(0, k)]);
+            let mean = of_step.iter().sum::<f64>() / ELITES as f64;
+            let square = of_step.iter().map(|u| (u - mean).powi(2)).sum::<f64>() / ELITES as f64;
+            assert!((run.spread[(0, k)] - square.sqrt()).abs() < 1e-12, "{k}");
+        }
+    }
+
     /// For a quadratic cost and normal noise, theory says where the average of infinitely many
     /// samples is: see `py/underactuated/policy_search_reference.py`. That also checks how long the noise
     /// lasts, because it is part of the formula. This looks at the average itself, since a decision can

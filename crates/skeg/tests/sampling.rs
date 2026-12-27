@@ -502,9 +502,10 @@ fn it_does_the_same_again_from_a_saved_state() {
         assert_eq!(command, next.unwrap().input);
 
         // It made the best plan again from its seed. That is the same one, and costs what it says.
-        let mut plain = SamplingMpc::new(free(&calls), 0.1, combine).with_samples(0, 1);
+        let mut plain = SamplingMpc::<f32, _, 2, 1, STEPS, 1, 4>::new(free(&calls), 0.1, combine)
+            .with_samples(0, 1);
         plain.suggest(*control.inputs());
-        let again: Option<Choice<f32, 1>> = plain.step(&state, Elapsed::START);
+        let again = plain.step(&state, Elapsed::START);
         assert!((again.unwrap().cost - next.unwrap().cost).abs() < 1e-6);
     }
 }
