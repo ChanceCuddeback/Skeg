@@ -29,9 +29,14 @@ pub(crate) fn fixed<S: Real, T: Number<S>>(matrix: &Matrix3<S>, x: &Vector3<T>) 
     Vector3::from_fn(|i, _| x[0] * matrix[(i, 0)] + x[1] * matrix[(i, 1)] + x[2] * matrix[(i, 2)])
 }
 
+/// `a * b`.
+pub(crate) fn product<S: Real, T: Number<S>>(a: &Matrix3<T>, b: &Matrix3<T>) -> Matrix3<T> {
+    Matrix3::from_columns(&[0, 1, 2].map(|j| out(a, &b.column(j).into_owned())))
+}
+
 /// `turn * matrix * turn'`, for a symmetric matrix.
 pub(crate) fn turned<S: Real, T: Number<S>>(turn: &Matrix3<T>, matrix: &Matrix3<T>) -> Matrix3<T> {
-    let half = Matrix3::from_columns(&[0, 1, 2].map(|j| out(turn, &matrix.column(j).into_owned())));
+    let half = product(turn, matrix);
     Matrix3::from_fn(|i, j| {
         half[(i, 0)] * turn[(j, 0)] + half[(i, 1)] * turn[(j, 1)] + half[(i, 2)] * turn[(j, 2)]
     })

@@ -229,3 +229,59 @@ fn a_link_without_mass_gives_no_numbers_and_no_panic() {
         assert!(!acceleration[0].is_finite());
     }
 }
+
+/// How far places, Jacobians, centers of mass and energies are off.
+fn places<const N: usize>() -> [f64; 6] {
+    const POINT: Vector3<f64> = Vector3::new(0.1, -0.05, 0.2);
+    let mut worst = [0.0_f64; 6];
+    each::<N>(&answers(), |case, drake| {
+        let Case { tree, q, v, .. } = case;
+        let last = N - 1;
+        let place = vector::<3>(&drake("point"));
+        let jacobian = matrix::<6, N>(&drake("jacobian"));
+        let (there, speed) = tree.moving_point(q, v, last, &POINT);
+        let turn = tree.turn(q, last);
+        let ours = tree.jacobian(q, last, &POINT);
+        let energy = vector::<2>(&drake("energy"));
+        let off = [
+            (tree.point(q, last, &POINT) - place)
+                .amax()
+                .max((there - place).amax()),
+            (turn.matrix() - matrix::<3, 3>(&drake("turn"))).amax(),
+            (ours - jacobian).amax(),
+            (speed - (jacobian * v).fixed_rows::<3>(0)).amax(),
+            (tree.center_of_mass(q) - vector::<3>(&drake("center"))).amax(),
+            (SVector::from(tree.energy(q, v)) - energy).amax(),
+        ];
+        for (worst, off) in worst.iter_mut().zip(off) {
+            *worst = worst.max(off);
+        }
+    });
+    worst
+}
+
+#[test]
+fn random_trees_are_where_drake_says() {
+    let worst = [places::<1>(), places::<2>(), places::<5>(), places::<12>()];
+    println!("places, turns, jacobians, speeds, centers and energies are off by {worst:?}");
+    assert!(worst.iter().flatten().all(|off| *off < 1e-9), "{worst:?}");
+}
+
+/// A force at a point costs the joints as much as its work does, for each way to move. (Virtual work.)
+#[test]
+fn a_jacobian_turns_forces_into_torques() {
+    each::<5>(&answers(), |case, _| {
+        let (force, at) = (Vector3::new(3.0, -2.0, 5.0), Vector3::new(0.2, 0.0, 0.1));
+        let q = SVector::<Slope<f64, 5>, 5>::from(Slope::inputs(case.q.into()));
+        for link in 0..5 {
+            let place = case.tree.point(&q, link, &at);
+            let work = place[0] * force[0] + place[1] * force[1] + place[2] * force[2];
+            let jacobian = case.tree.jacobian(&case.q, link, &at);
+            let torques = jacobian.fixed_rows::<3>(0).transpose() * force;
+            assert!(
+                (torques - SVector::from(work.slopes)).amax() < 1e-9,
+                "{link}"
+            );
+        }
+    });
+}

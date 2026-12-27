@@ -4,7 +4,10 @@
 mod common;
 
 use common::{Answers, matrix, vector};
-use skeg::nalgebra::{Matrix3, SVector, Vector3};
+use skeg::{
+    nalgebra::{Matrix3, SVector, Vector3},
+    sim::rk4,
+};
 use skeg_body::Tree;
 use skeg_ur::ur5e;
 
@@ -84,4 +87,62 @@ fn a_ur5e_weighs_the_same_as_in_drake() {
         worst[0] < 1e-9 && worst[1] < 1e-9 && worst[2] < 1e-3,
         "{worst:?}"
     );
+}
+
+#[test]
+fn a_ur5e_is_where_drake_says() {
+    const POINT: Vector3<f64> = Vector3::new(0.1, -0.05, 0.2);
+    each(|Case { tree, q, v, .. }, drake| {
+        let off = [
+            (tree.point(q, 5, &POINT) - vector::<3>(&drake("point"))).amax(),
+            (tree.jacobian(q, 5, &POINT) - matrix::<6, 6>(&drake("jacobian"))).amax(),
+            (tree.center_of_mass(q) - vector::<3>(&drake("center"))).amax(),
+            (SVector::from(tree.energy(q, v)) - vector::<2>(&drake("energy"))).amax(),
+        ];
+        assert!(off.iter().all(|off| *off < 1e-9), "{off:?}");
+    });
+}
+
+/// From the maker's own kinematics, stretched out to the side, and upright.
+#[test]
+fn the_tool_of_a_ur5e_is_where_the_maker_says() {
+    use core::f64::consts::FRAC_PI_2;
+    let arm = arm();
+    let upright = SVector::from([0.0, -FRAC_PI_2, 0.0, -FRAC_PI_2, 0.0, 0.0]);
+    for (q, right) in [
+        (SVector::zeros(), [-0.8172, -0.2329, 0.0628]),
+        (upright, [0.0, -0.2329, 1.0794]),
+    ] {
+        let place = arm.point(&q, 5, &Vector3::<f64>::zeros());
+        assert!((place - Vector3::from(right)).amax() < 1e-9, "{place}");
+    }
+}
+
+#[test]
+fn an_arm_that_swings_freely_keeps_its_energy() {
+    let arm = arm();
+    let mut state = SVector::<f64, 12>::zeros();
+    let split = |x: &SVector<f64, 12>| -> [SVector<f64, 6>; 2] {
+        [
+            x.fixed_rows::<6>(0).into_owned(),
+            x.fixed_rows::<6>(6).into_owned(),
+        ]
+    };
+    let energy = |x: &SVector<f64, 12>| {
+        let [q, v] = split(x);
+        arm.energy(&q, &v).iter().sum::<f64>()
+    };
+    let (start, mut worst, mut fastest) = (energy(&state), 0.0_f64, 0.0_f64);
+    for _ in 0..10_000 {
+        let rates = |x: &SVector<f64, 12>| {
+            let [q, v] = split(x);
+            let change = arm.accelerations(&q, &v, &SVector::zeros());
+            SVector::from_fn(|i, _| if i < 6 { v[i] } else { change[i - 6] })
+        };
+        state = rk4(rates, &state, 0.0005);
+        worst = worst.max((energy(&state) - start).abs());
+        fastest = fastest.max(state.fixed_rows::<6>(6).amax());
+    }
+    println!("off by {worst:.1e} J, up to {fastest:.0} rad/s");
+    assert!(worst < 1e-5 && fastest > 10.0, "{worst}");
 }

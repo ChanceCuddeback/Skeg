@@ -3,6 +3,7 @@
 
 mod dynamics;
 mod link;
+mod places;
 mod small;
 mod tree;
 
