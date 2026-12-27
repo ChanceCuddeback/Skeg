@@ -10,7 +10,9 @@ use plans::Answers;
 use skeg::{
     Controller, Elapsed,
     feedback::StateFeedback,
-    nalgebra::{Matrix2, RowVector2, SMatrix, SVector, Vector1, Vector2, Vector3, Vector4},
+    nalgebra::{
+        Matrix2, RowVector2, RowVector3, SMatrix, SVector, Vector1, Vector2, Vector3, Vector4,
+    },
     optimize::{Number, sets::Range},
     real::{Real, real},
     safety::{Barriers, Guarded, SafetyFilter, Verdict, braking},
@@ -319,6 +321,23 @@ fn it_says_if_nothing_helps() {
     assert!(state[0] < 1.001 && state[0] > 0.99, "{state}");
 }
 
+/// The first limit is hopeless, because the input hardly changes it. The second one can still be kept.
+#[test]
+fn a_hopeless_limit_does_not_drown_the_others() {
+    let mut slopes = SMatrix::<f32, 4, 3>::zeros();
+    slopes.set_row(0, &RowVector3::new(1e-9, 1e-11, 0.0));
+    slopes.set_row(1, &RowVector3::new(0.0, -1.0, 0.0));
+    let lack = Vector4::new(1.0, 0.5, 0.0, 0.0);
+    let filter = SafetyFilter::new(Straight { slopes, lack }, Range::within(1.0))
+        .with_shares(Vector4::repeat(1.0));
+    let checked = filter
+        .check(&Vector3::zeros(), &Vector3::new(0.0, 0.0, 0.3))
+        .unwrap();
+    assert_eq!(checked.verdict, Verdict::Impossible);
+    let right = Vector3::new(1.0, -0.5, 0.3);
+    assert!((checked.input - right).amax() < 0.1, "{checked:?}");
+}
+
 /// A cart with a wall that should also get to a place: the second limit is what is left to do.
 struct Goal {
     cart: Cart,
@@ -388,6 +407,8 @@ fn nonsense_has_no_answer() {
     assert_eq!(filter.check(&one, &Vector1::new(2.0)), None);
     assert_eq!(filter.check(&Vector1::new(f64::NAN), &one), None);
     assert_eq!(filter.check(&one, &Vector1::new(f64::INFINITY)), None);
+    // Here, the room is fine, but its slope is infinite.
+    assert_eq!(filter.check(&-one, &one), None);
 }
 
 #[test]

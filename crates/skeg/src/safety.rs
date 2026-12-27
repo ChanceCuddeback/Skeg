@@ -453,8 +453,8 @@ impl<B, S: Real, const M: usize, const C: usize> SafetyFilter<B, S, M, C> {
         }
         let low = (self.low - wanted).component_mul(&self.weights);
         let high = (self.high - wanted).component_mul(&self.weights);
-        // Beyond everything that the inputs can do, further makes no difference, but costs digits.
-        let reach = low.abs().sup(&high.abs()).norm() * real(4.0);
+        // Beyond everything that the inputs can do, a limit is hopeless. If it were further away still, it would only drown the others.
+        let reach = low.abs().sup(&high.abs()).norm() * real(2.0);
         far.apply(|far| *far = FloatCore::min(*far, reach));
         shortest(&rows, &far, &prices, &low, &high).component_div(&self.weights)
     }
