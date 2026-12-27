@@ -25,7 +25,7 @@ use skeg::{
         ilqr::Ilqr,
         linear::{LinearMpc, LinearTask},
         sets::{Ball, Both, Cone, Everything, FlatCone, HalfSpace, Range, RoundCone, Set, Shrink},
-        tube::{Careful, Reach, Tube, TubeMpc},
+        tube::{self, Careful, Reach, Rest, Tube, TubeMpc},
     },
     real::{Real, real},
 };
@@ -129,11 +129,20 @@ fn a_cart_in_gusts_does_the_same_as_with_clarabel() {
     let planner = ExactMpc::<f64, 2, 1, 20, 60, 2>::new(task, 0.1).unwrap();
     let mut planner = planner.with_tolerance(1e-9).with_price(1e4);
     planner.set_target(known.get("cart", "target"), Vector1::zeros());
-    let mut control = TubeMpc::new(planner, tube, push);
-    let off = replay::<_, 2, 1, 1, 50>(&known, "cart", &model, &mut control, 0.1);
+    let control = TubeMpc::new(planner, tube, push);
+    let mut plain = control;
+    let off = replay::<_, 2, 1, 1, 50>(&known, "cart", &model, &mut plain, 0.1);
     println!("cart: off by {off:.1e}");
     assert!(off < 1e-5, "{off}");
-    assert_eq!(control.surprises(), 0);
+    assert_eq!(plain.surprises(), 0);
+    // The target is behind the wall, so most plans end too fast for a backup. It slows down earlier, but it gets there.
+    let rest = Rest::new(&task, gain).unwrap();
+    let mut safe = control.with_backup(rest, 1e-6);
+    let off = replay::<_, 2, 1, 1, 50>(&known, "cart", &model, &mut safe, 0.1);
+    let rescues = safe.rescues();
+    println!("with a backup, by {off:.1e}, with {rescues} rescues");
+    assert!(safe.has_backup() && safe.surprises() == 0);
+    assert!(off < 0.35, "{off}");
 }
 
 /// The same gusts with a tube that grows. Each plan starts from the real state.
@@ -313,6 +322,271 @@ fn the_worst_gusts_reach_the_wall_and_no_further() {
     assert!(grown.1 > fixed.1, "{grown:?}");
 }
 
+/// How a cart does if its planner has hardly any time.
+#[derive(Debug, Default)]
+struct Starved {
+    /// How far it gets in either direction.
+    furthest: f64,
+    rescues: u32,
+    late: u32,
+    /// The mean distance from where it should be, or from the closest point that is allowed.
+    error: f64,
+}
+
+/// Finishes a step, with time for so many portions of work.
+fn finish_within<C, const M: usize>(control: &mut C, portions: u64) -> Decision<f32, M>
+where
+    C: Anytime<Output = Decision<f32, M>>,
+{
+    let mut done = 0;
+    loop {
+        if done == portions {
+            control.wrap_up();
+        }
+        done += 1;
+        if let Poll::Ready(decision) = control.advance() {
+            return decision.expect("an input");
+        }
+    }
+}
+
+/// Sends the cart from one wall to the other, in random gusts and in the worst ones. After the first plan, there is time for
+/// up to `portions` of work in each step.
+fn starve<P: tube::Planner<f32, 2, 1> + Copy>(
+    control: TubeMpc<P, Range<f32, 1>, f32, 2, 1, 1>,
+    portions: u64,
+    aim: impl Fn(&mut P, f32),
+) -> Starved {
+    const GUST: f64 = 0.2;
+    let worst = worst_gusts(&cart_tube(GUST), 40);
+    let mut result = Starved::default();
+    for seed in 0..20 {
+        let (mut control, mut rng) = (control, Rng(seed + 1));
+        let mut state = Vector2::<f64>::zeros();
+        for k in 0..320 {
+            // It turns around while it is fast, or waits at the wall, or goes nowhere for long.
+            let target: f64 = [1.0, -1.0, 1.0, 1.0, -1.0, 0.2, -1.0, 1.0][k / 10 % 8];
+            aim(control.planner_mut(), target as f32);
+            let time = Elapsed::seconds(if k == 0 { 0.0 } else { DT as f32 });
+            assert!(control.begin(&state.cast(), time));
+            let budget = if k == 0 {
+                u64::MAX
+            } else {
+                rng.0 % (portions + 1)
+            };
+            let decision = finish_within(&mut control, budget);
+            result.late += u32::from(decision.status == Status::OutOfTime);
+            let push = if k % 80 < 40 {
+                rng.normal().clamp(-1.0, 1.0)
+            } else {
+                worst[k % 80 - 40] * target.signum()
+            };
+            let input = f64::from(decision.input[0]);
+            assert!(input.abs() <= 2.0);
+            state = cart().transition * state + cart().input * (input + GUST * push);
+            result.furthest = result.furthest.max(state[0].abs());
+            result.error += (state[0] - target).abs() / 6400.0;
+        }
+        result.rescues += control.rescues();
+    }
+    result
+}
+
+#[test]
+fn a_starved_planner_breaks_no_limit() {
+    let tube = cart_tube(0.2);
+    let task = tube.tighten(&cart_task()).unwrap();
+    let rest = Rest::new(&task, *tube.gain()).unwrap().cast::<f32>();
+    let push = Range::within(2.0);
+    let there = |target| Vector2::new(target, 0.0);
+
+    let exact = |task| {
+        Planner::<f64>::new(task, DT)
+            .unwrap()
+            .cast::<f32>()
+            .with_tolerance(1e-4)
+    };
+    let fixed = TubeMpc::new(exact(task), tube.cast(), push);
+    let growing = exact(cart_task()).with_tube(&tube.cast()).unwrap();
+    let growing = TubeMpc::new(growing, tube.cast(), push);
+    let spread = LinearMpc::<f64, 2, 1, 20, 1>::new(task, DT).unwrap();
+    let spread = TubeMpc::new(spread.cast::<f32>().with_tolerance(1e-4), tube.cast(), push);
+    let aim = |planner: &mut Planner<f32>, target| {
+        planner.set_target(there(target), Vector1::zeros());
+    };
+    let aim_spread = |planner: &mut LinearMpc<f32, 2, 1, 20, 1>, target| {
+        planner.set_target(there(target), Vector1::zeros());
+    };
+    let mut broken = 0.0_f64;
+    for portions in [0, 1, 3, 10] {
+        println!("up to {portions} portions of work:");
+        let runs = [
+            ("exact, fixed", starve(fixed, portions, aim), {
+                starve(fixed.with_backup(rest, 1e-3), portions, aim)
+            }),
+            ("exact, growing", starve(growing, portions, aim), {
+                starve(growing.with_backup(rest, 1e-3), portions, aim)
+            }),
+            ("spread, fixed", starve(spread, portions, aim_spread), {
+                starve(spread.with_backup(rest, 1e-3), portions, aim_spread)
+            }),
+        ];
+        for (name, without, with) in runs {
+            println!("  {name}: {without:.3?} without, {with:.3?} with a backup");
+            assert!(with.late > 500 && with.rescues > 500, "{name}");
+            // The slack, and some rounding.
+            assert!(with.furthest <= 1.0011, "{name}: {with:?}");
+            broken = broken.max(without.furthest);
+        }
+    }
+    assert!(
+        broken > 1.5,
+        "it is no problem without a backup either: {broken}"
+    );
+
+    // With enough time, a backup changes nothing.
+    let (without, with) = (
+        starve(fixed, 1000, aim),
+        starve(fixed.with_backup(rest, 1e-3), 1000, aim),
+    );
+    assert!(
+        (without.error - with.error).abs() < 1e-3,
+        "{without:?} {with:?}"
+    );
+}
+
+/// Lands a rocket in the worst wind. After the first plan, there is time for up to `portions` of work in each step. Returns how
+/// far it gets out of its cone at most, how far from its target it ends, and the number of rescues.
+fn starve_rocket(is_safe: bool, portions: u64) -> (f64, f64, u32) {
+    let known = answers();
+    let model = model::<6, 3>(&known, "rocket");
+    let (error, effort) = (known.get("rocket", "error"), known.get("rocket", "effort"));
+    let gain = lqr(&model, &error, &effort).unwrap();
+    let gusts: SMatrix<f64, 6, 3> = known.get("rocket", "gusts");
+    let tube = Tube::<f64, 6, 3, 3>::new(model, gain, gusts).unwrap();
+    let engine = RoundCone {
+        slope: 0.4,
+        radius: 16.0,
+    };
+    let cone = Cone { slope: 0.8 };
+    let task = LinearTask::new(model, error, effort, engine)
+        .unwrap()
+        .with_outputs(SMatrix::<f64, 3, 6>::identity(), cone);
+    let task = tube.tighten(&task).unwrap();
+    // A bit above the tip of the cone that is left.
+    let target = SVector::from([0.0, 0.0, task.limits.by[2] + 0.5, 0.0, 0.0, 0.0]);
+    let drift: SVector<f64, 6> = known.get("rocket", "drift");
+    let usual: Vector3<f64> = known.get("rocket", "usual");
+    let planner = LinearMpc::<f64, 6, 3, 20, 3, _, _>::new(task, 0.25).unwrap();
+    let mut planner = planner.cast::<f32>().with_tolerance(1e-3);
+    planner.set_drift(drift.cast());
+    planner.set_target(target.cast(), usual.cast());
+    let engine = RoundCone {
+        slope: 0.4_f32,
+        radius: 16.0,
+    };
+    let mut control = TubeMpc::new(planner, tube.cast(), engine);
+    if is_safe {
+        control = control.with_backup(Rest::new(&task, gain).unwrap().cast(), 1e-2);
+    }
+    let (mut worst, mut last, mut rescues) = (0.0_f64, 0.0_f64, 0);
+    for seed in 0..10 {
+        let (mut control, mut rng) = (control, Rng(seed + 1));
+        let mut state: SVector<f64, 6> = known.get("rocket", "start");
+        for k in 0..80 {
+            let time = Elapsed::seconds(if k == 0 { 0.0 } else { 0.25 });
+            assert!(control.begin(&state.cast(), time));
+            let budget = if k == 0 {
+                u64::MAX
+            } else {
+                rng.0 % (portions + 1)
+            };
+            let input = finish_within(&mut control, budget).input.cast::<f64>();
+            let push = Vector3::from_fn(|_, _| rng.normal().clamp(-1.0, 1.0).signum());
+            state = model.transition * state + model.input * input + drift + gusts * push;
+            let place = state.fixed_rows::<3>(0).into_owned();
+            let mut inside = place;
+            cone.project(&mut inside);
+            worst = worst.max((place - inside).norm());
+        }
+        last = last.max((state - target).norm());
+        rescues += control.rescues();
+    }
+    (worst, last, rescues)
+}
+
+#[test]
+fn a_starved_rocket_stays_in_its_cone() {
+    for portions in [0, 1, 3] {
+        let (without, with) = (
+            starve_rocket(false, portions),
+            starve_rocket(true, portions),
+        );
+        println!("up to {portions} portions: {without:.3?} without a backup, {with:.3?} with one");
+        // The slack.
+        assert!(with.0 <= 0.01, "{with:?}");
+        if portions == 0 {
+            assert!(without.0 > 0.1 && with.2 > 100, "{without:?} {with:?}");
+        }
+        assert!(with.1 < 2.0, "it does not land: {with:?}");
+    }
+}
+
+/// Then the target makes no sense for a while, so the planner has nothing at all.
+#[test]
+fn a_planner_that_fails_is_no_problem() {
+    let tube = cart_tube(0.2);
+    let task = tube.tighten(&cart_task()).unwrap();
+    let rest = Rest::new(&task, *tube.gain()).unwrap().cast::<f32>();
+    let planner = LinearMpc::<f64, 2, 1, 20, 1>::new(task, DT).unwrap();
+    let planner = planner.cast::<f32>().with_tolerance(1e-4);
+    let dt = Elapsed::seconds(DT as f32);
+    let there = |target| Vector2::new(target, 0.0);
+    let (a, b) = (cart().transition.cast::<f32>(), cart().input.cast::<f32>());
+
+    let mut control =
+        TubeMpc::new(planner, tube.cast(), Range::within(2.0)).with_backup(rest, 1e-3);
+    control
+        .planner_mut()
+        .set_target(there(1.0), Vector1::zeros());
+    let mut state = Vector2::zeros();
+    for k in 0..200 {
+        let time = if k == 0 { Elapsed::START } else { dt };
+        if k == 15 {
+            control
+                .planner_mut()
+                .set_target(there(f32::MAX), Vector1::zeros());
+        }
+        let decision = control
+            .step(&state, time)
+            .unwrap_or_else(|| panic!("no input in step {k}"));
+        if k >= 15 {
+            assert_eq!(decision.status, Status::Stuck, "{k}");
+        }
+        state = a * state + b * (decision.input.add_scalar(if k < 100 { 0.2 } else { -0.2 }));
+        assert!(state[0] < 1.0, "{state}");
+    }
+    assert!(control.rescues() >= 185 && control.surprises() == 0);
+    // It has braked, and stays there.
+    assert!(state[0] > 0.0 && state[1].abs() < 0.1, "{state}");
+
+    // The memory is all that counts.
+    let mut other = control;
+    let mut third = TubeMpc::new(*control.planner(), *control.tube(), Range::within(2.0))
+        .with_backup(rest, 1e-3);
+    third.restore(control.state());
+    assert_eq!(other.step(&state, dt), third.step(&state, dt));
+    assert_eq!(other.state(), third.state());
+
+    // If steps are missed, nobody knows whether the old plan still helps.
+    let mut late = control;
+    assert_eq!(late.step(&state, Elapsed::seconds(5.0 * DT as f32)), None);
+    assert!(!late.has_backup());
+    // The next good plan is enough again.
+    late.planner_mut().set_target(there(0.5), Vector1::zeros());
+    assert!(late.step(&state, dt).is_some() && late.has_backup());
+}
+
 /// A gust that nobody promised is noticed, counted and answered.
 #[test]
 fn a_surprise_starts_a_new_plan() {
@@ -365,7 +639,7 @@ fn an_input_is_never_too_strong() {
 fn it_follows_the_clock() {
     fn check<P>(mut control: TubeMpc<P, Range<f32, 1>, f32, 2, 1, 1>)
     where
-        P: skeg::optimize::tube::Planner<f32, 2, 1> + Copy,
+        P: tube::Planner<f32, 2, 1> + Copy,
     {
         let (a, b) = (cart().transition.cast::<f32>(), cart().input.cast::<f32>());
         let start = Vector2::new(-0.5, 0.0);

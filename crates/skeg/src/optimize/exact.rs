@@ -152,6 +152,9 @@ pub struct ExactMpc<
     price: S,
     /// How much room to leave at both ends of each range.
     room: SVector<S, V>,
+    /// The same after the end of the plan, for each input and each output.
+    last_room: (SVector<S, M>, SVector<S, C>),
+    has_tube: bool,
     memory: ExactMpcState<S, V>,
     work: Work<S, V>,
     run: Option<Run<S, N>>,
@@ -371,6 +374,8 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const V: usize, co
             tolerance: real(1e-3),
             price: task.last.diagonal().max() * real(10.0),
             room: SVector::zeros(),
+            last_room: (SVector::zeros(), SVector::zeros()),
+            has_tube: false,
             memory: ExactMpcState::blank(),
             work: Work::blank(),
             run: None,
@@ -506,6 +511,8 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const V: usize, co
             tolerance: number(self.tolerance),
             price: number(self.price),
             room: cast(&self.room),
+            last_room: (cast(&self.last_room.0), cast(&self.last_room.1)),
+            has_tube: self.has_tube,
             memory: ExactMpcState::blank(),
             work: Work::blank(),
             run: None,
@@ -577,7 +584,14 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const V: usize, co
             {
                 self.room[k * (M + C) + i] = reach;
             }
+            let reach = tube.reach(&along);
+            if i < M {
+                self.last_room.0[i] = reach;
+            } else {
+                self.last_room.1[i - M] = reach;
+            }
         }
+        self.has_tube = true;
         let has_room = (0..V).all(|at| {
             let (low, high, _) = self.limits(at);
             low <= high
@@ -1130,6 +1144,8 @@ impl<S, const N: usize, const M: usize, const H: usize, const V: usize, const C:
 where
     S: Real,
 {
+    type Plan = SMatrix<S, M, H>;
+
     fn steps_in(&self, seconds: S) -> Option<usize> {
         let waited = self.run.map_or_else(S::zero, |run| run.waited) + seconds;
         whole_steps(self.memory.passed + waited / self.step, H).map(|(gone, _)| gone)
@@ -1138,4 +1154,90 @@ where
     fn after(&self, state: &SVector<S, N>, input: &SVector<S, M>) -> SVector<S, N> {
         self.task.model.transition * state + self.task.model.input * input + self.drift
     }
+
+    fn plan(&self) -> Self::Plan {
+        self.inputs()
+    }
+
+    fn plan_of(mut input: impl FnMut(usize) -> SVector<S, M>) -> Self::Plan {
+        let mut plan = SMatrix::<S, M, H>::zeros();
+        for k in 0..H {
+            plan.set_column(k, &input(k));
+        }
+        plan
+    }
+
+    fn input_of(plan: &Self::Plan, step: usize) -> Option<SVector<S, M>> {
+        (step < H).then(|| plan.column(step).into_owned())
+    }
+
+    fn follow(&self, from: &SVector<S, N>, plan: &Self::Plan, slack: S) -> Option<SVector<S, N>> {
+        let is_kept = |at: usize, value: S| {
+            let (low, high, _) = self.limits(at);
+            low - slack <= value && value <= high + slack
+        };
+        let mut state = *from;
+        for (k, input) in plan.column_iter().enumerate() {
+            let input = input.into_owned();
+            state = self.after(&state, &input);
+            let output = self.task.outputs * state;
+            let first = k * (M + C);
+            let is_fine = (0..M).all(|i| is_kept(first + i, input[i]))
+                && (0..C).all(|i| is_kept(first + M + i, output[i]));
+            if !is_fine {
+                return None;
+            }
+        }
+        Some(state)
+    }
+
+    fn brake(&self, input: SVector<S, M>) -> SVector<S, M> {
+        SVector::from_fn(|i, _| {
+            let ((low, high), room) = (self.task.inputs.ends(i), self.last_room.0[i]);
+            FloatCore::max(FloatCore::min(input[i], high - room), low + room)
+        })
+    }
+
+    fn is_kept(&self, state: &SVector<S, N>, slack: S) -> bool {
+        let output = self.task.outputs * state;
+        (0..C).all(|i| {
+            let ((low, high), room) = (self.task.limits.ends(i), self.last_room.1[i] - slack);
+            low + room <= output[i] && output[i] <= high - room
+        })
+    }
+
+    fn allows(
+        &self,
+        (state, input): (&SVector<S, N>, &SVector<S, M>),
+        pushes: (&impl Fn(&SVector<S, N>) -> S, &impl Fn(&SVector<S, M>) -> S),
+        slack: S,
+    ) -> bool {
+        let LinearTask {
+            inputs,
+            outputs,
+            limits,
+            ..
+        } = &self.task;
+        // After the end of the plan, gusts can do all that they ever can.
+        let axis = |i: usize| SVector::<S, M>::from_fn(|j, _| one_if(i == j));
+        let is_kept = |(low, high): (S, S), room: S, value: S| {
+            low + room - slack <= value && value <= high - room + slack
+        };
+        let output = outputs * state;
+        (0..M).all(|i| {
+            let room = self.last_room.0[i] + pushes.1(&axis(i));
+            is_kept(inputs.ends(i), room, input[i])
+        }) && (0..C).all(|i| {
+            let room = self.last_room.1[i] + pushes.0(&outputs.row(i).transpose());
+            is_kept(limits.ends(i), room, output[i])
+        })
+    }
+
+    fn leaves_room(&self) -> bool {
+        self.has_tube
+    }
+}
+
+fn one_if<S: Real>(condition: bool) -> S {
+    if condition { S::one() } else { S::zero() }
 }

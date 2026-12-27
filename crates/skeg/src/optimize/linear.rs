@@ -69,8 +69,8 @@ use num_traits::float::FloatCore;
 
 use super::{
     Decision, Status,
-    sets::{Cast, Range, Set},
-    tube::Planner,
+    sets::{Cast, Range, Set, Shrink},
+    tube::{Planner, is_near},
 };
 use crate::{
     Anytime, Controller, Elapsed,
@@ -1020,9 +1020,11 @@ impl<S, U, Y, const N: usize, const M: usize, const H: usize, const C: usize> Pl
     for LinearMpc<S, N, M, H, C, U, Y>
 where
     S: Real,
-    U: Set<S, M> + Copy,
-    Y: Set<S, C> + Copy,
+    U: Shrink<S, M, Output: Set<S, M>> + Copy,
+    Y: Shrink<S, C, Output: Set<S, C>> + Copy,
 {
+    type Plan = SMatrix<S, M, H>;
+
     fn steps_in(&self, seconds: S) -> Option<usize> {
         let waited = self.run.map_or_else(S::zero, |run| run.waited) + seconds;
         whole_steps(self.memory.passed + waited / self.step, H).map(|(gone, _)| gone)
@@ -1030,6 +1032,70 @@ where
 
     fn after(&self, state: &SVector<S, N>, input: &SVector<S, M>) -> SVector<S, N> {
         self.next(state, input)
+    }
+
+    fn plan(&self) -> Self::Plan {
+        self.memory.inputs
+    }
+
+    fn plan_of(mut input: impl FnMut(usize) -> SVector<S, M>) -> Self::Plan {
+        let mut plan = SMatrix::<S, M, H>::zeros();
+        for k in 0..H {
+            plan.set_column(k, &input(k));
+        }
+        plan
+    }
+
+    fn input_of(plan: &Self::Plan, step: usize) -> Option<SVector<S, M>> {
+        (step < H).then(|| plan.column(step).into_owned())
+    }
+
+    fn follow(&self, from: &SVector<S, N>, plan: &Self::Plan, slack: S) -> Option<SVector<S, N>> {
+        let mut state = *from;
+        for input in plan.column_iter() {
+            let input = input.into_owned();
+            state = self.next(&state, &input);
+            let is_fine = is_near(&self.task.inputs, &input, slack)
+                && is_near(&self.task.limits, &(self.task.outputs * state), slack);
+            if !is_fine {
+                return None;
+            }
+        }
+        all_finite(&state).then_some(state)
+    }
+
+    fn brake(&self, mut input: SVector<S, M>) -> SVector<S, M> {
+        self.task.inputs.project(&mut input);
+        input
+    }
+
+    fn is_kept(&self, state: &SVector<S, N>, slack: S) -> bool {
+        is_near(&self.task.limits, &(self.task.outputs * state), slack)
+    }
+
+    fn allows(
+        &self,
+        (state, input): (&SVector<S, N>, &SVector<S, M>),
+        pushes: (&impl Fn(&SVector<S, N>) -> S, &impl Fn(&SVector<S, M>) -> S),
+        slack: S,
+    ) -> bool {
+        let LinearTask {
+            inputs,
+            outputs,
+            limits,
+            ..
+        } = &self.task;
+        let back = outputs.transpose();
+        let (inputs, limits) = (
+            inputs.shrink(pushes.1),
+            limits.shrink(&|along| pushes.0(&(back * along))),
+        );
+        inputs.is_some_and(|set| is_near(&set, input, slack))
+            && limits.is_some_and(|set| is_near(&set, &(outputs * state), slack))
+    }
+
+    fn leaves_room(&self) -> bool {
+        false
     }
 }
 

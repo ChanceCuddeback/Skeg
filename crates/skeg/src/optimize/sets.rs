@@ -488,6 +488,15 @@ impl<S: Real, F: Set<S, M>, const M: usize> Set<S, M> for Moved<F, S, M> {
     }
 }
 
+impl<S: Real, F: Shrink<S, M>, const M: usize> Shrink<S, M> for Moved<F, S, M> {
+    type Output = Moved<F::Output, S, M>;
+
+    fn shrink(&self, reach: &impl Fn(&SVector<S, M>) -> S) -> Option<Self::Output> {
+        let (set, by) = (self.set.shrink(reach)?, self.by);
+        Some(Moved { set, by })
+    }
+}
+
 impl<S: Real, T: Real, F: Cast<T>, const M: usize> Cast<T> for Moved<F, S, M> {
     type Output = Moved<F::Output, T, M>;
 
