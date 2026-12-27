@@ -51,7 +51,7 @@
 //! without looking at the real state again: a [solver](skeg::optimize) with the
 //! [tighter limits](TubeMpc::state_limits) steers `z`, and the only thing that has to be fast is
 //! `u = v − K (x − z)`. The guarantee stays the same. What gets lost is that a new plan can start from the
-//! best place in the tube around the real state.
+//! best place in the tube around the real state. [`skeg::optimize::tube`] does just that.
 //!
 //! # What it cannot do
 //!

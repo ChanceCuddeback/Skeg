@@ -507,9 +507,32 @@ const SWING: SwingUp = SwingUp {
     rail: 0.4,
 };
 
+/// The same, but how hard it may push depends on where it is.
+#[derive(Clone, Copy)]
+struct Mixed;
+
+impl<S: Real> Task<S, 4, 1, 2> for Mixed {
+    fn next<T: Number<S>>(&self, x: &Vector4<T>, u: &Vector1<T>) -> Vector4<T> {
+        Task::<S, 4, 1, 2>::next(&SWING, x, u)
+    }
+    fn cost<T: Number<S>>(&self, k: usize, x: &Vector4<T>, u: &Vector1<T>) -> T {
+        Task::<S, 4, 1, 2>::cost(&SWING, k, x, u)
+    }
+    fn final_cost<T: Number<S>>(&self, x: &Vector4<T>) -> T {
+        Task::<S, 4, 1, 2>::final_cost(&SWING, x)
+    }
+    fn allowed(&self) -> impl Set<S, 1> {
+        Range::within(real(5.0))
+    }
+    fn excess<T: Number<S>>(&self, _: usize, x: &Vector4<T>, u: &Vector1<T>) -> Vector2<T> {
+        let c = T::constant;
+        Vector2::new(x[0] - c(0.4), x[2].sin() + u[0] * c(0.3) - c(3.0))
+    }
+}
+
 /// The plan of a cart and pole that is about to run into the end of the rail, with gains.
-fn swing_plan() -> Plan<f64, SwingUp, 4, 1, 30, 2> {
-    let mut control = Ilqr::<f64, _, 4, 1, 30, 2>::new(SWING, 0.025);
+fn swing_plan() -> Plan<f64, Mixed, 4, 1, 30, 2> {
+    let mut control = Ilqr::<f64, _, 4, 1, 30, 2>::new(Mixed, 0.025);
     control
         .step(&Vector4::new(0.3, 0.5, 0.4, 0.0), Elapsed::seconds(0.0))
         .unwrap();
@@ -532,14 +555,14 @@ fn gusts_reach_as_far_as_a_simulation_says() {
             // The law of the plan, without its limits.
             let off = state - plan.states().column(k);
             let input = plan.inputs().column(k) - plan.gain(k).unwrap() * off;
-            state = Task::<f64, 4, 1, 2>::next(&SWING, &state, &input);
+            state = Task::<f64, 4, 1, 2>::next(&Mixed, &state, &input);
             if let Some((step, push)) = gust
                 && step == k
             {
                 state += push;
             }
             inputs.set_column(k, &input);
-            excess.set_column(k, &Task::<f64, 4, 1, 2>::excess(&SWING, k, &state, &input));
+            excess.set_column(k, &Task::<f64, 4, 1, 2>::excess(&Mixed, k, &state, &input));
         }
         (inputs, excess)
     };
@@ -707,4 +730,5 @@ fn each_kind_of_limit_gets_its_room() {
     reach.excess[(0, 0)] = f64::NAN;
     task.leave_room(&reach);
     assert_eq!(room(&task, 1), right);
+    assert_eq!(room(&task, 0), SVector::from([0.0; 5]));
 }
