@@ -1,6 +1,6 @@
 use core::task::Poll;
 
-use nalgebra::{SMatrix, SVector};
+use nalgebra::{ComplexField, SMatrix, SVector};
 use num_traits::float::FloatCore;
 
 use super::{Objective, Panoc, Progress};
@@ -15,6 +15,114 @@ pub enum Limit {
     NotAbove,
     /// It must be 0.
     Zero,
+    /// One of several numbers in a row that must together not be longer than the [`Axis`](Self::Axis) after them.
+    Side,
+    /// It must be at least as long as all [`Side`](Self::Side)s right before it together: `√(a² + b² + …) ≤ axis`.
+    /// (This is known as a second-order cone.)
+    ///
+    /// To stay above a cone around a landing pad, the sides are the distances to the pad along the ground, and
+    /// the axis is the height times the slope of the cone. You could also write the root yourself and let
+    /// it be [`NotAbove`](Self::NotAbove). But that has a corner at the tip. For a rocket that lands there, an
+    /// [`Ilqr`](super::ilqr::Ilqr) takes 2 to 6 times as long then, and an [`Mpc`](super::Mpc) may never finish.
+    Axis,
+}
+
+/// What is left of `wish` if everything goes that the limits allow: the way from the nearest point that they do.
+/// That is how hard they push back.
+pub(super) fn push_back<S: Real, const C: usize>(
+    wish: &SVector<S, C>,
+    limit: impl Fn(usize) -> Limit,
+) -> SVector<S, C> {
+    let mut back = *wish;
+    let mut first = 0;
+    for row in 0..C {
+        match limit(row) {
+            Limit::NotAbove => back[row] = FloatCore::max(back[row], S::zero()),
+            Limit::Zero => {}
+            Limit::Side => continue,
+            Limit::Axis => {
+                let (side, up) = (length(wish, first, row), wish[row]);
+                // The share of the sides that is left, and what is left of the axis.
+                let (share, left) = if side <= up {
+                    (S::zero(), S::zero())
+                } else if side <= -up {
+                    (S::one(), up)
+                } else {
+                    let half = (side - up) * real(0.5);
+                    (half / side, -half)
+                };
+                for i in first..row {
+                    back[i] *= share;
+                }
+                back[row] = left;
+            }
+        }
+        first = row + 1;
+    }
+    back
+}
+
+/// By how much each limit is broken. 0 if it is kept, and for the sides of a cone. NaN stays NaN.
+pub(super) fn broken<S: Real, const C: usize>(
+    excess: &SVector<S, C>,
+    limit: impl Fn(usize) -> Limit,
+) -> SVector<S, C> {
+    let mut first = 0;
+    SVector::from_fn(|row, _| {
+        let over = match limit(row) {
+            Limit::NotAbove => excess[row],
+            Limit::Zero => FloatCore::abs(excess[row]),
+            Limit::Side => return S::zero(),
+            Limit::Axis => length(excess, first, row) - excess[row],
+        };
+        first = row + 1;
+        // `max` would turn NaN into 0.
+        if over <= S::zero() { S::zero() } else { over }
+    })
+}
+
+/// How long the numbers from `first` up to the one before `end` are together.
+pub(super) fn length<S: Real, const C: usize>(
+    numbers: &SVector<S, C>,
+    first: usize,
+    end: usize,
+) -> S {
+    let squares = (first..end).fold(S::zero(), |sum, i| sum + numbers[i] * numbers[i]);
+    ComplexField::sqrt(squares)
+}
+
+/// Makes the prices of one step fit what the limits did. Returns how far off they were, and by how much a limit
+/// was broken.
+pub(super) fn raise<S: Real, const C: usize>(
+    prices: &mut SVector<S, C>,
+    excess: &SVector<S, C>,
+    weight: S,
+    limit: impl Fn(usize) -> Limit,
+) -> (S, S) {
+    let pushes = push_back(&(excess * weight + *prices), &limit);
+    let (mut worst, mut most) = (S::zero(), S::zero());
+    let mut first = 0;
+    for row in 0..C {
+        let (over, price) = (excess[row], &mut prices[row]);
+        let kind = limit(row);
+        let (off, broken) = match kind {
+            // A limit that is not reached must not have a price in the end.
+            Limit::NotAbove => (FloatCore::max(over, -*price / weight), over),
+            Limit::Zero => (over, FloatCore::abs(over)),
+            Limit::Side => ((pushes[row] - *price) / weight, S::zero()),
+            Limit::Axis => (
+                (pushes[row] - *price) / weight,
+                length(excess, first, row) - over,
+            ),
+        };
+        worst = FloatCore::max(worst, FloatCore::abs(off));
+        most = FloatCore::max(most, broken);
+        *price += off * weight;
+        if kind != Limit::Side {
+            first = row + 1;
+        }
+    }
+    (worst, most)
 }
 
 /// How good an answer is.
@@ -95,11 +203,7 @@ impl<S: Real, const C: usize, const H: usize> Limits<S, C, H> {
         excess: &SVector<S, C>,
         limit: impl Fn(usize) -> Limit,
     ) -> SVector<S, C> {
-        let pushes = excess * self.weight + self.prices.column(k);
-        pushes.map_with_location(|row, _, push| match limit(row) {
-            Limit::NotAbove => FloatCore::max(push, S::zero()),
-            Limit::Zero => push,
-        })
+        push_back(&(excess * self.weight + self.prices.column(k)), limit)
     }
 
     pub fn cost(&self, k: usize, excess: &SVector<S, C>, limit: impl Fn(usize) -> Limit) -> S {
@@ -275,17 +379,11 @@ impl<S: Real, const M: usize, const H: usize, const K: usize> Search<S, M, H, K>
         let Limits { mut prices, weight } = *limits;
         let (mut worst, mut most) = (S::zero(), S::zero());
         problem.each_excess(self.solver.best(), |k, excess| {
-            for (row, over) in excess.iter().enumerate() {
-                let price = &mut prices[(row, k)];
-                let (off, broken) = match problem.limit(row) {
-                    // A limit that is not reached must not have a price in the end.
-                    Limit::NotAbove => (FloatCore::max(*over, -*price / weight), *over),
-                    Limit::Zero => (*over, FloatCore::abs(*over)),
-                };
-                worst = FloatCore::max(worst, FloatCore::abs(off));
-                most = FloatCore::max(most, broken);
-                *price += off * weight;
-            }
+            let mut column = prices.column(k).into_owned();
+            let (off, broken) = raise(&mut column, excess, weight, |row| problem.limit(row));
+            prices.set_column(k, &column);
+            worst = FloatCore::max(worst, off);
+            most = FloatCore::max(most, broken);
         });
         let used = self.used;
         let end = |status| {
@@ -320,5 +418,70 @@ impl<S: Real, const M: usize, const H: usize, const K: usize> Search<S, M, H, K>
         let point = *self.solver.best();
         self.solver.start(&With { problem, limits }, point);
         Poll::Pending
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nalgebra::SVector;
+
+    use super::*;
+    use crate::optimize::sets::{Cone, Set};
+
+    /// A limit of each kind, with two cones around them.
+    const KINDS: [Limit; 7] = [
+        Limit::Side,
+        Limit::Side,
+        Limit::Axis,
+        Limit::NotAbove,
+        Limit::Side,
+        Limit::Axis,
+        Limit::Zero,
+    ];
+
+    fn points() -> impl Iterator<Item = SVector<f64, 7>> {
+        (0..200).map(|i| SVector::from_fn(|j, _| (f64::from(i) * 1.7 + (j * j) as f64).sin() * 3.0))
+    }
+
+    /// What they push back is the way from the nearest point that is allowed.
+    #[test]
+    fn limits_push_back_from_the_nearest_point() {
+        for wish in points() {
+            let mut nearest = wish;
+            let cone = Cone { slope: 1.0 };
+            let mut first = wish.fixed_rows::<3>(0).into_owned();
+            cone.project(&mut first);
+            nearest.fixed_rows_mut::<3>(0).copy_from(&first);
+            nearest[3] = wish[3].min(0.0);
+            let mut second = wish.fixed_rows::<2>(4).into_owned();
+            cone.project(&mut second);
+            nearest.fixed_rows_mut::<2>(4).copy_from(&second);
+            nearest[6] = 0.0;
+            let off = push_back(&wish, |row| KINDS[row]) - (wish - nearest);
+            assert!(off.amax() < 1e-14, "{wish} {off}");
+        }
+    }
+
+    #[test]
+    fn broken_limits_are_counted() {
+        let limit = |row: usize| KINDS[row];
+        let excess = SVector::from([3.0, -4.0, 4.5, 0.2, -1.0, 2.0, -0.3]);
+        assert_eq!(
+            broken(&excess, limit),
+            SVector::from([0.0, 0.0, 0.5, 0.2, 0.0, 0.0, 0.3])
+        );
+        assert!(broken(&excess.map(|_| f64::NAN), limit)[2].is_nan());
+
+        // Prices go up where a limit is broken, and in the end they are what pushes back.
+        for excess in points() {
+            let old = excess.map(|x| (x * 7.0).cos());
+            let mut prices = push_back(&old, limit);
+            let expected = push_back(&(excess * 10.0 + prices), limit);
+            let before = prices;
+            let (worst, most) = raise(&mut prices, &excess, 10.0, limit);
+            assert!((prices - expected).amax() < 1e-13);
+            assert!((worst - (prices - before).amax() / 10.0).abs() < 1e-13);
+            assert!((most - broken(&excess, limit).max()).abs() < 1e-15);
+        }
     }
 }

@@ -19,7 +19,8 @@ use num_traits::float::FloatCore;
 
 use super::{
     Decision, Limit, Plan, Status, Task,
-    curved::{Bends, Curved, Sloped, slopes},
+    curved::{Bends, Curved, Order, Sloped, slopes},
+    limits::{length, push_back, raise},
     plan::Track,
     sets::Set,
 };
@@ -577,43 +578,80 @@ where
         input: &SVector<S, M>,
         later: &mut Later<S, N>,
     ) -> Direct<S, N, M> {
-        let prices = &self.work.prices;
-        let mut direct = Direct::none();
-        let mut add = |row: usize, value: S, x: SVector<S, N>, u: SVector<S, M>| {
-            let push = prices.push(row, k, value, self.task.limit(row));
-            let pushes_back = self.task.limit(row) == Limit::Zero || push > S::zero();
-            if pushes_back {
-                later.slope += x * push;
-                direct.u += u * push;
-                let (strong_x, strong_u) = (x * prices.weight, u * prices.weight);
-                later.bend += strong_x * x.transpose();
-                direct.ux += strong_u * x.transpose();
-                direct.uu += strong_u * u.transpose();
-            }
-            push
-        };
         if self.settings.has_bends {
             let excess: SVector<Curved<S, N, M, Bends<S, N, M>>, C> =
                 self.task
                     .excess(k, &Curved::states(after), &Curved::inputs(input));
-            let pushes: SVector<S, C> = SVector::from_fn(|row, _| {
-                let excess = &excess[row];
-                add(row, excess.value, excess.x, excess.u)
-            });
+            let (mut direct, pushes) = self.push(k, &excess, later);
             for (excess, push) in excess.iter().zip(pushes.iter()) {
                 later.bend += excess.bends.xx() * *push;
                 direct.ux += excess.bends.ux() * *push;
                 direct.uu += excess.bends.uu() * *push;
             }
+            direct
         } else {
             let excess: SVector<Sloped<S, N, M>, C> =
                 self.task
                     .excess(k, &Curved::states(after), &Curved::inputs(input));
-            for (row, excess) in excess.iter().enumerate() {
-                add(row, excess.value, excess.x, excess.u);
-            }
+            self.push(k, &excess, later).0
         }
-        direct
+    }
+
+    /// The same without the bends of the limits themselves. Also returns how hard each limit pushes back.
+    fn push<B: Order<S, N, M>>(
+        &self,
+        k: usize,
+        excess: &SVector<Curved<S, N, M, B>, C>,
+        later: &mut Later<S, N>,
+    ) -> (Direct<S, N, M>, SVector<S, C>) {
+        let prices = &self.work.prices;
+        let limit = |row| self.task.limit(row);
+        let wish = excess.map(|excess| excess.value) * prices.weight + prices.prices.column(k);
+        let pushes = push_back(&wish, limit);
+        let mut direct = Direct::none();
+        for (excess, push) in excess.iter().zip(pushes.iter()) {
+            later.slope += excess.x * *push;
+            direct.u += excess.u * *push;
+        }
+        // How the push changes: `share` times the change along these slopes.
+        let mut add = |x: &SVector<S, N>, u: &SVector<S, M>, share: S| {
+            let (strong_x, strong_u) = (x * (prices.weight * share), u * (prices.weight * share));
+            later.bend += strong_x * x.transpose();
+            direct.ux += strong_u * x.transpose();
+            direct.uu += strong_u * u.transpose();
+        };
+        let mut first = 0;
+        for row in 0..C {
+            match limit(row) {
+                Limit::NotAbove if pushes[row] <= S::zero() => {}
+                Limit::NotAbove | Limit::Zero => add(&excess[row].x, &excess[row].u, S::one()),
+                Limit::Side => continue,
+                Limit::Axis => {
+                    let (side, up) = (length(&wish, first, row), wish[row]);
+                    if side <= -up {
+                        // Below the tip, each number counts for itself.
+                        for excess in &excess.as_slice()[first..=row] {
+                            add(&excess.x, &excess.u, S::one());
+                        }
+                    } else if side > up {
+                        // Straight out of the cone, half of the change counts, and around it the more, the
+                        // further out.
+                        let half = real::<S>(0.5);
+                        let around = half * (S::one() - up / side);
+                        let mut out = (SVector::zeros(), SVector::zeros());
+                        for i in first..row {
+                            out.0 += excess[i].x * (wish[i] / side);
+                            out.1 += excess[i].u * (wish[i] / side);
+                            add(&excess[i].x, &excess[i].u, around);
+                        }
+                        add(&out.0, &out.1, -around);
+                        add(&(out.0 - excess[row].x), &(out.1 - excess[row].u), half);
+                    }
+                }
+            }
+            first = row + 1;
+        }
+        (direct, pushes)
     }
 
     /// Looks at what came out on the way back.
@@ -730,12 +768,13 @@ where
             let excess = self
                 .task
                 .excess(k, &after, &path.inputs.column(k).into_owned());
-            for (row, over) in excess.iter().enumerate() {
-                let limit = self.task.limit(row);
-                let (off, broken) = raised.raise(row, k, *over, limit);
-                worst = FloatCore::max(worst, FloatCore::abs(off));
-                most = FloatCore::max(most, broken);
-            }
+            let mut column = raised.prices.column(k).into_owned();
+            let (off, broken) = raise(&mut column, &excess, raised.weight, |row| {
+                self.task.limit(row)
+            });
+            raised.prices.set_column(k, &column);
+            worst = FloatCore::max(worst, off);
+            most = FloatCore::max(most, broken);
         }
         if !all_finite(&raised.prices) {
             self.work.prices = Prices::new(self.settings.weight);
@@ -970,13 +1009,14 @@ impl<S: Real, const C: usize, const H: usize> Prices<S, C, H> {
         });
     }
 
-    /// How hard a limit pushes back. 0 if it is far away.
-    fn push(&self, row: usize, k: usize, excess: S, limit: Limit) -> S {
-        let push = excess * self.weight + self.prices[(row, k)];
-        match limit {
-            Limit::NotAbove if push <= S::zero() => S::zero(),
-            Limit::NotAbove | Limit::Zero => push,
-        }
+    /// How hard the limits after step `k` push back. 0 if they are far away.
+    fn pushes(
+        &self,
+        k: usize,
+        excess: &SVector<S, C>,
+        limit: impl Fn(usize) -> Limit,
+    ) -> SVector<S, C> {
+        push_back(&(excess * self.weight + self.prices.column(k)), limit)
     }
 
     /// What the limits after step `k` cost.
@@ -994,24 +1034,8 @@ impl<S: Real, const C: usize, const H: usize> Prices<S, C, H> {
             return S::zero();
         }
         let excess = task.excess(k, after, input);
-        let mut squares = S::zero();
-        for (row, excess) in excess.iter().enumerate() {
-            let push = self.push(row, k, *excess, task.limit(row));
-            squares += push * push;
-        }
-        squares * real(0.5) / self.weight
-    }
-
-    /// Makes the price fit what a limit did. Returns how far off that was, and how much it was broken.
-    fn raise(&mut self, row: usize, k: usize, excess: S, limit: Limit) -> (S, S) {
-        let price = &mut self.prices[(row, k)];
-        let (off, broken) = match limit {
-            // A limit that is not reached must not have a price in the end.
-            Limit::NotAbove => (FloatCore::max(excess, -*price / self.weight), excess),
-            Limit::Zero => (excess, FloatCore::abs(excess)),
-        };
-        *price += off * self.weight;
-        (off, broken)
+        let pushes = self.pushes(k, &excess, |row| task.limit(row));
+        pushes.norm_squared() * real(0.5) / self.weight
     }
 }
 

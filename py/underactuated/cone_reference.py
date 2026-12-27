@@ -1,11 +1,13 @@
 """Whole plans for linear systems with cones, found by Clarabel and SCS through Drake.
 
 A rocket that lands: its engine tilts only so far, and it has to stay above a cone around the landing pad. And a body
-on two feet that must not slip.
+on two feet that must not slip. Then the rocket again with drag, which is no longer linear, by IPOPT and SNOPT.
 """
 import numpy as np
 from common import Answers
-from pydrake.all import ClarabelSolver, MathematicalProgram, ScsSolver, SolutionResult, SolverOptions
+from pydrake.all import (
+    ClarabelSolver, IpoptSolver, MathematicalProgram, ScsSolver, SnoptSolver, SolutionResult, SolverOptions,
+)
 from scipy.linalg import expm, solve_discrete_are
 
 answers = Answers("cone", __file__, crate="skeg")
@@ -129,4 +131,60 @@ def body(start, friction, height, h=15, dt=0.05):
 
 write("body0", **body((-0.2, -0.08, 0.05, 0.9, -0.8, 0.5), 0.5, 0.9))
 write("body1", **body((0.15, -0.1, -0.1, 1.2, -0.6, -1), 0.4, 0.8))
-answers.save()
+
+
+def drag(x, u):
+    """One step of the rocket with drag, by the classic Runge-Kutta method."""
+    def rates(x):
+        speed = np.sqrt(x[3:] @ x[3:] + 1e-4)
+        return np.r_[x[3:], u - np.array([0, 0, 9.81]) - 0.05 * speed * x[3:]]
+
+    dt = 0.25
+    k1 = rates(x)
+    k2 = rates(x + dt / 2 * k1)
+    k3 = rates(x + dt / 2 * k2)
+    k4 = rates(x + dt * k3)
+    return x + dt / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
+
+
+def write_drag(name, t):
+    h = t["targets"].shape[1]
+    plans = []
+    for solver, options in ((IpoptSolver(), {"tol": 1e-9, "max_iter": 300}),
+                            (SnoptSolver(), {"Major optimality tolerance": 1e-9, "Major feasibility tolerance": 1e-10})):
+        prog = MathematicalProgram()
+        x, u = prog.NewContinuousVariables(6, h + 1), prog.NewContinuousVariables(3, h)
+        prog.AddBoundingBoxConstraint(t["start"], t["start"], x[:, 0])
+        for k in range(h):
+            prog.AddConstraint(
+                lambda z: z[9:] - drag(z[:6], z[6:9]), np.zeros(6), np.zeros(6), np.r_[x[:, k], u[:, k], x[:, k + 1]]
+            )
+            prog.AddQuadraticErrorCost(t["effort"], t["usual"][:, k], u[:, k])
+            prog.AddQuadraticErrorCost(t["last"] if k + 1 == h else t["error"], np.zeros(6), x[:, k + 1])
+            cone(prog, np.diag([1, 1, t["tilt"]]), np.zeros(3), u[:, k])
+            cone(prog, np.vstack([np.eye(3), np.zeros(3)]), np.array([0, 0, 0, t["radius"]]), u[:, k])
+            cone(prog, np.diag([1, 1, t["glide"]]), np.zeros(3), x[:3, k + 1])
+        guess = SolverOptions()
+        for key, value in options.items():
+            guess.SetOption(solver.id(), key, value)
+        # A straight way down.
+        way = np.outer(t["start"], np.linspace(1, 0.02, h + 1))
+        prog.SetInitialGuess(x, way)
+        prog.SetInitialGuess(u, t["usual"])
+        result = solver.Solve(prog, None, guess)
+        assert result.is_success(), result.get_solution_result()
+        plans.append((result.GetSolution(u), result.GetSolution(x)[:, 1:], result.get_optimal_cost()))
+    (inputs, states, cost), other = plans
+    gap = np.abs(inputs - other[0]).max()
+    edges = np.sum(np.linalg.norm(states[:2], axis=0) > t["glide"] * states[2] - 1e-5)
+    tilted = np.sum(np.linalg.norm(inputs[:2], axis=0) > t["tilt"] * inputs[2] - 1e-5)
+    print(f"{name:10} at the edges: {[int(tilted), int(edges)]}; SNOPT is off by {gap:.0e}")
+    assert edges and tilted and gap < 1e-4
+    keys = ("error", "effort", "last", "start", "usual", "tilt", "radius", "glide")
+    answers.update({f"{name}.{key}": t[key] for key in keys})
+    answers.update({f"{name}.inputs": inputs, f"{name}.states": states, f"{name}.cost": cost})
+
+
+write_drag("drag0", rocket((8, 3, 12, -2, 1, -6), 0.3, 14.0, 0.8))
+write_drag("drag1", rocket((-6, 6, 10, 3, 0, -5), 0.35, 13.0, 1.0))
+answers.save(tolerance=1e-4)

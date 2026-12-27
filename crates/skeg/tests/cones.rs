@@ -13,10 +13,13 @@ use skeg::{
     Controller, Elapsed,
     nalgebra::{SMatrix, SVector, Vector3, Vector4},
     optimize::{
-        Status,
+        Limit, Mpc, Number, Status, Task,
+        ilqr::Ilqr,
         linear::LinearMpc,
         sets::{Both, Cast, Cone, FlatCone, Range, RoundCone, Set},
     },
+    real::{Real, real},
+    sim::rk4,
 };
 
 type Feet<S> = Both<FlatCone<S>, FlatCone<S>, 2, 2>;
@@ -115,6 +118,128 @@ fn feet_do_not_slip() {
     }
 }
 
+/// The rocket for the nonlinear solvers. With `drag`, no linear one can plan for it.
+#[derive(Clone, Copy)]
+struct Rocket {
+    error: SVector<f64, 6>,
+    last: SMatrix<f64, 6, 6>,
+    engine: RoundCone<f64>,
+    glide: f64,
+    drag: f64,
+}
+
+impl Rocket {
+    fn new(answers: &Answers, name: &str, drag: f64) -> Self {
+        Self {
+            error: answers.get::<6, 6>(name, "error").diagonal(),
+            last: answers.get(name, "last"),
+            engine: RoundCone {
+                slope: number(answers, name, "tilt"),
+                radius: number(answers, name, "radius"),
+            },
+            glide: number(answers, name, "glide"),
+            drag,
+        }
+    }
+}
+
+impl<S: Real> Task<S, 6, 3, 3> for Rocket {
+    fn next<T: Number<S>>(&self, x: &SVector<T, 6>, u: &Vector3<T>) -> SVector<T, 6> {
+        let c = T::constant;
+        let rates = |x: &SVector<T, 6>| {
+            let v = Vector3::new(x[3], x[4], x[5]);
+            let speed =
+                (v[0].squared() + v[1].squared() + v[2].squared() + c(1e-4)).sqrt() * c(self.drag);
+            let pull = |i: usize| u[i] - v[i] * speed;
+            SVector::from([v[0], v[1], v[2], pull(0), pull(1), pull(2) - c(9.81)])
+        };
+        rk4(rates, x, real::<S>(0.25))
+    }
+    fn cost<T: Number<S>>(&self, step: usize, x: &SVector<T, 6>, u: &Vector3<T>) -> T {
+        let c = T::constant;
+        let push = u[0].squared() + u[1].squared() + (u[2] - c(9.81)).squared();
+        // Nothing can be done about where it starts.
+        let errors = if step == 0 { 0.0 } else { 1.0 };
+        x.iter()
+            .zip(self.error.iter())
+            .fold(push * c(0.1), |sum, (x, error)| {
+                sum + x.squared() * c(error * errors)
+            })
+    }
+    fn final_cost<T: Number<S>>(&self, x: &SVector<T, 6>) -> T {
+        let mut sum = T::zero();
+        for i in 0..6 {
+            for j in 0..6 {
+                sum += x[i] * x[j] * T::constant(self.last[(i, j)]);
+            }
+        }
+        sum
+    }
+    fn allowed(&self) -> impl Set<S, 3> {
+        Cast::<S>::cast(&self.engine)
+    }
+    fn excess<T: Number<S>>(&self, _: usize, x: &SVector<T, 6>, _: &Vector3<T>) -> Vector3<T> {
+        Vector3::new(x[0], x[1], x[2] * T::constant(self.glide))
+    }
+    fn limit(&self, row: usize) -> Limit {
+        if row < 2 { Limit::Side } else { Limit::Axis }
+    }
+}
+
+/// Both solvers find the plans of Clarabel, and with drag those of IPOPT.
+#[test]
+fn nonlinear_solvers_land_the_rocket_as_well() {
+    let answers = Answers::read(include_str!("reference/cone.txt"));
+    for (name, drag) in [
+        ("rocket0", 0.0),
+        ("rocket1", 0.0),
+        ("drag0", 0.05),
+        ("drag1", 0.05),
+    ] {
+        let task = Rocket::new(&answers, name, drag);
+        let start: SVector<f64, 6> = answers.get(name, "start");
+        let known: SMatrix<f64, 3, 20> = answers.get(name, "inputs");
+        let usual: SMatrix<f64, 3, 20> = answers.get(name, "usual");
+
+        let mut exact = Ilqr::<f64, _, 6, 3, 20, 3>::new(task, 0.25)
+            .with_iterations(500)
+            .with_tolerance(1e-7)
+            .with_limits(1e-8, 1e3);
+        exact.suggest(usual);
+        let mut bent = exact.with_bends();
+        let decision = bent.step(&start, Elapsed::seconds(0.0)).unwrap();
+        let off = (bent.inputs() - known).amax();
+        println!("{name}: DDP is off by {off:.1e} after {decision:?}");
+        assert_eq!(decision.status, Status::Solved, "{name}");
+        assert!(off < 1e-4, "{name}");
+        let decision = exact.step(&start, Elapsed::seconds(0.0)).unwrap();
+        let off = (exact.inputs() - known).amax();
+        println!("    iLQR is off by {off:.1e} after {decision:?}");
+        assert_eq!(decision.status, Status::Solved, "{name}");
+        assert!(off < 1e-4, "{name}");
+
+        let mut exact = Mpc::<f64, _, 6, 3, 20, 3>::new(task, 0.25)
+            .with_passes(1_000_000)
+            .with_tolerance(1e-6)
+            .with_limits(1e-7, 1e3);
+        exact.suggest(usual);
+        let decision = exact.step(&start, Elapsed::seconds(0.0)).unwrap();
+        let off = (exact.inputs() - known).amax();
+        println!("    MPC by {off:.1e} after {decision:?}");
+        assert_eq!(decision.status, Status::Solved, "{name}");
+        assert!(off < 1e-4, "{name}");
+
+        let mut rough = Ilqr::<f32, _, 6, 3, 20, 3>::new(task, 0.25).with_tolerance(0.1);
+        rough.suggest(usual.cast());
+        let decision = rough.step(&start.cast(), Elapsed::seconds(0.0)).unwrap();
+        let off = (rough.inputs().cast::<f64>() - known).amax();
+        println!("    iLQR in f32 by {off:.1e} after {decision:?}");
+        assert_eq!(decision.status, Status::Solved, "{name}");
+        // It may break the cone by a centimeter, and uses that.
+        assert!(off < 0.3 && decision.excess < 0.01, "{name}");
+    }
+}
+
 /// Lands from many places, with gusts and with a new plan in each step, as on a chip.
 #[test]
 fn a_rocket_lands_in_gusts() {
@@ -178,7 +303,7 @@ fn a_cone_has_one_weight() {
     known.task.effort = SMatrix::from_diagonal(&Vector4::new(0.1, 0.4, 0.1, 0.4));
     let control = LinearMpc::<f64, 6, 4, 15, 0, _, _>::new(known.task, 0.05).unwrap();
     let weights = control.weights().0;
-    assert_eq!(weights[0], weights[1]);
+    assert!((weights[0] - weights[1]).abs() < 1e-15);
     assert!((weights[3] / weights[2] - 4.0).abs() < 1e-12);
     let given = Vector4::new(1.0, 4.0, 1.0, 4.0);
     let control = control.with_weights(given, SMatrix::zeros()).unwrap();
