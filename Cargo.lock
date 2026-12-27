@@ -7576,6 +7576,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "skeg-body"
+version = "0.1.1"
+dependencies = [
+ "num-traits",
+ "skeg",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "skeg-lab"
 version = "0.1.1"
 dependencies = [
@@ -7766,6 +7775,15 @@ dependencies = [
  "skeg-lab-core",
  "skeg-lab-decomp",
  "skeg-lab-dynamics",
+]
+
+[[package]]
+name = "skeg-ur"
+version = "0.1.1"
+dependencies = [
+ "num-traits",
+ "skeg",
+ "skeg-body",
 ]
 
 [[package]]

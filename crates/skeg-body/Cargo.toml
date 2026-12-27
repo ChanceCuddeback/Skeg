@@ -1,0 +1,20 @@
+[package]
+name = "skeg-body"
+description = "How robot arms move: torques, mass matrix, accelerations and places, for small chips. No std, no heap."
+version.workspace = true
+edition.workspace = true
+# As for `skeg`.
+rust-version = "1.89"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["robotics", "dynamics", "control", "embedded"]
+categories = ["embedded", "no-std", "no-std::no-alloc", "science::robotics"]
+
+[dependencies]
+num-traits.workspace = true
+skeg.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

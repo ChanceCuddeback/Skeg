@@ -1,0 +1,59 @@
+//! Reads the answers of Drake that `py/body_reference.py` wrote down.
+
+use std::collections::HashMap;
+
+use skeg::nalgebra::{Matrix3, Rotation3, SMatrix, SVector, Vector3};
+use skeg_body::{Joint, Link};
+
+/// The answers by name, one row of numbers for each.
+pub struct Answers(HashMap<&'static str, Vec<f64>>);
+
+impl Answers {
+    pub fn read(text: &'static str) -> Self {
+        let lines = text.lines().filter(|line| !line.starts_with('#'));
+        let values = lines.map(|line| {
+            let (name, values) = line.split_once(" = ").unwrap();
+            let values = values.split(' ').map(|value| value.parse().unwrap());
+            (name, values.collect())
+        });
+        Self(values.collect())
+    }
+
+    /// The numbers of one of `cases` cases.
+    pub fn case(&self, name: &str, case: usize, cases: usize) -> &[f64] {
+        let values = &self.0[name];
+        let size = values.len() / cases;
+        &values[case * size..(case + 1) * size]
+    }
+}
+
+pub fn vector<const N: usize>(numbers: &[f64]) -> SVector<f64, N> {
+    SVector::from_column_slice(numbers)
+}
+
+/// They are written row by row.
+#[allow(dead_code, reason = "not all tests need one")]
+pub fn matrix<const R: usize, const C: usize>(numbers: &[f64]) -> SMatrix<f64, R, C> {
+    SMatrix::from_row_slice(numbers)
+}
+
+/// One link from its 25 numbers.
+#[allow(dead_code, reason = "the tests of a robot bring its links along")]
+pub fn link(x: &[f64]) -> Link<f64> {
+    Link {
+        parent: (x[0] >= 0.0).then_some(x[0] as usize),
+        joint: if x[1] > 0.5 {
+            Joint::Slider
+        } else {
+            Joint::Hinge
+        },
+        place: Vector3::from_column_slice(&x[2..5]),
+        turn: Rotation3::from_matrix_unchecked(Matrix3::from_row_slice(&x[5..14])),
+        mass: x[14],
+        center: Vector3::from_column_slice(&x[15..18]),
+        inertia: Matrix3::new(
+            x[18], x[19], x[20], x[19], x[21], x[22], x[20], x[22], x[23],
+        ),
+        rotor: x[24],
+    }
+}
