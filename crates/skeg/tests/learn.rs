@@ -346,3 +346,64 @@ fn a_correction_without_learning_is_a_usual_one() {
         .correct_only(&known, None, residual, jacobian, noise);
     assert_eq!(learned.known, usual);
 }
+
+#[test]
+fn it_only_blames_what_it_may() {
+    // The second sensor is off by as much as it says, but in the same way for about a second. The first one is there for every fifth step. One filter may learn about everything from the second, the
+    // other only about this sensor.
+    const SECOND: usize = 2;
+    for seed in 33..38 {
+        let (mut world, mut rng) = (World::new(seed), Rng(seed + 44));
+        let (mut careful, mut trusting) = (Filter::<f64>::new(1.0), Filter::<f64>::new(1.0));
+        let (mut lasting, mut squares) = (0.0, [0.0; 2]);
+        for i in 0..6000 {
+            world.step();
+            let first = world.read(0);
+            lasting = 0.9 * lasting + TRUTH[SECOND] * 0.19_f64.sqrt() * rng.normal();
+            let second = world.state[0] + lasting;
+            for filter in [&mut careful, &mut trusting] {
+                filter.step();
+                if i % 5 == 0 {
+                    filter.read(0, first, None);
+                }
+            }
+            trusting.read(1, second, None);
+
+            let jacobian = RowVector2::new(1.0, 0.0);
+            let residual = Vector1::new(second) - jacobian * careful.known.estimate().mean;
+            let noises = [(SECOND, Matrix1::new(careful.variance(SECOND)))];
+            let before = careful.learner.clone();
+            let (known, about) = (careful.known, &[SECOND]);
+            careful.known = careful
+                .learner
+                .correct_about(&known, None, residual, jacobian, &noises, about)
+                .known;
+            for source in [0, 1, 3] {
+                let same = careful.learner.scale(source) - before.scale(source);
+                assert!(same.abs() < 1e-15);
+            }
+            for (square, filter) in squares.iter_mut().zip([&careful, &trusting]) {
+                *square += (filter.known.estimate().mean[0] - world.state[0]).powi(2);
+            }
+        }
+        let (off, off_trusting) = (careful.off(&TRUTH), trusting.off(&TRUTH));
+        println!("{off:?} {off_trusting:?} {squares:?}");
+        assert!(off[0] < 2.0 && off_trusting[0] > 10.0);
+        // The position is off by half as much.
+        assert!(squares[0] < 0.25 * squares[1]);
+    }
+}
+
+#[test]
+fn about_everything_is_the_usual_correction() {
+    let mut filter = Filter::<f64>::new(3.0);
+    run(&mut World::new(4), &mut filter, 100);
+    let (residual, jacobian) = (Vector1::new(0.7), RowVector2::new(0.4, -1.0));
+    let noises = [(1, Matrix1::new(0.3))];
+    let known = filter.known;
+    let (mut usual, mut about) = (filter.learner.clone(), filter.learner);
+    let one = usual.correct(&known, None, residual, jacobian, &noises);
+    let other = about.correct_about(&known, None, residual, jacobian, &noises, &[3, 0, 2, 1]);
+    assert_eq!(one.known, other.known);
+    assert_eq!(usual, about);
+}
