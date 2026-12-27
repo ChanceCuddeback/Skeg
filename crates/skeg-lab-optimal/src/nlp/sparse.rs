@@ -152,7 +152,7 @@ impl Kkt {
         }
         // Rounding can look like a downward curve.
         self.be_careful();
-        self.factors.factor(&self.entries, &all) == self.rows
+        self.factor(diagonal, self.trace)
     }
 
     /// Solves for `(dx, dy)` with the last factorization. Where `x` is given, `right` has to be 0.
@@ -323,8 +323,10 @@ fn interior_point(
         let primal = times(a, &x, m) - b;
         let gap = if k > 0 { room.dot(&z) / k as f64 } else { 0.0 };
         let cost = 0.5 * x.dot(&px) + q.dot(&x);
-        // The gap of all limits together is how far the cost can be from the lowest one.
-        let above = gap * k as f64 / (1.0 + cost.abs());
+        // How far the cost can be from the lowest one: the gaps of all limits, and what is left of the slope times
+        // the way, which counts if x is large.
+        let slip: f64 = dual.component_mul(&x).iter().map(|v| v.abs()).sum();
+        let above = (gap * k as f64 + slip) / (1.0 + cost.abs());
         let error = (size(&dual).max(size(&primal)) / scale).max(above);
         if !error.is_finite() || error > 1e12 {
             return Err(NoSolution);

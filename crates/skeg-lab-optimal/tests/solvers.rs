@@ -151,6 +151,6 @@ fn random_problems_reach_the_cost_that_they_were_built_for() {
         }
     }
     println!("{failed} failed, {poor} poor of 400");
-    // Without a choice of pivots, more than a tenth of them fail.
-    assert!(failed + poor <= 4, "{failed} {poor}");
+    // A wrong answer is worse than none. Without a choice of pivots, more than a tenth of them fail.
+    assert!(poor == 0 && failed <= 4, "{failed} {poor}");
 }
