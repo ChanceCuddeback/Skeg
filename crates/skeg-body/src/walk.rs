@@ -14,6 +14,12 @@ use crate::{Aim, Floating, Foot, Pose, State, Step, Whole};
 const LEAST: f64 = 0.03;
 /// How fast a foot goes on down if the ground is not where it should be, in m/s.
 const SEEK: f64 = 0.3;
+/// How much of an error of the speed over one step counts for the next ones.
+const LEARN: f64 = 0.2;
+/// The most that it corrects the speed by, in m/s.
+const TRIM: f64 = 0.3;
+/// An error of the speed that is larger than this counts only like this, in m/s.
+const UNUSUAL: f64 = 0.1;
 
 /// How a robot walks.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -66,6 +72,10 @@ pub struct WalkState<S, const F: usize> {
     pub landed: [bool; F],
     /// Where it should look: 0 is along the x axis of the room, and more is to the left, in rad. `None` at first.
     pub heading: Option<S>,
+    /// Where the center of mass was when this step began.
+    pub from: Vector3<S>,
+    /// How much faster it has to aim to be as fast as it should, in m/s. The ground is never quite what it expects.
+    pub trim: Vector3<S>,
 }
 
 /// Decides when a robot takes a step and where to, so that it goes where you want and does not fall over. It says how everything should speed up,
@@ -147,6 +157,8 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
                 since: None,
                 landed: [true; F],
                 heading: None,
+                from: Vector3::zeros(),
+                trim: Vector3::zeros(),
             },
         }
     }
@@ -230,6 +242,16 @@ impl<S: Real, const N: usize, const F: usize> Controller for Walk<S, N, F> {
                 if memory.since.is_some() {
                     memory.group = self.next(memory.group);
                 }
+                if let Some(since) = memory.since {
+                    let went: Vector3<S> = level(&(center - memory.from)) / since;
+                    // While it gets faster or somebody pushes it, a lot is missing, and that says little about the ground.
+                    let missing = no_longer(&(moving - went), real(UNUSUAL));
+                    memory.trim =
+                        no_longer(&(memory.trim + missing * real::<S>(LEARN)), real(TRIM));
+                } else {
+                    memory.trim = Vector3::zeros();
+                }
+                memory.from = center;
                 memory.since = Some(S::zero());
                 memory.landed = self.gait.groups.map(|group| group != memory.group);
             } else if memory.since.is_some() {
@@ -251,7 +273,7 @@ impl<S: Real, const N: usize, const F: usize> Controller for Walk<S, N, F> {
             let left = FloatCore::max(self.gait.seconds - since, S::zero());
             // Where it would come to rest when they land, and a bit short of that.
             let rest = fall.after(&fall.rest(&away, &level(&speed)), left);
-            let goal = support + rest - fall.short(&moving, self.gait.seconds);
+            let goal = support + rest - fall.short(&(moving + memory.trim), self.gait.seconds);
             let below = center + speed * left;
             let group = middle(&self.homes, |f| self.gait.groups[f] == memory.group);
             let turned = about_z(ahead + wish.turning * (left + self.gait.seconds * real(0.5)));
@@ -262,9 +284,8 @@ impl<S: Real, const N: usize, const F: usize> Controller for Walk<S, N, F> {
                 let home = turned * self.homes[f];
                 let mut goal = goal + turned * (self.homes[f] - group);
                 // Not farther than the leg reaches.
-                let far = level(&(goal - below - home));
-                let most = self.gait.reach / FloatCore::max(far.norm(), self.gait.reach);
-                goal = below + home + far * most;
+                let far = no_longer(&level(&(goal - below - home)), self.gait.reach);
+                goal = below + home + far;
                 goal.z = support.z;
                 *step = Step::Swings(self.swing(&feet[f], &goal, since));
             }
@@ -384,6 +405,11 @@ fn middle<S: Real, const F: usize>(
         count += S::one();
     }
     sum / count
+}
+
+/// The same direction, but not longer than this.
+fn no_longer<S: Real>(x: &Vector3<S>, most: S) -> Vector3<S> {
+    x * (most / FloatCore::max(x.norm(), most))
 }
 
 fn level<S: Real>(x: &Vector3<S>) -> Vector3<S> {
