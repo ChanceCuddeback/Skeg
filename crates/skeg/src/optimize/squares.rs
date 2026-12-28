@@ -120,7 +120,7 @@ impl<S: Real, const M: usize, const K: usize, const C: usize> Squares<S, M, K, C
             .zip(&self.high)
             .all(|(low, high)| low <= high)
             && spans.iter().all(|(_, _, size)| FloatCore::is_finite(*size));
-        if !all_finite(&x) || !limits_make_sense {
+        if !all_finite(&x) || !all_finite(&self.demand) || !limits_make_sense {
             return None;
         }
         let limits = Limits {

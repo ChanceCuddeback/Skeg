@@ -7,8 +7,8 @@ mod robots;
 
 use common::{Answers, Largest, vector};
 use robots::{POINT, each, off};
-use skeg::nalgebra::Vector3;
-use skeg_body::{Aim, Foot, Step, Weights, Whole, WholeBody};
+use skeg::nalgebra::{Matrix3, Quaternion, SVector, UnitQuaternion, Vector3};
+use skeg_body::{Aim, Base, Floating, Foot, Pose, State, Step, Weights, Whole, WholeBody};
 
 /// How far accelerations are off if forces push at two points, and how far that of the last point.
 fn pushed<const N: usize>() -> [f64; 2] {
@@ -143,4 +143,103 @@ fn no_solver_finds_a_better_way_to_stand() {
     let worst = [balanced::<3, 15, 18, 23>(), balanced::<12, 24, 18, 32>()];
     println!("accelerations, costs, laws of motion and pushes are off by {worst:?}");
     assert!(worst.iter().flatten().all(|off| *off < 1e-3), "{worst:?}");
+}
+
+/// A block that can only push itself up with one foot below it.
+fn block(strongest: f64) -> WholeBody<f64, 0, 1, 3, 9, 5> {
+    let base = Base {
+        mass: 2.0,
+        center: Vector3::zeros(),
+        inertia: Matrix3::from_diagonal_element(0.1),
+    };
+    let foot = Foot {
+        link: None,
+        at: Vector3::new(0.0, 0.0, -0.1),
+        friction: 0.5,
+        strongest,
+    };
+    WholeBody::new(Floating::new(base, []).unwrap(), [foot], SVector::zeros())
+}
+
+fn still(foot: Step<f64>) -> (State<f64, 0>, Aim<f64, 0, 1>) {
+    let state = State {
+        pose: Pose::origin(),
+        positions: SVector::zeros(),
+        speeds: Whole::zeros(),
+    };
+    let accelerations = Whole::zeros();
+    let feet = [foot];
+    (
+        state,
+        Aim {
+            accelerations,
+            feet,
+        },
+    )
+}
+
+#[test]
+fn a_foot_carries_the_weight_as_far_as_it_can() {
+    let (state, aim) = still(Step::Stands(Vector3::z()));
+    let effort = block(f64::INFINITY).step(&state, &aim).unwrap();
+    assert!(
+        (effort.pushes[0] - Vector3::new(0.0, 0.0, 19.62)).largest() < 0.05,
+        "{effort:?}"
+    );
+    // Too weak: it does what it can, and falls.
+    let effort = block(10.0).step(&state, &aim).unwrap();
+    assert!((effort.pushes[0].z - 10.0).abs() < 1e-9 && effort.is_best);
+    assert!((effort.accelerations.moving.z + 4.81).abs() < 1e-9);
+    // On a slope, the ground pushes along the slope, too, but not more than friction allows.
+    let up = Vector3::new(0.6, 0.0, 0.8);
+    let (state, aim) = still(Step::Stands(up));
+    let push = block(f64::INFINITY).step(&state, &aim).unwrap().pushes[0];
+    let against = push.dot(&up);
+    assert!(against > 1.0 && (push - up * against).norm() <= 0.5 * against + 1e-9);
+    // In the air, there is nothing to push against.
+    let (state, aim) = still(Step::Swings(Vector3::zeros()));
+    let effort = block(10.0).step(&state, &aim).unwrap();
+    assert!(effort.pushes[0].largest() <= 0.0);
+    assert!((effort.accelerations.moving.z + 9.81).abs() < 1e-9);
+}
+
+#[test]
+fn nonsense_moves_no_motor() {
+    let (state, aim) = still(Step::Stands(Vector3::z()));
+    let control = block(100.0);
+    for nonsense in [f64::NAN, f64::INFINITY] {
+        let mut wrong = state;
+        wrong.speeds.turning.x = nonsense;
+        assert_eq!(control.step(&wrong, &aim), None);
+        let mut wrong = state;
+        wrong.pose.turn = UnitQuaternion::new_unchecked(Quaternion::new(nonsense, 0.0, 0.0, 0.0));
+        assert_eq!(control.step(&wrong, &aim), None);
+        let mut wrong = aim;
+        wrong.accelerations.moving.x = nonsense;
+        assert_eq!(control.step(&state, &wrong), None);
+        let mut wrong = aim;
+        wrong.feet = [Step::Swings(Vector3::repeat(nonsense))];
+        assert_eq!(control.step(&state, &wrong), None);
+        let mut wrong = aim;
+        wrong.feet = [Step::Stands(Vector3::repeat(nonsense))];
+        assert_eq!(control.step(&state, &wrong), None);
+    }
+}
+
+#[test]
+#[should_panic(expected = "above 0")]
+fn a_foot_needs_some_strength() {
+    let _ = block(0.0);
+}
+
+#[test]
+#[should_panic(expected = "above 0")]
+fn weights_are_above_0() {
+    let weights = Weights {
+        moving: 1.0,
+        turning: 1.0,
+        joints: 0.0,
+        feet: 1.0,
+    };
+    let _ = block(1.0).with_weights(weights);
 }
