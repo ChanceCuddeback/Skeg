@@ -153,30 +153,29 @@ HARD_SHOVES = [(1.0, 0.1, (0, 150, 0)), (5.0, 0.1, (-150, 0, 0)), (9.5, 0.1, (11
 
 def survives(job):
     what, moment, force, more = job
-    run = simulate(0.3, 0.6, what, [(moment, 0.1, force)], moment + 2.5, **more)
-    return run[-1, 0] > moment + 2.4 and run[-1, 3] > 0.27
+    run = simulate(0.4 if what == "walk" else 0.3, 0.6, what, [(moment, 0.1, force)], moment + 2.5, **more)
+    return run[-1, 0] > moment + 2.4 and run[-1, 3] > 0.8 * run[0, 3]
 
 
 def table():
-    """How many shoves it survives: 15 each in five directions and at three moments, and 60 each in six directions while everything is hard."""
+    """How many shoves they survive: 15 each in five directions and at three moments, and 60 each in six directions while everything is hard."""
     from multiprocessing import Pool
-    ways = [(1, 0), (-1, 0), (0, 1), (0, -1), (0.7071, 0.7071)]
-    forces = range(60, 301, 30)
+    ways, more_ways = [(1, 0), (-1, 0), (0, 1), (0, -1), (0.7071, 0.7071)], [(np.cos(a), np.sin(a)) for a in 0.3 + np.arange(6) * np.pi / 3]
+    alone = dict(alone=True)
+    robots = dict(trot=("four legs", (1.0, 1.1, 1.2), (4.0, 4.05, 4.1), np.linspace(1, 11.5, 10)), walk=("humanoid", (1.0, 1.1, 1.2), (5.0, 5.1, 5.2), np.linspace(1, 14.5, 10)))
     with Pool() as pool:
-        told, alone = {}, dict(alone=True)
-        for name, what, moments, how in (("stands and may not step", "stand", (6.8, 6.9, 7.0), told), ("stands and may step", "trot", (1.0, 1.1, 1.2), told),
-                                         ("trots", "trot", (4.0, 4.05, 4.1), told), ("stands and may step, alone", "trot", (1.0, 1.1, 1.2), alone),
-                                         ("trots, alone", "trot", (4.0, 4.05, 4.1), alone)):
-            jobs = [(what, moment, (force * x, force * y, 0), dict(how, seed=10 * i + j)) for force in forces for i, moment in enumerate(moments)
-                    for j, (x, y) in enumerate(ways)]
-            counts = np.array(pool.map(survives, jobs)).reshape(len(forces), -1).sum(axis=1)
-            print(f"{name}: " + ", ".join(f"{force} N: {count}" for force, count in zip(forces, counts)))
-        ways = [(np.cos(a), np.sin(a)) for a in 0.3 + np.arange(6) * np.pi / 3]
-        for name, how in (("", HARD), (", alone", ALONE)):
-            for force in (90, 120, 150, 180):
-                jobs = [("trot", moment, (force * x, force * y, 0), dict(how, seed=10 * i + j)) for i, moment in enumerate(np.linspace(1, 11.5, 10))
-                        for j, (x, y) in enumerate(ways)]
-                print(f"trots, and everything is hard{name}: {force} N: {sum(pool.map(survives, jobs))} of {len(jobs)}")
+        def count(name, what, forces, moments, ways, how):
+            for force in forces:
+                jobs = [(what, moment, (force * x, force * y, 0), dict(how, seed=10 * i + j)) for i, moment in enumerate(moments) for j, (x, y) in enumerate(ways)]
+                print(f"{name}: {force} N: {sum(pool.map(survives, jobs))} of {len(jobs)}", flush=True)
+
+        count("four legs, stands and may not step", "stand", (90, 120, 150), (6.8, 6.9, 7.0), ways, {})
+        for what, (name, stands, walks, moments) in robots.items():
+            for how, given in (("", {}), (", alone", alone)):
+                count(f"{name}{how}, stands", what, (150, 180, 210, 240, 270), stands, ways, given)
+                count(f"{name}{how}, walks", what, (150, 180, 210, 240, 270), walks, ways, given)
+            for how, given in (("", HARD), (", alone", ALONE), (", without switches", dict(ALONE, alone="numb"))):
+                count(f"{name}{how}, everything is hard", what, (90, 120, 150, 180), moments, more_ways, given)
 
 
 def record(answers, name, run, parts):

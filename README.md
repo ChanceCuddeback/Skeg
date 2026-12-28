@@ -172,7 +172,7 @@ examples/
                        metastable, identify_cart_pole, adaptive_pendulum, iterative_learning
     ua-arm/            follow_path, keep_distance, in_space (a UR5e with `skeg-body`)
     ua-legs/           rimless_wheel, compass_gait, slip, van_der_pol_orbit, zmp_walking,
-                       four_legs, trot, alone (a robot that stands and walks in MuJoCo, with `skeg-body`)
+                       four_legs, trot, alone, humanoid (robots that stand and walk in MuJoCo, with `skeg-body`)
 reference/
   databook_python/  git submodule: the book's Python notebooks and DATA/
 docs/             SKEG.md: why there are two libraries. MULTIBODY.md: the plan for robots with many joints
@@ -537,7 +537,8 @@ python py/underactuated/lqr_reference.py --check
 ```
 
 `py/mujoco_reference.py` and `py/mujoco_legs.py` do the same for `skeg-body` with MuJoCo and Clarabel. They need `pip install mujoco clarabel scipy`, and the second one starts the controller, so
-first `cargo build --release -p ua-legs`.
+first `cargo build --release -p ua-legs`. `py/g1_links.py` reads the description of the humanoid from a clone of
+[MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie).
 
 The notebooks follow the 2019 first edition; section numbers may differ from
 the second edition. They convert images with `np.mean(A, -1)`; use

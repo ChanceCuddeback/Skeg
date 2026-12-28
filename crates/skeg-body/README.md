@@ -89,12 +89,15 @@ to what you want, in one step (whole-body control). You say
 - how strong each motor is, how far each joint can turn, and how much friction there is.
 
 It keeps the laws of motion and all limits, and only what you want gives way. A foot can push but not pull, and does not push sideways more than friction allows. **Say
-less friction than you measured.** Half is good. In the example `four_legs` in `examples/ua-legs`, a robot in `MuJoCo` slides 12 cm if its controller believes in 0.5 where 0.6 is
-true, and not at all with 0.3.
+less friction than you measured.** Half is good. In the example `four_legs` in `examples/ua-legs`, a robot in `MuJoCo` slides 15 cm if its controller ignores friction, and not at all
+with 0.3 or 0.5 where 0.6 is true.
+
+**A flat foot is several points on the same link,** such as its four corners. There is nothing special about it. If most of the mass is not in the base, as in a humanoid, let the aim count for the
+center of mass, with `with_center`.
 
 It has to be told which feet stand. That is what `Walk` is for.
 
-### Taking steps
+### Taking steps, on any number of legs
 
 `Walk` decides when a robot takes a step and where to, and `WholeBody` finds the torques for that. You say how fast it should go and turn, and which feet touch the ground. If nobody
 wants anything, it stands. If somebody pushes it so hard that it would fall over, it takes as many steps as it needs, and stands again.
@@ -102,15 +105,31 @@ wants anything, it stands. If somebody pushes it so hard that it would fall over
 It works out where the robot would come to rest, from how far its center of mass is away from its feet and how fast it moves (the capture point). It puts its feet there, or a bit short of
 it to keep going. For that, you give it a `Gait`: which feet step together, how long a step takes, and how far and high feet go.
 
-In `MuJoCo`, the example `trot` in `examples/ua-legs` survives these shoves of 0.1 s. The robot weighs 12 kg, so 120 N make it 1 m/s faster. Of 15 in several directions and at several moments:
+**It does not know what a trot is, or that there are humanoids.** If the feet that carry a robot are to one side, as with two legs, it has to sway. How far follows from where the feet of all
+groups are. So the same code trots, paces, lifts one leg at a time, and walks on two legs, all with the speed that you ask for. Before it takes the first step, it shifts its weight if it has to.
+If it falls so fast that a step would get too long, it takes it earlier.
+
+In `examples/ua-legs`, it steers two robots in `MuJoCo`: a made-up one with four legs and 12 kg (`trot`), and the G1 of Unitree, a humanoid with 29 joints and 33 kg (`humanoid`). Somebody
+shoves them for 0.1 s. 120 N make the first one 1 m/s faster, and 330 N the second one. How many of 15 shoves they survive, in several directions and at several moments:
 
 | | 90 N | 120 N | 150 N | 180 N | 210 N | 240 N | 270 N |
 |---|---|---|---|---|---|---|---|
-| it stands, and may not step | 15 | 6 | 0 | 0 | 0 | 0 | 0 |
-| it stands, and `Walk` may step | 15 | 15 | 15 | 15 | 15 | 7 | 1 |
-| it trots | 15 | 15 | 15 | 12 | 11 | 7 | 4 |
+| four legs, stands, and may not step | 15 | 6 | 0 | | | | |
+| four legs, stands, and `Walk` may step | | | 15 | 15 | 14 | 15 | 6 |
+| four legs, trots | | | 15 | 15 | 15 | 14 | 7 |
+| humanoid, stands | | | 15 | 15 | 15 | 13 | 15 |
+| humanoid, walks | | | 15 | 15 | 15 | 14 | 15 |
 
-With noise in all sensors, a delay of 2 ms, 2 kg that it does not know about and plates of up to 2 cm on the ground, it survived 179 of 180 shoves with 90 to 150 N.
+And of 60, with a delay of 2 ms, 2 kg that they do not know about, and plates of up to 2 cm on the ground (`python py/mujoco_legs.py --table`):
+
+| | 90 N | 120 N | 150 N | 180 N |
+|---|---|---|---|---|
+| four legs, somebody tells it its state, with noise | 60 | 60 | 60 | 59 |
+| four legs, only its own sensors | 60 | 60 | 60 | 60 |
+| humanoid, somebody tells it its state, with noise | 60 | 59 | 58 | 58 |
+| humanoid, only its own sensors | 60 | 59 | 59 | 59 |
+| four legs, also without switches in its feet | 59 | 60 | 57 | 54 |
+| humanoid, also without switches in its feet | 23 | 24 | 27 | 21 |
 
 ### Knowing where it is
 
@@ -119,8 +138,18 @@ feet touch the ground (a Kalman filter for leg odometry). The sensors say how th
 
 If the feet are balls, tell it their radius with `with_round_feet`. They roll, and that alone made it 7 % too slow for a radius of 2 cm.
 
-In `MuJoCo`, the robot survives as many shoves with it as if somebody told it its state, within the luck of a few. In the example `alone`, its speed is off by 0.014 m/s, what it thinks is up by
-0.5°, and its place by some cm after a few metres.
+In the example `alone`, the speed of the robot is off by 0.014 m/s, what it thinks is up by 0.5°, and its place by some cm after a few metres. The speed of the humanoid is off by 0.03 m/s.
+
+It does not see the room, so its place drifts. If somebody else does, such as a camera with a map, motion capture or satellites, tell it with `Sense::see`. Any rate will do. It believes that
+bit by bit, so noise in it hardly shakes the robot.
+
+### Feeling the ground
+
+Without switches in its feet, a robot can still feel which of them stand. `Touch` knows how heavy the robot is, how it speeds up and what its motors do, so what is missing has to come from the
+ground. On a simple floor, it is off by 3 N of 118 N for the robot with four legs, and wrong about a foot 3 % of the time.
+
+**That is enough for four legs, but not yet for two.** On flat ground, the humanoid survives 27 of 30 shoves of 120 N with it, but on plates and with a load less than half, as you can see above. A robot
+with two legs has no other foot that helps if it notices one too late. So give it a sensor in each foot.
 
 ## One interface for all robots
 
@@ -155,6 +184,10 @@ In `f32`, on an emulated Cortex-M4F at 168 MHz. A real chip is a bit slower, bec
 | `Walk::step` | | 0.3 |
 | both together, typically and at most | | 2.0 and 4.0 |
 | `Sense::step`, with two and with four feet on the ground | | 0.6 and 1.0 |
+| `Touch::step` | | 0.3 |
+
+The humanoid with 29 joints is too much for that chip: `Walk` and `WholeBody` take 13 ms typically and 16 ms at most, `Sense` 1.1 to 1.8 ms and `Touch` 1.5 ms. On a PC, `WholeBody` needs 0.04 to
+0.07 ms for it, so the computer of a real one has time to spare.
 
 The longer times are for a program with both robots, because the compiler then shares code between them. And for the UR5e:
 
@@ -167,10 +200,11 @@ The longer times are for a program with both robots, because the compiler then s
 
 - **No friction.** It is in the joints of every real robot, and often the largest error.
 - **`Follow` knows no limits** of positions, speeds or torques. For those, there is `skeg::safety`. `WholeBody` knows positions and torques.
-- **It cannot walk on two legs, run or climb.** `Walk` expects that the feet that carry the robot have their middle below it, and that the ground is about level. On plates of up to
-  4 cm, it gets up to 50 % too fast.
-- **`Sense` does not see the room.** Its place, its height and which way it looks drift: in a minute with 14 shoves, its height by 10 cm, and its place by 4 cm. For a goal in the room, add a
-  camera or a map. It has to start while the robot stands still, and it expects level ground if feet are round.
+- **It cannot run or climb.** `Walk` always has some feet on the ground, and it expects that this is about level. Plates of 2 cm are fine.
+- **`Walk` keeps still what does not walk.** Arms help with the balance, but only because `WholeBody` finds that this is best at the moment. Nothing plans ahead with them, and nothing keeps
+  arms and legs from hitting each other.
+- **`Sense` does not see the room.** Its place, its height and which way it looks drift: in a minute with 14 shoves, its height by 10 cm, and its place by 4 cm. For a goal in the room, somebody
+  has to tell it with `Sense::see`. It has to start while the robot stands still, and it expects level ground if feet are round.
 - **No simulation of contact.** `Floating::step` lets robots fall through the floor, unless you say how the floor pushes. For that, we use `MuJoCo`.
 - **No slopes along the state of a robot with a free base.** Only along forces, from `Floating::response`. The safety filter needs no more than that, but planners do.
 - **No closed loops of links.**
@@ -183,8 +217,10 @@ feet. A swinging arm keeps its energy, a robot in free fall keeps its momentum, 
 written by hand.
 
 For `WholeBody`, `MuJoCo` provides the numbers of 50 random robots on up to four feet, and Clarabel solves the usual quadratic program with them. It finds nothing better: costs agree to
-1e-9, and pushes to 0.001 N. And it steers a robot with four legs in `MuJoCo`, with friction, round feet and shoves that it does not know about
+1e-9, and pushes to 0.001 N. And it steers a robot with four legs and a humanoid in `MuJoCo`, with friction, round feet and shoves that it does not know about
 (`py/mujoco_legs.py`). What the ground really does to each foot is never more than 4 N off what it wanted, once it stands.
 
 For `Sense`, there is a robot whose motion is known exactly. Without noise, it finds that motion to a few mm and mm/s. With noise, its errors are about as large as it says
 (10.4 instead of 9 for the usual measure, NEES, over 20 runs). The rest comes from the gyroscope, which tells the mean over the last step and so is half a step late.
+
+The numbers of the G1 come from `MuJoCo` Menagerie. Its forces, its center of mass and its feet are the same as those of the original there, to 1e-5 N m and 1e-8 m (`py/g1_links.py`).

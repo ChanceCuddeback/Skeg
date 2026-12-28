@@ -67,7 +67,7 @@ fn main() -> anyhow::Result<()> {
     for (i, (name, label)) in [
         ("careful", "believes in 0.3"),
         ("bold", "believes in 0.5"),
-        ("careless", "believes in 5, and falls"),
+        ("careless", "believes in 5"),
     ]
     .into_iter()
     .enumerate()
