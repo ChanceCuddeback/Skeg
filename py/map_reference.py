@@ -76,7 +76,7 @@ def patches(answers):
             heights += 0.08 * (places[:, 0] + 0.3 * places[:, 1] > rng.uniform(-0.08, 0.08))
         noises = rng.uniform(0.004, 0.03, len(places))
         # 0 stands for a cell that nobody saw.
-        noises[rng.uniform(size=len(places)) < 0.12] = 0
+        noises[rng.uniform(size=len(places)) < (0.12 if case % 4 == 0 else 0.01)] = 0
         place = rng.uniform(-0.12, 0.12, 2)
 
         def plane(place):
@@ -89,10 +89,10 @@ def patches(answers):
             off = lambda x: x[0] + (places[known] - place) @ x[1:] - heights[known]
             x = least_squares(lambda x: off(x) * weights, np.zeros(3), xtol=1e-15, ftol=1e-15, gtol=1e-15).x
             up = np.r_[-x[1:], 1] / np.linalg.norm(np.r_[x[1:], 1])
-            # Each cell that the circle touches, about.
-            touched = (far <= FOOT + CELL / 2) & (noises > 0)
+            # Each cell that the circle touches, about. All of them have to be known.
+            touched = far <= FOOT + CELL / 2
             rest = x[0] + (places[touched] - place) @ x[1:] - heights[touched]
-            return x[0], up, np.abs(rest).max() <= ROUGH and np.arccos(up[2]) <= STEEP
+            return x[0], up, np.all(noises[touched] > 0) and np.abs(rest).max() <= ROUGH and np.arccos(up[2]) <= STEEP
 
         def is_good(place):
             found = plane(place)

@@ -398,17 +398,16 @@ impl<S: Real, const W: usize> HeightMap<S, W> {
 
     /// Whether a foot can stand there: it knows the ground, it is not too steep, and nothing sticks out, no hole and no edge.
     pub fn is_good(&self, place: &Vector2<S>) -> bool {
-        // All cells that the circle touches, and not only those with their middle in it. A step may be there.
+        // All cells that the circle touches, and not only those with their middle in it. If one is unknown, that may be the hole behind an edge, which eyes cannot see from above.
         let far = self.look.foot + self.look.cell * real(0.5);
         self.patch(place).is_some_and(|patch| {
             Self::up(&patch).z >= self.upright
-                && self
-                    .near(place, far)
-                    .filter_map(|(away, cell)| Some((away, cell?.0)))
-                    .all(|(away, height)| {
+                && self.near(place, far).all(|(away, cell)| {
+                    cell.is_some_and(|(height, _)| {
                         let off = height - patch.height - patch.rise.dot(&away);
                         FloatCore::abs(off) <= self.look.rough
                     })
+                })
         })
     }
 }

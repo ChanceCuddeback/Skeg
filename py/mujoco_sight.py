@@ -28,7 +28,9 @@ KINDS = dict(lidar=dict(every=20, late=100, least=0.1), camera=dict(every=34, la
 MOST = 2.5
 # How often somebody asks the map what it knows, in steps of 1 ms, and where: so far ahead of the pelvis and to its left, in m.
 ASKS = 200
-PLACES = np.array([(ahead, left) for ahead in np.arange(0.3, 1.01, 0.1) for left in (-0.2, 0, 0.2)])
+PLACES = np.array([(ahead, left) for ahead in np.arange(-0.1, 1.01, 0.1) for left in (-0.2, 0, 0.2)])
+# The eyes see from there on. What is closer, the robot has to remember.
+AHEAD = 0.29
 
 
 class Sight:
@@ -151,7 +153,7 @@ class Sight:
         # Where it wants to put a foot instead, as seen from where it believes to be.
         c = around(believed, np.eye(2)) - believed[:2]
         safe = (told[:, 5:7] - believed[:2]) @ c.T
-        is_safe = np.zeros(len(PLACES), dtype=bool)
+        is_safe = np.zeros(len(PLACES))
         known = np.isfinite(safe[:, 0])
         if known.any():
             is_safe[known] = self.is_good(around(real, safe[known]))
@@ -185,16 +187,16 @@ def walks(job):
 
 
 def tell(name, results):
+    """Only what the feet need: how high the ground is where one can stand, and whether it is right about where that is."""
     rows = np.vstack([rows for rows, _ in results])
-    known = np.isfinite(rows[:, 3])
-    flat = rows[:, 5] == 1
-    fine = rows[known & flat]
-    errors = np.abs(fine[:, 3])
-    found = rows[:, 6] == 1
-    print(f"{name}: up for {' '.join(f'{seconds:.0f}' for _, seconds in results)} s. It knows {100 * known.mean():.0f} % of the places. Where a foot could stand: height off by {1000 * np.median(errors):.0f} mm "
-          f"(95 %: {1000 * np.percentile(errors, 95):.0f}, mean {1000 * fine[:, 3].mean():+.0f}), normal by {np.median(fine[:, 4]):.1f}° (95 %: {np.percentile(fine[:, 4], 95):.1f}). "
-          f"Safe places: {100 * found.mean():.0f} % found, {100 * (rows[found, 7] == 0).mean():.1f} % of them wrong. "
-          f"Of the good places, it calls {100 * (rows[flat & known, 8] < 1e-3).mean():.0f} % good. Its own height drifts by up to {1000 * np.abs(rows[:, 12]).max():.0f} mm", flush=True)
+    print(f"{name}: up for {' '.join(f'{seconds:.0f}' for _, seconds in results)} s, and its height drifts by up to {1000 * np.abs(rows[:, 12]).max():.0f} mm")
+    for zone, its in (("around the feet", rows[:, 1] < AHEAD), ("ahead", rows[:, 1] > AHEAD)):
+        some = rows[its]
+        known, flat, found = np.isfinite(some[:, 3]), some[:, 5] == 1, some[:, 6] == 1
+        fine = some[known & flat]
+        errors, tilts = 1000 * np.abs(fine[:, 3]), fine[:, 4]
+        print(f"  {zone:15}: knows {100 * known.mean():3.0f} %, height off by {np.median(errors):4.1f} mm (95 %: {np.percentile(errors, 95):5.1f}), normal by {np.median(tilts):3.1f}° (95 %: {np.percentile(tilts, 95):4.1f}), "
+              f"calls {100 * (fine[:, 8] < 1e-3).mean():3.0f} % of the good places good, and {100 * (some[found, 7] == 0).mean():4.1f} % of its {found.sum()} safe places are not", flush=True)
 
 
 def main():
@@ -203,11 +205,12 @@ def main():
     stairs = dict(stairs=(0.1, 0.3), edge=1.9)
     grounds = [("humanoid, level", "walk", {}), ("humanoid, 5° up", "walk", dict(slope=5)), ("humanoid, 10° up, begins at 1.9 m", "walk", dict(slope=10, edge=1.9)),
                ("humanoid, stairs up, begin at 1.9 m", "walk", stairs), ("humanoid, stairs down, begin at 1.9 m", "walk", dict(stairs=(-0.1, 0.3), edge=1.9)),
+               ("humanoid, plates of up to 2 cm", "walk", dict(rough=0.02)), ("humanoid, snow of 2 cm", "walk", dict(sink=0.02)),
                ("four legs, 10° up", "trot", dict(slope=10)), ("four legs, stairs up, begin at 1.9 m", "trot", stairs)]
     for name, what, more in grounds:
         if name.startswith(which):
             for how in ("sees-only", "sees"):
-                tell(f"{name}, {'with feet' if how == 'sees' else 'only eyes'}", [walks((what, how, 18.0, dict(more, seed=seed))) for seed in range(count)])
+                tell(f"{name}, {'with feet' if how == 'sees' else 'only eyes'}", [walks((what, how, 7.0 if "sink" in more else 18.0, dict(more, seed=seed))) for seed in range(count)])
 
 
 if __name__ == "__main__":
