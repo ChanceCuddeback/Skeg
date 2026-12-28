@@ -4,7 +4,7 @@ use skeg::{
     Controller, Elapsed,
     nalgebra::{SVector, Vector2, Vector3},
 };
-use skeg_body::{Effort, Seen, State, Whole, Wish};
+use skeg_body::{Effort, Seen, State, Step, Whole, Wish};
 use ua_legs::four_legs::{control, feet, robot, standing, walk};
 
 const STEP: f64 = 0.002;
@@ -25,16 +25,27 @@ struct Run {
     states: Vec<State<f64, 12>>,
     /// How many steps it took with any foot in the air.
     in_air: usize,
+    /// How close a left foot came to a right one, to the side.
+    narrowest: f64,
 }
 
 /// `shove` is when, and a force on its body that lasts for 0.1 s.
 fn run(seconds: f64, wish: impl Fn(f64) -> Wish<f64>, shove: (f64, Vector3<f64>)) -> Run {
+    run_from(standing(), seconds, wish, shove)
+}
+
+fn run_from(
+    mut state: State<f64, 12>,
+    seconds: f64,
+    wish: impl Fn(f64) -> Wish<f64>,
+    shove: (f64, Vector3<f64>),
+) -> Run {
     let (robot, feet) = (robot(), feet::<f64>(1.0));
     let (control, mut walk) = (control::<f32>(0.3), walk::<f32>());
-    let mut state = standing::<f64>();
     let mut all = Run {
         states: Vec::new(),
         in_air: 0,
+        narrowest: f64::INFINITY,
     };
     for k in 0..(seconds / STEP) as u32 {
         let time = f64::from(k) * STEP;
@@ -71,6 +82,16 @@ fn run(seconds: f64, wish: impl Fn(f64) -> Wish<f64>, shove: (f64, Vector3<f64>)
             state = robot.step(&state, &forces, STEP / f64::from(PARTS));
         }
         all.states.push(state);
+        // Left feet stay to the left of right ones.
+        let sides = feet.map(|foot| {
+            (state.pose.turn.inverse()
+                * (robot.point(&state, foot.link, &foot.at) - state.pose.place))
+                .y
+        });
+        all.narrowest = all
+            .narrowest
+            .min(sides[0] - sides[1])
+            .min(sides[2] - sides[3]);
         assert!(
             state.pose.place.z > 0.25 && (state.pose.turn * Vector3::z()).z > 0.9,
             "it fell after {time} s"
@@ -78,6 +99,11 @@ fn run(seconds: f64, wish: impl Fn(f64) -> Wish<f64>, shove: (f64, Vector3<f64>)
     }
     all
 }
+
+const NOWHERE_AT_ALL: Wish<f32> = Wish {
+    moving: Vector2::new(0.0, 0.0),
+    turning: 0.0,
+};
 
 const NOWHERE: Wish<f64> = Wish {
     moving: Vector2::new(0.0, 0.0),
@@ -104,6 +130,46 @@ fn it_only_steps_if_it_has_to() {
     );
     let positions = last.positions - standing::<f64>().positions;
     assert!(positions.amax() < 0.3, "{positions}");
+}
+
+#[test]
+fn legs_do_not_cross() {
+    // (More than that is too much on this floor. In `MuJoCo`, it can take 210 N.)
+    for force in [90.0, 105.0, 120.0, 135.0, 150.0] {
+        let hit = run(2.0, |_| NOWHERE, (0.5, Vector3::new(0.0, force, 0.0)));
+        assert!(hit.narrowest > 0.03, "{force} N: {}", hit.narrowest);
+    }
+}
+
+/// Somebody put one foot too far ahead.
+#[test]
+fn feet_go_home() {
+    let mut state = standing::<f64>();
+    state.positions[1] += 0.45;
+    state.positions[2] -= 0.1;
+    let off = |state: &State<f64, 12>| (state.positions - standing::<f64>().positions).amax();
+    let done = run_from(state, 2.0, |_| NOWHERE, (9.0, Vector3::zeros()));
+    let last = done.states.last().unwrap();
+    assert!(off(last) < 0.2 && speed(last) < 0.02, "{}", last.positions);
+}
+
+#[test]
+fn a_foot_without_ground_looks_for_it() {
+    let mut walk = walk::<f32>();
+    let seen = Seen {
+        state: standing::<f32>(),
+        touching: [true, true, false, true],
+        wish: NOWHERE_AT_ALL,
+    };
+    let aim = walk.step(&seen, Elapsed::START).unwrap();
+    for (foot, step) in aim.feet.iter().enumerate() {
+        match step {
+            Step::Swings(change) => {
+                assert!(foot == 2 && change.z < -1.0 && change.xy().amax() < 1e-3);
+            }
+            Step::Stands(_) => assert!(foot != 2),
+        }
+    }
 }
 
 #[test]
