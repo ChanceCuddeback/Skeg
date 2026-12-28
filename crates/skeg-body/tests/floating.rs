@@ -4,6 +4,8 @@ mod common;
 
 use common::{Answers, Largest, link, matrix, vector};
 use skeg::{
+    design::{Sampled, lqr},
+    feedback::StateFeedback,
     manifold::Manifold,
     nalgebra::{Matrix3, Quaternion, SMatrix, SVector, UnitQuaternion, Vector3},
     optimize::Slope,
@@ -296,6 +298,109 @@ fn a_pose_can_be_moved_by_steps() {
             ) < 1e-12
         );
     }
+}
+
+/// The laws again for the whole state of a robot, and nonsense stays nonsense.
+#[test]
+fn a_state_can_be_moved_by_steps() {
+    let mut states = Vec::new();
+    each::<3>(|case, _| states.push(case.state));
+    for pair in states.windows(3) {
+        let [x, y, z] = [pair[0], pair[1], pair[2]];
+        let small = |a: &State<f64, 3>, b: &State<f64, 3>| {
+            (a.pose.place - b.pose.place)
+                .largest()
+                .max(a.pose.turn.angle_to(&b.pose.turn))
+                .max((a.positions - b.positions).largest())
+                .max(off(&a.speeds, &b.speeds))
+        };
+        let step: SVector<f64, 18> = y.minus(&x);
+        assert!(small(&x.plus(&step), &y) < 1e-7);
+        let error: SVector<f64, 18> = z.minus(&x) * 1e-7;
+        let left = x.plus(&error).plus(&step);
+        let right = x.plus(&step).plus(&(x.transport(&step) * error));
+        let apart: SVector<f64, 18> = left.minus(&right);
+        assert!(apart.largest() < 1e-10);
+        // First where it is, and then how fast. Both in the order of a `Whole`.
+        assert!((step.fixed_rows::<3>(0) - (y.pose.place - x.pose.place)).largest() < 1e-12);
+        assert!((step.fixed_rows::<3>(6) - (y.positions - x.positions)).largest() < 1e-12);
+        let speeds = whole::<3>(&step.as_slice()[9..]);
+        assert!((speeds.moving - (y.speeds.moving - x.speeds.moving)).largest() < 1e-12);
+        assert!((speeds.turning - (y.speeds.turning - x.speeds.turning)).largest() < 1e-12);
+        assert!((speeds.joints - (y.speeds.joints - x.speeds.joints)).largest() < 1e-12);
+
+        let mut nowhere = x;
+        nowhere.pose.turn = UnitQuaternion::new_unchecked(Quaternion::new(f64::NAN, 0.0, 0.0, 0.0));
+        let step: SVector<f64, 18> = nowhere.minus(&x);
+        assert!(!step.largest().is_finite());
+        assert!(!nowhere.pose.minus(&x.pose).largest().is_finite());
+    }
+}
+
+/// A drone can only push along its own z axis and turn. What `skeg` has for states of all kinds brings it back from 1 m away, on its side.
+#[test]
+fn a_drone_comes_back() {
+    const STEP: f64 = 0.01;
+    let base = Base {
+        mass: 1.2,
+        center: Vector3::new(0.0, 0.0, -0.01),
+        inertia: Matrix3::from_diagonal(&Vector3::new(0.01, 0.012, 0.02)),
+    };
+    let drone = Floating::<f64, 0>::new(base, []).unwrap();
+    let home = State {
+        pose: Pose {
+            place: Vector3::new(3.0, 2.0, 1.0),
+            turn: UnitQuaternion::from_euler_angles(0.0, 0.0, 2.0),
+        },
+        positions: SVector::zeros(),
+        speeds: Whole::zeros(),
+    };
+    let after = |state: &State<f64, 0>, command: &SVector<f64, 4>| {
+        let thrust = Vector3::new(0.0, 0.0, 1.2 * 9.81 + command[0]);
+        let forces = Whole {
+            moving: state.pose.turn * thrust,
+            turning: command.fixed_rows::<3>(1).into_owned(),
+            joints: SVector::zeros(),
+        };
+        drone.step(state, &forces, STEP)
+    };
+    // Slopes about home from small steps.
+    let small = 1e-6;
+    let slope = |a: State<f64, 0>, b: State<f64, 0>| -> SVector<f64, 12> {
+        let step: SVector<f64, 12> = a.minus(&b);
+        step / (2.0 * small)
+    };
+    let nothing = SVector::<f64, 4>::zeros();
+    let mut system = Sampled {
+        transition: SMatrix::<f64, 12, 12>::zeros(),
+        input: SMatrix::<f64, 12, 4>::zeros(),
+    };
+    for i in 0..12 {
+        let step = SVector::<f64, 12>::ith(i, small);
+        let moved = |step| after(&home.plus(&step), &nothing);
+        system
+            .transition
+            .set_column(i, &slope(moved(step), moved(-step)));
+    }
+    for i in 0..4 {
+        let step = SVector::<f64, 4>::ith(i, small);
+        system
+            .input
+            .set_column(i, &slope(after(&home, &step), after(&home, &-step)));
+    }
+    let effort = SMatrix::from_diagonal(&SVector::from([0.1, 10.0, 10.0, 10.0]));
+    let gain = lqr(&system, &SMatrix::identity(), &effort).unwrap();
+    let control = StateFeedback::towards(home, gain);
+
+    let mut state = home;
+    state.pose = state
+        .pose
+        .plus(&SVector::from([0.8, -0.6, 0.0, 1.0, 0.5, -1.0]));
+    for _ in 0..1500 {
+        state = after(&state, &control.command(&state).unwrap());
+    }
+    let left: SVector<f64, 12> = state.minus(&home);
+    assert!(left.largest() < 1e-3, "{left}");
 }
 
 /// And it needs some mass to push against in every direction. Otherwise, there is no answer to how fast it speeds up.

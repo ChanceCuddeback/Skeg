@@ -1,6 +1,7 @@
 //! Robots whose base is free: what walks, flies, swims or falls.
 
 use skeg::{
+    manifold::Manifold,
     nalgebra::{
         Matrix3, Matrix6, Quaternion, SMatrix, SVector, Scalar, UnitQuaternion, Vector3,
         try_convert,
@@ -90,6 +91,14 @@ impl<S: Real, const N: usize> PartialEq for State<S, N> {
 }
 
 impl<S: Real, const N: usize> State<S, N> {
+    /// Whether a step can have this size.
+    const fn check(size: usize) {
+        assert!(
+            size == 2 * N + 12,
+            "a step has 12 numbers and 2 for each joint"
+        );
+    }
+
     /// The same in another precision.
     #[must_use]
     pub fn cast<T: Real>(&self) -> State<T, N> {
@@ -100,6 +109,55 @@ impl<S: Real, const N: usize> State<S, N> {
                 .map(|x| real::<T>(try_convert(x).unwrap_or(f64::NAN))),
             speeds: self.speeds.cast(),
         }
+    }
+}
+
+/// A step has `D = 2 * N + 12` numbers: 6 for the [`Pose`], one for each joint, and then how all of that changes its speed, in the order of
+/// a [`Whole`].
+///
+/// ```compile_fail
+/// use skeg::{manifold::Manifold, nalgebra::SVector};
+/// use skeg_body::State;
+///
+/// // It has to be 14.
+/// fn too_short(state: &State<f32, 1>) -> SVector<f32, 13> { state.minus(state) }
+/// fn main() { let _ = too_short as fn(&_) -> _; }
+/// ```
+impl<S: Real, const N: usize, const D: usize> Manifold<S, D> for State<S, N> {
+    fn plus(&self, step: &SVector<S, D>) -> Self {
+        const { Self::check(D) };
+        let speeds = &self.speeds;
+        Self {
+            pose: self.pose.plus(&step.fixed_rows::<6>(0).into_owned()),
+            positions: self.positions + step.fixed_rows::<N>(6),
+            speeds: Whole {
+                moving: speeds.moving + step.fixed_rows::<3>(N + 6),
+                turning: speeds.turning + step.fixed_rows::<3>(N + 9),
+                joints: speeds.joints + step.fixed_rows::<N>(N + 12),
+            },
+        }
+    }
+
+    fn minus(&self, from: &Self) -> SVector<S, D> {
+        const { Self::check(D) };
+        let (now, then) = (&self.speeds, &from.speeds);
+        let mut step = SVector::<S, D>::zeros();
+        let mut rows = |first: usize, part: &[S]| {
+            step.as_mut_slice()[first..first + part.len()].copy_from_slice(part);
+        };
+        rows(0, self.pose.minus(&from.pose).as_slice());
+        rows(6, (self.positions - from.positions).as_slice());
+        rows(N + 6, (now.moving - then.moving).as_slice());
+        rows(N + 9, (now.turning - then.turning).as_slice());
+        rows(N + 12, (now.joints - then.joints).as_slice());
+        step
+    }
+
+    fn transport(&self, step: &SVector<S, D>) -> SMatrix<S, D, D> {
+        let mut matrix = SMatrix::<S, D, D>::identity();
+        let pose = self.pose.transport(&step.fixed_rows::<6>(0).into_owned());
+        matrix.fixed_view_mut::<6, 6>(0, 0).copy_from(&pose);
+        matrix
     }
 }
 
