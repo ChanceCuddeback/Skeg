@@ -40,12 +40,14 @@ Clock cycles have been counted on an emulated Cortex-M4F. **Nothing has run on r
 little to be safe.
 
 - **`design::lqr` accepts costs that are not valid.** It promises `NoSolution` if `error` is not symmetric or is
-  negative, but it never looks. A copy of its loop in NumPy gave a stabilizing gain for `diag(1, -0.5)`, and an
-  asymmetric cost became the average with its transpose, without a word. `steady_kalman` has the same gap for
-  `drift`. `skeg_lab_optimal::lqr` refuses asymmetric costs, but not negative ones either.
-- **The integral of a `Pid` has no limit of its own.** It only stops growing towards a limit that the output is
-  already at. If the proportional or derivative part holds the output at the opposite limit, the integral goes on
-  growing.
+  negative, but it never looks. It gave a stabilizing gain for `diag(1, -0.5)`, and an asymmetric cost became the
+  average with its transpose, without a word. `steady_kalman` does not look at `drift` either. The one such
+  `drift` that was tried, `diag(1, -0.5)`, was refused all the same, because no solution came out.
+  `skeg_lab_optimal::lqr` refuses asymmetric costs, but not negative ones either.
+- **The integral of a `Pid` can get far larger than its output.** It stops growing once the output is at a limit,
+  but the other parts count in that. With an output of 0 to 10 and a derivative part of -50, the integral went to
+  60. When the other part is gone, the output stays at its limit until an error of the other sign has worn the
+  integral down.
 - **A `Pid` cannot be told what really happened.** If something else takes over, such as a person or a second
   controller behind it, its integral does not know. And there is no input for a command that is known in advance
   (feedforward).
@@ -63,6 +65,9 @@ little to be safe.
   price unless you set one. Without one, it says `OutOfTime` where an `ExactMpc` says `Stuck`.
 - **A `SafetyFilter` does not know how much time has passed.** Its model has one fixed step, and `Guarded::step`
   gives the time to the controller only. If a step comes late, more room is gone than the filter counted with.
+  With the usual share of 0.1, a cart whose commands lasted twice as long as the model says got 1 mm beyond its
+  wall, and 17 mm with ten times. With a share of 1, it was 20 mm and 185 mm. `with_margin` is for what the model
+  does not know, and helps here as well: with 0.01, the wall was kept in all of these, for 10 cm of room.
 - **A `SafetyFilter` lets a command through if the room is NaN now.** `check` promises `None` if a number is not
   finite, also one from your model. It looks at the room after the step and at its slopes, but not at the room in
   the present state. With NaN only there, it returned the wanted command with the verdict `Changed`.
@@ -85,9 +90,14 @@ little to be safe.
   the wrong state, and with right readings again, the pendulum fell, went around once, and stood after 41 to 48
   steps of 0.05 s. With 100 rad/s, it took up to 74 steps and three turns. One that never got the reading did not
   move. The docs say that a plan stays close to the last one, and name `suggest`, but nothing notices the case.
+  For an `Ilqr`, what it remembered before the reading, given back with `restore`, or a suggested plan straight
+  back kept it within 0.007 rad. Both need somebody who notices the reading.
 - **A first plan can go the long way.** A pendulum that starts 0.3 rad from upright, with a motor that could push
-  it straight back, falls and comes up on the other side, with an `Mpc` and with an `Ilqr`. The first plan starts
-  from inputs of 0.
+  it straight back, falls and comes up on the other side, with an `Mpc` and with an `Ilqr`. From 0.02 rad as well.
+  The first plan starts from inputs of 0, and with those the pendulum falls. `suggest` helps: with the inputs of a
+  simple feedback, both hold it. But only if the next step says that no time has passed. Otherwise the plan is
+  moved on by that time first, and without its first input it lets the pendulum fall as well. The docs of
+  `suggest` do not say for which moment its inputs are, and the example of `Ilqr` gives its first step a time.
 - **A `Tree` takes a link that nothing resists, and then answers NaN.** A last link without mass, inertia and rotor,
   such as a flange or the frame of a sensor, passes `Tree::new`. The mass matrix has no inverse then, and
   `accelerations` is NaN for every joint.
@@ -99,7 +109,8 @@ little to be safe.
 - A planner that does not let one reading replace a good plan. For example, it also tries the plan from before
   the last reading, or one that you name, and keeps the cheaper one, for the price of one more pass. And how far a
   state is from where the last plan expected it, in the answer, so that the caller can refuse a reading.
-- A first plan that can come from a `Policy`, such as the LQR that holds the target.
+- A first plan that can come from a `Policy`, such as the LQR that holds the target. And docs for `suggest` that
+  say for which moment its inputs are, or a `suggest` after which the next step does not move the plan on.
 - `Tree::new` refuses a joint that moves nothing with any mass, or the docs say to join such a link to its parent.
 - `Region::new` refuses a shape that is not symmetric or is negative in some direction.
 - An example for `learn` with a `Health` behind it, which stops using a sensor that is called quiet. And a gate in
@@ -111,8 +122,8 @@ little to be safe.
   `skeg_lab_optimal::lqr` as well.
 - A decision: should limits on the outputs of a `LinearMpc` have a price unless you say otherwise, or should
   `with_outputs` ask for one? Its own docs say that hardware needs it.
-- The time that has passed as an input of the `SafetyFilter`, or a refusal if it is not the step of its model, and
-  the same in `Guarded`.
+- Docs for `SafetyFilter` that say what a late step costs, and that `with_margin` is for that as well. Whether
+  the filter should get the time that has passed is a question for step 6.
 - `None` from `SafetyFilter::check` if the room in the present state is not finite.
 - Limits for the integral of a `Pid`, a way to tell it the command that was applied, so that it takes over without
   a jump (tracking, or bumpless transfer), and a feedforward input.
@@ -129,8 +140,8 @@ little to be safe.
 - Every `try_` variant has a test with NaN, infinity and numbers out of range, and none panics.
 - After one reading of 1000 m, a `LinearMpc` as the first example of its docs builds it is back to its usual plan
   within a few steps, and the cart stays within its limits. The same test runs for every planner.
-- A step that comes twice as late as the model of a `SafetyFilter` says is refused or counted, and a test shows the
-  room that is left.
+- A test holds each command for twice and for ten times the step of the model of a `SafetyFilter`, and the wall is
+  kept with the margin that the docs name.
 - A room that is NaN in the present state gives `None`.
 - The example of `learn` goes on with a sensor that freezes, and its estimate stays within what the filter claims.
 - With one reading in 200 far off, the squared error is at most twice what the filter claims, as the example is
