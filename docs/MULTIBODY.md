@@ -165,10 +165,12 @@ Each fall in MuJoCo showed something, and most of that was not about steps:
 
 - **The same code walks on two legs.** `Walk` used to expect that the feet that carry the robot are below it. Now it works out how the robot has to sway from where the feet of each group are. That covers a
   trot, a pace, one leg at a time and two legs, and each goes at the speed that it should, to 0.02 m/s.
-- The G1 of Unitree, with 29 joints and 33 kg, walks in MuJoCo with its own sensors only. With a delay, an unknown load, rough ground and friction in its joints, it survives 237 of 240 shoves of 90 to 180 N.
+- The G1 of Unitree, with 29 joints and 33 kg, walks in MuJoCo with its own sensors only. With a delay, an unknown load, rough ground and friction in its joints, it survives 236 of 240 shoves of 90 to 180 N.
 - **The robot with four legs got better, too,** without any new number: 29 of 30 shoves with 240 N instead of 14.
 - `Touch` feels which feet stand, from the torques of the motors. `Sense::see` takes a place and a heading from outside.
-- The chip with 168 MHz is too slow for the humanoid: all parts together take up to 19 ms for a step, and it needs one every 2 ms. A PC takes less than 0.1 ms. For the robot with four legs, nothing changed.
+- **Its arms and legs are solid, and it knows that.** At first, they went through each other in the simulation, and in 14 % of a run a hand was inside a hip. With the published shapes, they stop each other.
+  `Limbs` keeps them apart before that. In 18 runs with shoves of 180 N, nothing touches, and in 2 of 18 with 240 N something does for a moment. It is for any robot, also for two arms.
+- The chip with 168 MHz is too slow for the humanoid: all parts together take up to 23 ms for a step, and it needs one every 2 ms. A PC takes about 0.1 ms. For the robot with four legs, nothing changed.
 
 Again, each fall showed something that was wrong for all robots:
 

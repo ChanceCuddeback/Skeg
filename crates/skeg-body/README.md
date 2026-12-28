@@ -97,6 +97,22 @@ center of mass, with `with_center`.
 
 It has to be told which feet stand. That is what `Walk` is for.
 
+### Keeping arms and legs apart
+
+`WholeBody` knows the ends of each joint, but not that two hands cannot be at the same place. `Limbs` does. Say which shape each part of your robot has, as a rod with round ends
+(a capsule), and which of them could meet. It finds how far apart they are, and how much each of them may still speed up towards the other so that they stop in time. `WholeBody::step_within` keeps
+to that:
+
+```text
+let bounds = limbs.bounds::<JOINTS, 16>(control.robot(), &state);
+let effort = control.step_within::<16, C>(&state, &aim, &bounds);
+```
+
+Here `C` is the number of limits of your `WholeBody`, and 16 more. It only looks at the 16 pairs that have the least time left. That is what counts, and not which are closest: a hand that rests
+at a hip is close, but one that swings at it is urgent. These limits give way if nothing else helps, because a robot that touches itself is better off than one that has no torques at all.
+
+It works for any robot, also for two arms on one table. Nothing plans a way around: a hand that wants to go through a hip stops in front of it.
+
 ### Taking steps, on any number of legs
 
 `Walk` decides when a robot takes a step and where to, and `WholeBody` finds the torques for that. You say how fast it should go and turn, and which feet touch the ground. If nobody
@@ -117,8 +133,8 @@ shoves them for 0.1 s. 120 N make the first one 1 m/s faster, and 330 N the seco
 | four legs, stands, and may not step | 15 | 6 | 0 | | | | |
 | four legs, stands, and `Walk` may step | | | 15 | 15 | 14 | 15 | 6 |
 | four legs, trots | | | 15 | 15 | 15 | 14 | 7 |
-| humanoid, stands | | | 15 | 15 | 15 | 13 | 15 |
-| humanoid, walks | | | 15 | 15 | 15 | 14 | 15 |
+| humanoid, stands | | | 15 | 15 | 15 | 15 | 15 |
+| humanoid, walks | | | 15 | 15 | 15 | 15 | 15 |
 
 And of 60, with a delay of 2 ms, 2 kg that they do not know about, and plates of up to 2 cm on the ground (`python py/mujoco_legs.py --table`):
 
@@ -126,10 +142,12 @@ And of 60, with a delay of 2 ms, 2 kg that they do not know about, and plates of
 |---|---|---|---|---|
 | four legs, somebody tells it its state, with noise | 60 | 60 | 60 | 59 |
 | four legs, only its own sensors | 60 | 60 | 60 | 60 |
-| humanoid, somebody tells it its state, with noise | 60 | 59 | 58 | 58 |
-| humanoid, only its own sensors | 60 | 59 | 59 | 59 |
+| humanoid, somebody tells it its state, with noise | 60 | 59 | 59 | 60 |
+| humanoid, only its own sensors | 60 | 60 | 58 | 58 |
 | four legs, also without switches in its feet | 59 | 60 | 57 | 54 |
-| humanoid, also without switches in its feet | 23 | 24 | 27 | 21 |
+| humanoid, also without switches in its feet | 27 | 28 | 25 | 25 |
+
+Arms and legs are solid there. Those of the humanoid have their published shapes, and `Limbs` keeps them apart.
 
 ### Knowing where it is
 
@@ -148,7 +166,7 @@ bit by bit, so noise in it hardly shakes the robot.
 Without switches in its feet, a robot can still feel which of them stand. `Touch` knows how heavy the robot is, how it speeds up and what its motors do, so what is missing has to come from the
 ground. On a simple floor, it is off by 3 N of 118 N for the robot with four legs, and wrong about a foot 3 % of the time.
 
-**That is enough for four legs, but not yet for two.** On flat ground, the humanoid survives 27 of 30 shoves of 120 N with it, but on plates and with a load less than half, as you can see above. A robot
+**That is enough for four legs, but not yet for two.** On flat ground, the humanoid survives 23 of 30 shoves of 120 N with it, but on plates and with a load less than half, as you can see above. A robot
 with two legs has no other foot that helps if it notices one too late. So give it a sensor in each foot.
 
 ## One interface for all robots
@@ -186,8 +204,8 @@ In `f32`, on an emulated Cortex-M4F at 168 MHz. A real chip is a bit slower, bec
 | `Sense::step`, with two and with four feet on the ground | | 0.6 and 1.0 |
 | `Touch::step` | | 0.3 |
 
-The humanoid with 29 joints is too much for that chip: `Walk` and `WholeBody` take 13 ms typically and 16 ms at most, `Sense` 1.1 to 1.8 ms and `Touch` 1.5 ms. On a PC, `WholeBody` needs 0.04 to
-0.07 ms for it, so the computer of a real one has time to spare.
+The humanoid with 29 joints is too much for that chip: `Walk`, `Limbs` and `WholeBody` take 16 ms typically and 20 ms at most, `Sense` 1.1 to 1.8 ms and `Touch` 1.5 ms. `Limbs` alone is 2.9 ms
+of that, for 90 pairs. On a PC, `Limbs` and `WholeBody` need 0.09 to 0.13 ms for it, so the computer of a real one has time to spare.
 
 The longer times are for a program with both robots, because the compiler then shares code between them. And for the UR5e:
 
@@ -201,8 +219,8 @@ The longer times are for a program with both robots, because the compiler then s
 - **No friction.** It is in the joints of every real robot, and often the largest error.
 - **`Follow` knows no limits** of positions, speeds or torques. For those, there is `skeg::safety`. `WholeBody` knows positions and torques.
 - **It cannot run or climb.** `Walk` always has some feet on the ground, and it expects that this is about level. Plates of 2 cm are fine.
-- **`Walk` keeps still what does not walk.** Arms help with the balance, but only because `WholeBody` finds that this is best at the moment. Nothing plans ahead with them, and nothing keeps
-  arms and legs from hitting each other.
+- **`Walk` keeps still what does not walk.** Arms help with the balance, but only because `WholeBody` finds that this is best at the moment. Nothing plans ahead with them.
+- **`Limbs` cannot always stop in time.** After hard shoves of 240 N and more, the arms of the humanoid sometimes still touch its body for a moment. It also does not feel that they touch.
 - **`Sense` does not see the room.** Its place, its height and which way it looks drift: in a minute with 14 shoves, its height by 10 cm, and its place by 4 cm. For a goal in the room, somebody
   has to tell it with `Sense::see`. It has to start while the robot stands still, and it expects level ground if feet are round.
 - **No simulation of contact.** `Floating::step` lets robots fall through the floor, unless you say how the floor pushes. For that, we use `MuJoCo`.

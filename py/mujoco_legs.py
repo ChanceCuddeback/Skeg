@@ -1,7 +1,7 @@
 """A robot with four legs and a humanoid in MuJoCo, steered by `skeg-body`.
 
 `cargo run --release -p ua-legs --bin in_mujoco` is the controller. It runs in `f32`, 500 times per second. MuJoCo simulates the robot with friction and round feet,
-and somebody pushes it. The controller does not know that.
+and somebody pushes it. The controller does not know that. Arms and legs are solid: those of the humanoid have their published shapes (`g1_shapes.txt`, from `g1_links.py`).
 
     pip install mujoco numpy
     cargo build --release -p ua-legs
@@ -10,7 +10,7 @@ and somebody pushes it. The controller does not know that.
 
 Writes runs to `examples/ua-legs/tests/reference`: it stands (`stand.txt`), it walks (`trot.txt`), and a humanoid does (`walk.txt`). Tests and the examples `four_legs`, `trot`, `alone` and
 `humanoid` read them. With `--table`, it only
-counts how many shoves it survives, which takes a few minutes.
+counts how many shoves it survives. For the robot with four legs, that takes a few minutes, and for the humanoid half an hour. `--table humanoid` counts only those.
 """
 import subprocess
 import sys
