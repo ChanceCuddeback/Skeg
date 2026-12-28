@@ -17,6 +17,7 @@ assert_eq!(heater.step(&reading, Elapsed::START), Some(20.0));
 ```
 
 > **Status:** early. The API will change, and it has not run on real hardware yet.
+> What comes next is in the [roadmap](https://github.com/ChanceCuddeback/Skeg/blob/main/ROADMAP.md).
 
 ## What belongs in here
 

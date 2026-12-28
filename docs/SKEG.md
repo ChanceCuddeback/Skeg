@@ -1,6 +1,6 @@
 # Why there are two libraries
 
-December 2026. How the control and estimation code is divided, and why.
+December 2026. How the control and estimation code is divided, and why. What it is all for is in [VISION.md](VISION.md).
 
 ## The goal
 
@@ -216,6 +216,4 @@ The solver itself would not change. What it varies are inputs and pushes, and th
 
 ## Later
 
-- A bias for each sensor as part of the filter.
-- What else OpEn has: writing a problem in Python and getting the Rust code for it.
-- Measurements on a real chip.
+This list is part of the [roadmap](../ROADMAP.md) now.

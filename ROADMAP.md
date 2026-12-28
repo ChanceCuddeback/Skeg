@@ -1,0 +1,307 @@
+# Roadmap
+
+What we want to add next, in which order, and how we will know that it works.
+
+## The idea
+
+A controller that was designed on a computer should run on a small chip without being written again, and you should
+know before that what it costs and how much it survives. Most of the algorithms are there. What is missing is
+mostly around them: proof of what the docs promise, a straight way from a design to a chip, and names that people
+find. [`docs/VISION.md`](docs/VISION.md) says what all of this is for.
+
+Rules that apply to every step:
+
+- **Claims are bounds or tested statistics.** A number in the docs has a test or a measurement behind it, with its
+  conditions.
+- **Everything runs on a host.** We have no boards. So no step needs one, and nothing may claim to have run on one.
+  Tests on a computer, builds for four kinds of chips and an emulator have to do.
+- **Pay for what you use.** No heap, no `unsafe`, and no cost for what is left out.
+- **Mistakes before features.** Where the code does less than its docs say, that comes first.
+
+## Where we are
+
+Version 0.1.1. Done:
+
+- **`skeg`:** PID, state feedback and LQG, Kalman filters (also extended, unscented, and for orientations),
+  learning of noise, sensor health, Butterworth filters, MPC in five ways (PANOC, two for linear models, iterative
+  LQR, sampling), tubes against gusts, moving horizon estimation, small least-squares problems, a safety filter,
+  allocation, tables, regions and funnels, tuning by trial, extremum seeking, and design for sampled systems.
+- **`skeg-body` and `skeg-ur`:** arms, robots with a free base, whole-body control, steps, and an estimate from a
+  robot's own sensors. In MuJoCo, a robot with four legs and a humanoid walk with it. A UR5e has its numbers.
+- **`skeg-lab`:** the toolbox, and a comparison of `skeg` with it in
+  [`tests/chip.rs`](crates/skeg-lab/tests/chip.rs).
+- **CI:** tests, lints and docs, and builds for Cortex-M0, Cortex-M4F, Cortex-M33 and RISC-V.
+
+Clock cycles have been counted on an emulated Cortex-M4F. **Nothing has run on real hardware.**
+
+## Step 1: do what the docs say
+
+**Problem.** A review found places where the code does less than its docs promise, or where the docs promise too
+little to be safe.
+
+- **`design::lqr` accepts costs that are not valid.** It promises `NoSolution` if `error` is not symmetric or is
+  negative, but it never looks. A copy of its loop in NumPy gave a stabilizing gain for `diag(1, -0.5)`, and an
+  asymmetric cost became the average with its transpose, without a word. `steady_kalman` has the same gap for
+  `drift`. `skeg_lab_optimal::lqr` refuses asymmetric costs, but not negative ones either.
+- **The integral of a `Pid` has no limit of its own.** It only stops growing towards a limit that the output is
+  already at. If the proportional or derivative part holds the output at the opposite limit, the integral goes on
+  growing.
+- **A `Pid` cannot be told what really happened.** If something else takes over, such as a person or a second
+  controller behind it, its integral does not know. And there is no input for a command that is known in advance
+  (feedforward).
+- **Bad numbers panic.** `Pid::new` and `set_gains`, `StateFeedback::with_limit`, `butterworth`,
+  `ExtremumSeeker::new`, `Health::new` and `Mpc::new` do, as documented. That is fine for constants, but not for a
+  gain that arrives over a cable. Some newer constructors return an error already, such as those of `LinearMpc`,
+  `ExactMpc` and `Tube`.
+
+**What we add**
+
+- A check of both matrices in `lqr` and `steady_kalman`, with a tolerance for rounding, and in
+  `skeg_lab_optimal::lqr` as well.
+- Limits for the integral of a `Pid`, a way to tell it the command that was applied, so that it takes over without
+  a jump (tracking, or bumpless transfer), and a feedforward input.
+- A `try_` variant that returns an error for each of these constructors and setters. The ones that panic stay, and
+  call it.
+
+**Done when**
+
+- Random asymmetric and negative costs all give `NoSolution`, and costs that are 0 in some directions still work.
+- In a test, the integral stays within its limits for any sequence of inputs, also while a large derivative holds
+  the output at the other end.
+- After ten seconds of manual control, the first command of the `Pid` differs from the last manual one by no more
+  than what the present error calls for.
+- Every `try_` variant has a test with NaN, infinity and numbers out of range, and none panics.
+
+## Step 2: evidence without hardware
+
+**Problem.** [`tools/on-chip`](tools/on-chip) counts cycles on an emulated Cortex-M4F, but only if somebody starts
+it. CI does not even build it, so a change can make a controller twice as slow unnoticed. It has scenes for
+planners, the safety filter and robots, but none for a plain `Pid`, `Lqg`, `Kalman` or `Ukf`, or for `Mhe`. It
+measures neither stack nor flash. And some costs are easy to see in the code:
+
+- `LinearMotion::step` works out its series again for every reading, and `RootEstimate::moved` the root of the
+  noise, also if the time step never changes.
+- A `RootEstimate` keeps the covariance next to its root and computes it again after each step, whether anybody
+  reads it or not.
+- `Lqg::step` copies its whole state each time, only to be able to go back.
+- Solvers are `Copy`. An `ExactMpc` for 12 states, 4 inputs and 20 steps has 69 kB, and one careless line copies it
+  onto the stack.
+- Some copies are part of the interface. `Controller::state` returns all that a controller remembers by value, and
+  `plan` a whole plan. A solver is built on the stack and then moved to where it stays.
+
+**What we add**
+
+- Scenes for the basic controllers and filters.
+- A budget for each scene: cycles at most, stack at most, and bytes kept. For flash, a build with just that scene,
+  because scenes in one program share code.
+- A CI job that runs them and fails if a budget is broken.
+- Then the savings, one by one, each with its count before and after: reuse for equal time steps, a covariance on
+  demand, no copy in `Lqg`.
+- Solvers that are `Clone` and no longer `Copy`, see below.
+- A way to save what a controller remembers into memory that the caller has, next to the one that returns it.
+- A way to build a solver where it stays, such as in a `static`, without it passing over the stack. Where a
+  constructor has to compute, that can be an empty solver that is filled in place.
+
+**Decided: solvers are not `Copy`.** `Mpc`, `Mhe`, `Ilqr`, `LinearMpc`, `ExactMpc`, `TubeMpc`, `SamplingMpc`,
+`SafetyFilter`, `Panoc` and `Optimizer` keep `Clone` and lose `Copy`. What is a value keeps it: gains, estimates,
+verdicts, sets, plans, a `Tube`, and what `Manifold`, `Number` and `Shared` ask for. The filters are small and keep
+it for now.
+
+- **It costs little.** `Copy` makes nothing faster, because a move copies the same bytes. About 14 tests copy a
+  solver to compare two runs, and write `.clone()` then. Surf only asks for a `Controller`.
+- **It catches mistakes.** A second solver by accident compiles without a word now. Without `Copy`, the compiler
+  says that the first one was moved. The danger is not time but a stack that is too small.
+- **It keeps doors open.** A type that is `Copy` can never hold memory that it borrows from the caller, a flag that
+  an interrupt can set to stop it, a list that grows, or anything that cleans up after itself. Taking `Copy` away
+  later breaks programs, and giving it back never does.
+
+**Done when**
+
+- A pull request that makes a scene more expensive than its budget fails, and we have seen that happen on purpose.
+- The size of `Mpc`, `Mhe`, `ExactMpc` and the filters is pinned in tests.
+- A test shows that no solver is `Copy`, and the tests that compared two copies still pass with `.clone()`.
+- On the emulated chip, building the largest solver of the scenes and saving what it remembers stay below a stated
+  number of bytes of stack.
+- The README of `skeg` has a table with cycles, stack and flash for each controller, and says how it was made.
+- Reusing the work for equal time steps gives the same results, down to the last bit.
+
+**What that shows, and what not.** The count of instructions is exact. Cycles come from ARM's table for each
+instruction. Waiting for flash memory and interrupts are missing, so a real chip is slower. It says nothing about
+sensors, actuators or electrical noise.
+
+**Real boards: not planned, but welcome.** We do not have any. If you do, run a scene and compare its cycles with
+ours. A pull request with the numbers, the chip, its clock rate and the version of the compiler is a great help. No
+step waits for it.
+
+## Step 3: checks that run by themselves
+
+**Problem.** The manifests promise Rust 1.85, 1.89 or 1.95, depending on the package, but CI only uses the pinned
+1.96. The 61 tests that need Python or data sets are ignored, so they run only if somebody remembers. Many tests
+feed NaN to one controller, but nothing tries all controllers with all kinds of nonsense. And `pixi run ci` leaves
+out more than the builds for chips: the tests with other features and the `cart_pole` example.
+
+**What we add**
+
+- A job for the oldest supported Rust, for each group of packages.
+- A job once a week that runs `pixi run test-ref`, and one that computes stored answers again where the scripts can
+  (`--check`).
+- Property tests: any sequence of inputs, with NaN, infinities and times that make no sense, for every
+  `Controller`.
+- The missing checks in `pixi run ci`.
+
+**Done when**
+
+- A feature that is newer than the promised Rust fails in CI.
+- The weekly job is green, or its failure is an open issue.
+- For every `Controller`, an input that is refused leaves the state as it was, bit for bit. Where one is documented
+  to move on, such as a `Kalman` that gets NaN, that is tested instead.
+
+## Step 4: no error that stays
+
+**Problem.** If something pushes all the time, or a sensor is always a bit off, `StateFeedback` and `Lqg` settle
+next to the target and not at it. `LinearMpc` and `ExactMpc` can count with a constant push (`set_drift`), but
+somebody has to know it. The filters treat errors as random. You can add an offset to the state by hand, but
+nothing helps with that. `learn` does not help either: it learns how large noise is, not an error that lasts.
+
+**What we add**
+
+- Integral action for `StateFeedback` and `Lqg` that stops at the limits, with a design in `design`.
+- An offset for each sensor and a constant push as ready-made parts of the filter, and an error if the sensors
+  cannot tell them apart (observability).
+- The estimated push goes into `set_drift`, so that a planner has no error either (offset-free MPC).
+
+**Done when**
+
+- A cart with an unknown constant push and a wrong mass stops at the target, up to a stated tolerance, with each of
+  the three.
+- Offsets are found within the uncertainty that the filter claims, in as many of 1000 simulations as it should be.
+- An offset that no sensor can reveal is refused, and not made up.
+- After a long time at its limit, it overshoots no more than a stated bound.
+
+## Step 5: from a design to a chip
+
+**Problem.** The way from the lab to a chip has gaps.
+
+- **Handing over.** `skeg_lab::chip` moves matrices and polynomials. Which sample time and which model a gain
+  belongs to is up to your memory. `skeg_lab_optimal::dp::rust_source` writes a table as Rust code, but nothing
+  does that for gains.
+- **Checking.** `skeg_lab_optimal::lqr::dlqr` is checked against Drake and SciPy, and against `design::lqr` for one
+  system. But both use the same algorithm, and `skeg-lab-control` designs only in continuous time.
+  `design::steady_kalman` is only compared with a textbook recursion and with the continuous filter for very short
+  steps.
+- **Margins.** `skeg_lab_control::margins` works for any function of a frequency, but nothing puts the sampled loop
+  of a real design together for it, and it does not say how much delay is too much.
+- **Delay.** An `Lqg` believes that a command acts from the time of the reading. If computing takes most of a step,
+  that is wrong.
+
+**What we add**
+
+- Sampled Riccati, LQR and Kalman design in `skeg-lab-control`, by another algorithm than the one in `skeg`, with
+  answers from SciPy.
+- A design as one thing: gain, sample time, limits, and a fingerprint of the model. It can be written as Rust
+  `const`s, so a chip never has to design anything in `f64` when it starts.
+- A report for the sampled loop: how much more or less gain, how much phase and how much delay it survives, and how
+  much it amplifies errors at worst (sensitivity peak). For an LQG it matters most, because that has no guaranteed
+  margins.
+- A model of a command that acts one step later, as an option of `Lqg`.
+
+**Done when**
+
+- For 100 random systems, `skeg::design`, the lab and SciPy agree on LQR and Kalman gains to a stated tolerance.
+- The generated code compiles for all four chip targets in CI, and gives the same commands as the design on a
+  computer.
+- Using a design with another sample time or model than it was made for is an error, and there is a test for it.
+- The margins are confirmed by simulation: just within them it settles, and just beyond it does not. A test can
+  fail if a margin shrinks.
+- With a delay of one step, an `Lqg` that knows about it does better than one that does not, in a simulation with
+  known truth.
+
+## Step 6: an interface to build on
+
+**Problem.** Some names and types will hurt more, the later we change them.
+
+- `Controller` is also what filters and `Health` implement. The output of `Health` is an option, so its `step`
+  returns `Option<Option<Report>>`.
+- `None` does not say what was wrong: the time, the input, or a computation that failed.
+- States that were saved by 0.1.0 cannot be read by 0.1.1, and nothing in the bytes says which version they are
+  from. There is no changelog.
+- All crates share one version, so a new kind of plot in the lab would be a new version of `skeg`.
+- [Surf](https://github.com/ChanceCuddeback/Surf) depends on a bare git revision, which says nothing about what
+  changed since the last one.
+
+**What we add**
+
+- A name for the trait that fits all that implement it, and a reason instead of `None`.
+- A number for the format of each saved state, and a `CHANGELOG.md` with every change of one.
+- Versions for `skeg`, `skeg-body` and `skeg-ur` that do not follow those of the lab.
+- A git tag for each version. Skeg stays a git dependency, and Surf pins a tag.
+
+**Done when**
+
+- Every refused input in the tests says why, and the enum of reasons can grow.
+- Bytes from another format are refused with an error, and never read as something else.
+- Every tag has an entry in the changelog, and the version in the manifests matches it.
+- Surf builds with the tagged version, and its recordings of the present format either replay to the same bits or
+  are refused.
+
+## Step 7: a toolbox, not a course
+
+**Problem.** The lab grew along books, and its names still show it: packages such as `ch07-dynamics`, `sb04-dp` and
+`ua-lqr`, scripts such as `py/ch09_reference.py`, and comments that cite sections and figures. Without the book,
+`CartPendulum::book_linear_model`, `ch12_interp::book_gappy` or `chapter7_tests` say little.
+
+1. Rename the example packages, their folders in `output/` and the scripts in `py/` by topic.
+2. Say in comments and docs what an algorithm does, and not which section it is from. References to papers stay,
+   because they help to understand it.
+3. Rename what needs a book to make sense. `book_linear_model` differs from the exact one in one sign, so it may
+   only be needed in a test.
+4. Decide about the submodule `reference/databook_python`: which data sets do examples and tests still need, and
+   can they come from somewhere smaller? The same for `docs/ORIGINS.md`.
+5. Decide which crates are on by default in `skeg-lab`. Now all 14 features are, also `plot` and `nn`, which a
+   control design does not need.
+
+**Done when**
+
+- A search for chapters, sections and figures of the books finds nothing in `crates/`, `examples/` and `py/`.
+- `cargo test --workspace` and `pixi run test-ref` pass as before, with the same number of tests.
+- Every command in the README works with the new names.
+
+## Step 8: docs that lead somewhere
+
+**Problem.** Skeg uses plain names. That helps beginners, but somebody who looks for `NIS` or `dare` has to guess.
+`skeg` has 21 aliases for the search in the docs. And there is a lot about each part, but little about the way from
+one to the next.
+
+**What we add**
+
+- A glossary: the name in Skeg, in textbooks, in MATLAB and in python-control. For example, `Verdict::surprise` is
+  the NIS (normalized innovation squared), and `Sampled::transition` and `input` are `A` and `B`. The same terms
+  become aliases (`#[doc(alias)]`).
+- A guide to tuning: where to start with a PID, an LQR and a Kalman filter, and what the numbers of `health` say
+  about it.
+- A walk from a model to a program: write down how something moves, design, test it on a computer, count its cycles
+  on the emulated chip.
+- [`docs/SKEG.md`](docs/SKEG.md) as records with a date, one for each decision, and the measurements on a page of
+  their own.
+
+**Done when**
+
+- Searching the docs for each term in the glossary finds the item.
+- The code of the walk is compiled and run in CI, including its part for the emulated chip.
+- Every measurement in the docs says how to repeat it.
+
+## Longer term
+
+- **Orientations in `Mpc` and `Mhe`.** The design is in
+  [`docs/SKEG.md`](docs/SKEG.md#orientations-in-the-optimizer).
+- **Problems written in Python** that become Rust code, as in OpEn. The solver would not have to change.
+- **Robots with many joints.** [`docs/MULTIBODY.md`](docs/MULTIBODY.md#what-to-do-next) has its own order: slopes
+  in closed form, rougher ground, contact on a computer.
+
+## Not planned
+
+- Measurements on real hardware by ourselves, see [step 2](#step-2-evidence-without-hardware).
+- Models of particular machines, drivers for sensors, clocks and data flow. Those belong into your project, into a
+  library for them, or into Surf.
+- A release on crates.io. Skeg is used as a git dependency.
+- A certified safety system.
