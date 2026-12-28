@@ -7,7 +7,7 @@ use skeg::{
     real::{Real, all_finite, real},
 };
 
-use crate::{Floating, Foot, Spot, State, Terrain, Whole, small::Factors};
+use crate::{Effort, Floating, Foot, Spot, State, Terrain, Whole, small::Factors};
 
 /// What a [`Feel`] has to know in each step.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -18,10 +18,13 @@ pub struct Trodden<S: Real, const N: usize, const F: usize> {
     pub touching: [bool; F],
     /// Which feet should stand, such as those that do in the last [`Aim`](crate::Aim).
     pub planned: [bool; F],
-    /// How the ground pushes each foot, in the axes of the room, in N. What it should do is good enough: [`Effort::pushes`](crate::Effort::pushes) of the last step.
+    /// What the robot did in the last step. `None` in the first one.
+    pub effort: Option<Effort<S, N, F>>,
+    /// How the ground really pushed each foot since then, in the axes of the room, in N: from sensors, or from a [`Touch`](crate::Touch). That tells it in the axes of the base.
     pub pushes: [Vector3<S>; F],
-    /// How the robot should have sped up since the last step: [`Effort::accelerations`](crate::Effort::accelerations).
-    pub speeding: Whole<S, N>,
+    /// By how much somebody corrected the speed of the robot since then, because its feet should not move: [`Sense::corrected`](crate::Sense::corrected). Otherwise, a foot that slides
+    /// would look as if the robot moved instead. 0 if somebody else tells the state.
+    pub corrected: Vector3<S>,
 }
 
 /// What a [`Feel`] says about all of the ground around. Ask it for a [`Spot`] to know how high and how steep it is.
@@ -56,10 +59,12 @@ const SETTLES: f64 = 0.05;
 const BLINK: f64 = 0.02;
 /// How long it takes it amiss that a foot slid, in s.
 const FORGETS: f64 = 0.05;
+/// If the ground pushes a foot sideways by this part of its load less than it should, that foot slides.
+const MISSING: f64 = 0.04;
 /// A foot that carries less than this part of the robot says nothing about friction.
 const LIGHT: f64 = 0.1;
 /// If a foot slides, this part of what it pushed sideways may be fine.
-const SAFE: f64 = 0.8;
+const SAFE: f64 = 0.9;
 /// By which part it believes in more after 1 s in which its feet did all that they may, and held.
 const BOLDER: f64 = 0.1;
 /// After so much time on the ground, a foot does not sink in any more, in s.
@@ -123,13 +128,12 @@ struct Sole<S: Real> {
     plane: Option<Plane<S>>,
     /// For how long it has been standing, in s. `None` if it does not.
     since: Option<S>,
-    /// How fast it slides, as a mean over a short time.
-    slides: Vector3<S>,
-    /// How fast it should be if the ground did what it should, and how much faster it is, as a mean over a short time.
+    /// How the ground should push it, and how it does, as means over a short time.
+    wanted: Vector3<S>,
+    pushes: Vector3<S>,
+    /// How fast it should be if the ground pushed as it should, and how much faster it is, as a mean over a short time.
     should: Vector3<S>,
     faster: Vector3<S>,
-    /// How much it pushes sideways for each N against the ground, as a mean over the same time.
-    pushes: S,
     /// How much deeper it is than when it came down, and the deepest that it was, in m.
     deep: [S; 2],
 }
@@ -173,10 +177,10 @@ impl<S: Real, const N: usize, const F: usize> Feel<S, N, F> {
         let sole = Sole {
             plane: None,
             since: None,
-            slides: Vector3::zeros(),
+            wanted: Vector3::zeros(),
             should: Vector3::zeros(),
             faster: Vector3::zeros(),
-            pushes: zero,
+            pushes: Vector3::zeros(),
             deep: [zero; 2],
         };
         Self {
@@ -244,8 +248,9 @@ impl<S: Real, const N: usize, const F: usize> Controller for Feel<S, N, F> {
             state,
             touching,
             planned,
+            effort,
             pushes,
-            speeding,
+            corrected,
         } = trodden;
         let points = self
             .feet
@@ -253,7 +258,24 @@ impl<S: Real, const N: usize, const F: usize> Controller for Feel<S, N, F> {
         let is_fine = points
             .iter()
             .all(|(place, speed)| all_finite(place) && all_finite(speed))
-            && pushes.iter().all(all_finite);
+            && pushes.iter().chain([corrected]).all(all_finite)
+            && effort.iter().all(|effort| {
+                let Whole {
+                    moving,
+                    turning,
+                    joints,
+                } = &effort.accelerations;
+                effort
+                    .pushes
+                    .iter()
+                    .chain([moving, turning])
+                    .all(all_finite)
+                    && all_finite(joints)
+            });
+        let (wanted, speeding) = effort.as_ref().map_or_else(
+            || (pushes, Whole::zeros()),
+            |effort| (&effort.pushes, effort.accelerations),
+        );
         if !time.is_valid() || !is_fine {
             return None;
         }
@@ -261,7 +283,7 @@ impl<S: Real, const N: usize, const F: usize> Controller for Feel<S, N, F> {
         let part = |seconds: f64| dt / (real::<S>(seconds) + dt);
         let weight = self.robot.total_mass() * self.robot.tree().gravity().norm();
         let mut memory = self.memory;
-        let (mut slid, mut held) = (None::<S>, false);
+        let (mut slid, mut held, mut proven) = (None::<S>, false, S::zero());
         for f in (0..F).filter(|f| self.is_first(*f)) {
             let on = || {
                 (0..F).filter(|g| {
@@ -284,7 +306,8 @@ impl<S: Real, const N: usize, const F: usize> Controller for Feel<S, N, F> {
                     || Plane::nothing(middle),
                     |plane| plane.at(&middle, guess.bends),
                 ));
-                (sole.slides, sole.pushes) = (Vector3::zeros(), S::zero());
+                (sole.wanted, sole.pushes) = (Vector3::zeros(), Vector3::zeros());
+                sole.faster = Vector3::zeros();
                 sole.deep = [S::zero(); 2];
             }
             let Some(plane) = sole.plane.as_mut() else {
@@ -311,23 +334,25 @@ impl<S: Real, const N: usize, const F: usize> Controller for Feel<S, N, F> {
                 .spot(&place, guess)
                 .map_or_else(Vector3::z, |spot| spot.up);
 
-            // How it moves where it carries most. If it tips, it turns about that place.
+            // How the ground pushes it, and how it should.
             let sole = &mut memory.soles[f];
-            let load = |g: usize| FloatCore::max(pushes[g].dot(&up), S::zero());
-            let carries = on().fold(S::zero(), |sum, g| sum + load(g));
-            if carries < weight * real(LIGHT) {
-                continue;
+            let share = part(BLINK);
+            for (mean, pushes) in [(&mut sole.wanted, wanted), (&mut sole.pushes, pushes)] {
+                let push = on().fold(Vector3::zeros(), |sum, g| sum + pushes[g]);
+                *mean += (push - *mean) * share;
             }
-            let push = on().fold(Vector3::zeros(), |sum, g| sum + pushes[g]);
+            // How it moves, and how it should. Its middle does not move along the ground if it tips.
             let mean = |sum: Vector3<S>| sum / real::<S>(count as f64);
             let speed = mean(on().fold(Vector3::zeros(), |sum, g| sum + points[g].1));
             let at = mean(on().fold(Vector3::zeros(), |sum, g| sum + self.feet[g].at));
-            let change = self
-                .robot
-                .speeding_point(state, speeding, self.feet[f].link, &at);
+            let link = self.feet[f].link;
             if before == S::zero() {
                 sole.should = speed;
             }
+            sole.should += self.robot.speeding_point(state, &speeding, link, &at) * dt + corrected;
+            let off = speed - sole.should;
+            sole.should += off * part(FORGETS);
+            sole.faster += (off - sole.faster) * share;
             let sinks = speed.dot(&up);
             sole.deep[0] -= sinks * dt;
             sole.deep[1] = FloatCore::max(sole.deep[1], sole.deep[0]);
@@ -339,25 +364,26 @@ impl<S: Real, const N: usize, const F: usize> Controller for Feel<S, N, F> {
                     (spread + off * off * real(LEARN)) * real(1.0 - LEARN),
                 );
             }
-            let share = part(BLINK);
-            let level = |x: Vector3<S>| x - up * x.dot(&up);
-            sole.should += change * dt;
-            let off = speed - sole.should;
-            sole.should += off * part(FORGETS);
-            sole.faster += (level(off) - sole.faster) * share;
-            sole.slides += (level(speed) - sole.slides) * share;
-            let aside = level(push).norm() / carries;
-            sole.pushes += (aside - sole.pushes) * share;
-            let fast = sole.slides.norm();
-            if fast > guess.slip && sole.faster.dot(&sole.slides) > guess.slip * fast {
-                slid = Some(slid.map_or(sole.pushes, |slid| FloatCore::min(slid, sole.pushes)));
-                // From here on, it has to show that this is still too much.
-                sole.should = speed;
-                sole.faster = Vector3::zeros();
-            } else if fast < guess.slip * real(0.5) {
-                // Along the corners of the cone, it may push 1.4 times as much as along its sides.
-                held |= sole.pushes > memory.footing.friction * real(0.7);
+            let carries = sole.pushes.dot(&up);
+            if carries < weight * real(LIGHT) {
+                continue;
             }
+            // Both along the ground, for each N against it.
+            let level = |x: Vector3<S>| (x - up * x.dot(&up)) / carries;
+            let (wants, gets) = (level(sole.wanted), level(sole.pushes));
+            let used = gets.norm();
+            // A foot that holds gets what it wants. If it does not, it slides, and then the ground pushes just as much as friction allows.
+            let is_missing = wants.norm() - used > real(MISSING);
+            if is_missing && -sole.faster.dot(&wants) > guess.slip * wants.norm() {
+                slid = Some(slid.map_or(used, |slid| FloatCore::min(slid, used)));
+                // From here on, it has to show that this is still too much.
+                (sole.should, sole.faster) = (speed, Vector3::zeros());
+            } else {
+                // Along the corners of the cone, it may push 1.4 times as much as along its sides.
+                held |= used > memory.footing.friction * real(0.7);
+            }
+            proven = FloatCore::max(proven, used);
+            if false {}
         }
         let friction = &mut memory.footing.friction;
         if let Some(slid) = slid {
@@ -365,7 +391,10 @@ impl<S: Real, const N: usize, const F: usize> Controller for Feel<S, N, F> {
         } else if held {
             *friction += *friction * real::<S>(BOLDER) * dt;
         }
-        *friction = FloatCore::min(*friction, guess.friction);
+        *friction = FloatCore::min(
+            FloatCore::max(*friction, proven * real(SAFE)),
+            guess.friction,
+        );
         self.memory = memory;
         Some(memory.footing)
     }

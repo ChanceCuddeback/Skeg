@@ -18,7 +18,7 @@ use skeg::{
 };
 use skeg_body::{
     Aim, Effort, Feel, Felt, Floating, Foot, Footing, Joints, Pose, Seen, Sense, State, Step,
-    Strained, Terrain, Touch, Touched, Trodden, Walk, Whole, WholeBody, Wish,
+    Strained, Terrain, Touch, Trodden, Walk, Whole, WholeBody, Wish,
 };
 use ua_legs::{four_legs, g1};
 
@@ -103,7 +103,7 @@ impl<const N: usize, const F: usize> Machine<N, F> {
         self.describe();
         let mut last = None;
         let (mut torques, mut planned) = (SVector::zeros(), [true; F]);
-        let mut wanted = ([Vector3::zeros(); F], Whole::zeros());
+        let (mut last_effort, mut pushes) = (None, [Vector3::zeros(); F]);
         for line in stdin().lock().lines() {
             let numbers: Result<Vec<f32>, _> = line?.split_whitespace().map(str::parse).collect();
             let x = numbers.context("a number is not a number")?;
@@ -136,7 +136,7 @@ impl<const N: usize, const F: usize> Machine<N, F> {
                     standing: touching,
                 };
                 if let Some(touch) = touch.as_mut() {
-                    let Touched { standing, .. } = touch
+                    let touched = touch
                         .step(
                             &Strained {
                                 felt,
@@ -146,9 +146,14 @@ impl<const N: usize, const F: usize> Machine<N, F> {
                             time,
                         )
                         .context("it feels nonsense")?;
-                    (felt.standing, touching) = (standing, standing);
+                    pushes = touched.pushes;
+                    // Somebody who feels the ground also has switches in the feet.
+                    if feel.is_none() {
+                        (felt.standing, touching) = (touched.standing, touched.standing);
+                    }
                 }
                 state = sense.step(&felt, time).context("it feels nonsense")?;
+                pushes = pushes.map(|push| state.pose.turn * push);
             }
             // What the ground did when it wanted to push like in the last step.
             let mut footing = None;
@@ -157,8 +162,9 @@ impl<const N: usize, const F: usize> Machine<N, F> {
                     state,
                     touching,
                     planned,
-                    pushes: wanted.0,
-                    speeding: wanted.1,
+                    effort: last_effort,
+                    pushes,
+                    corrected: sense.as_ref().map_or_else(Vector3::zeros, Sense::corrected),
                 };
                 footing = Some(feel.step(&trodden, time).context("it feels nonsense")?);
             }
@@ -166,16 +172,16 @@ impl<const N: usize, const F: usize> Machine<N, F> {
             let aim =
                 aim(x[0], state, touching, feel.as_ref(), time).context("it makes no sense")?;
             let effort = effort(&state, &aim, friction).context("a state that makes no sense")?;
-            wanted = (effort.pushes, effort.accelerations);
+            last_effort = Some(effort);
             torques = effort.torques;
             planned = aim.feet.map(|step| matches!(step, Step::Stands(_)));
-            let pushes = effort.pushes.iter().flat_map(|push| push.iter().copied());
+            let answers = effort.pushes.iter().flat_map(|push| push.iter().copied());
             let turn = state.pose.turn;
             let answer = effort
                 .torques
                 .iter()
                 .copied()
-                .chain(pushes)
+                .chain(answers)
                 .chain([if effort.is_best { 1.0 } else { 0.0 }])
                 .chain(state.pose.place.iter().copied())
                 .chain([turn.w, turn.i, turn.j, turn.k])
@@ -258,7 +264,7 @@ fn main() -> anyhow::Result<()> {
         let (control, limbs) = (g1::control::<f32>(friction), g1::limbs());
         return robot.run(
             is_alone.then(g1::sense),
-            is_numb.then(g1::touch),
+            (is_numb || feels).then(g1::touch),
             feels.then(|| g1::feel(friction)),
             walks(g1::walk(), g1::stroll),
             |state, aim, friction| {
@@ -285,7 +291,7 @@ fn main() -> anyhow::Result<()> {
     let feel = feels.then(|| four_legs::feel(friction));
     let (sense, touch) = (
         is_alone.then(four_legs::sense),
-        is_numb.then(four_legs::touch),
+        (is_numb || feels).then(four_legs::touch),
     );
     if what == "trot" {
         robot.run(
