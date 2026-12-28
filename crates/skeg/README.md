@@ -17,6 +17,7 @@ assert_eq!(heater.step(&reading, Elapsed::START), Some(20.0));
 ```
 
 > **Status:** early. The API will change, and it has not run on real hardware yet.
+> What comes next is in the [roadmap](https://github.com/ChanceCuddeback/Skeg/blob/main/ROADMAP.md).
 
 ## What belongs in here
 
@@ -28,7 +29,7 @@ Math for control and estimation that fits any system. Nothing in here is about o
 - **No sensors.** Not their drivers, units or calibration, and no filter that only works with one kind.
 - **No clock and no data flow.** That is what a middleware is for.
 
-A model starts in the project that needs it. If a second one wants it as well, it is time for a library of models.
+A model starts in the project that needs it. If a second one wants it as well, it is time for a library of models. For robots with joints, there is [`skeg-body`](../skeg-body).
 
 ## What is in it
 
@@ -36,12 +37,24 @@ A model starts in the project that needs it. If a second one wants it as well, i
 |---|---|---|
 | `pid` | PID with limits, anti-windup and a smoothed derivative | you have one measurement, one actuator and no model |
 | `feedback` | state feedback (LQR) and LQG | you have a model |
+| `allocate` | shares out what you want among actuators with limits | several actuators do several things at once, such as the motors of a drone |
 | `kalman` | Kalman filter for several sensors at different rates, extended for nonlinear models, aware of your commands | you want to know what you cannot measure directly |
+| `learn` | learns how noisy each sensor is while a Kalman filter runs | you do not know the noise, or it changes, and do not want to tune it by hand |
 | `ukf` | unscented Kalman filter | the model is strongly curved, or you do not want to work out its derivatives |
 | `manifold` | makes `feedback`, `kalman` and `ukf` work for orientations and other states that are not vectors | something turns in space, or an angle goes all the way round |
 | `health` | notices sensors that drift, scatter or freeze | you run a `kalman` filter |
 | `filter` | Butterworth filters | readings come at a fixed rate, and a delay is fine |
 | `optimize` | model predictive control, moving horizon estimation, and a solver (PANOC) for any smooth problem with limits | something has limits that you must plan for or that you know about, and you have computing time. It works in small portions, so that it can run next to a loop with hard deadlines |
+| `optimize::exact` | the same as `optimize::linear`, but exactly and many times faster. Needs more memory | a plan has up to about 100 inputs and limited outputs in total |
+| `optimize::linear` | model predictive control for linear models, with nearly everything computed in advance | the model is linear, the cost is quadratic, and the plan is long or the limits have other shapes, such as the cones of friction and of a rocket engine |
+| `optimize::ilqr` | plans by solving an LQR around the last plan (iterative LQR). Hands out gains with each plan, for a fast loop in between | the model is smooth |
+| `optimize::tube` | leaves room for gusts at all limits, for each of the three above (tube MPC). For the two linear ones, it can also keep a backup, so that there is always a next plan | a limit must hold although something pushes, and you know how hard it can |
+| `optimize::squares` | finds the best numbers for a small least-squares problem with limits, exactly | the problem is different in every step, such as for the motors of a robot with legs |
+| `optimize::sampling` | plans by trying many variations (MPPI, CEM) | the cost has jumps, or you have no derivatives, and you have a lot of computing time |
+| `mesh` | a table over a grid, with values in between | `skeg-lab-optimal` found a policy or a cost by dynamic programming |
+| `region` | when to hand over from one controller to the next, by regions of attraction and funnels | you have several controllers that each work somewhere (LQR-trees) |
+| `safety` | lets any controller do what it wants as long as that is safe, and otherwise finds the closest command that is (control barrier and Lyapunov functions) | somebody or something steers that you do not trust fully, and you know the model |
+| `tune` | improves the numbers of a controller, trial by trial | you can repeat a task and measure how good it was |
 | `seek` | extremum seeking | you can measure how good it is, but not why |
 | `polynomial` | runs a model found with `SINDy` | `skeg-lab` found one in your data |
 | `design` | sampling, LQR and steady Kalman gains | you need the numbers for the above |

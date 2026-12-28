@@ -60,7 +60,7 @@ jobs:
       - run: cargo test -p skeg --no-default-features
       - run: cargo run --release -p skeg --example cart_pole
 
-  # Proves that `skeg` builds without `std`, for real chips. The names are those that Surf uses.
+  # Proves that `skeg`, `skeg-body` and `skeg-ur` build without `std`, for real chips. The names are those that Surf uses.
   embedded:
     name: embedded (${{ matrix.target }})
     runs-on: ubuntu-latest
@@ -82,3 +82,4 @@ jobs:
       - run: cargo build --release -p skeg --target ${{ matrix.target }}
       - run: cargo build --release -p skeg --target ${{ matrix.target }} --features serde,defmt,postcard-schema
       - run: cargo build --release -p skeg --target ${{ matrix.target }} --no-default-features
+      - run: cargo build --release -p skeg-body -p skeg-ur --target ${{ matrix.target }}

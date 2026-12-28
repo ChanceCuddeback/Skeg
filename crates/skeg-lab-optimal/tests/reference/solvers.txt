@@ -1,0 +1,6 @@
+# Written by py/underactuated/solvers_reference.py. Do not edit.
+branching.15.cost = 24.3420545800927
+branching.15.first = -0.499999999981271 0.499999999998949
+branching.255.cost = 336.124858685875
+branching.255.first = -0.499999999999802 0.499999999999994
+quartic.lowest = -0.62791967881869

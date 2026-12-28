@@ -2,10 +2,16 @@
 #![cfg(all(feature = "nalgebra", feature = "serde"))]
 
 use skeg::{
-    Controller,
+    Controller, Elapsed,
+    design::{lqr, sample},
     kalman::{Estimate, Fused, Kalman, LinearMotion, ScalarSensor, Verdict},
     manifold::Pair,
-    nalgebra::{Matrix2, Matrix3, RowVector2, Vector1, Vector2},
+    nalgebra::{Matrix1, Matrix2, Matrix3, RowVector2, Vector1, Vector2},
+    optimize::{
+        linear::{LinearMpc, LinearTask},
+        sets::Range,
+        tube::{Rest, Tube, TubeMpc},
+    },
 };
 
 /// Every number as it is in memory, without anything around it.
@@ -64,4 +70,34 @@ fn a_filter_with_another_state_can_be_saved_as_well() {
     let bytes = numbers(&[1.0, 2.0, 3.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
     assert_eq!(saved(&estimate), bytes);
     assert_eq!(postcard::from_bytes(&bytes), Ok(estimate));
+}
+
+/// The plan that it can always follow is saved as well.
+#[test]
+fn a_careful_controller_goes_on_with_its_backup() {
+    let rates = Matrix2::new(0.0, 1.0, 0.0, 0.0);
+    let model = sample(&rates, &Vector2::new(0.0, 1.0), 0.1);
+    let (error, effort, push) = (Matrix2::identity(), Matrix1::new(0.1), Range::within(2.0));
+    let gain = lqr(&model, &error, &effort).unwrap();
+    let task = LinearTask::new(model, error, effort, push)
+        .unwrap()
+        .with_outputs(RowVector2::new(1.0, 0.0), Range::within(1.0));
+    let tube = Tube::new(model, gain, model.input * 0.2).unwrap();
+    let task = tube.tighten(&task).unwrap();
+    let planner = LinearMpc::<f64, 2, 1, 5, 1>::new(task, 0.1).unwrap();
+    let mut control =
+        TubeMpc::new(planner, tube, push).with_backup(Rest::new(&task, gain).unwrap(), 1e-3);
+    control
+        .step(&Vector2::new(0.5, 0.0), Elapsed::seconds(0.0))
+        .unwrap();
+    assert!(control.has_backup());
+
+    let mut space = [0; 1024];
+    let bytes = postcard::to_slice(&control.state(), &mut space).unwrap();
+    let mut other = control;
+    other.restore(postcard::from_bytes(bytes).unwrap());
+    assert_eq!(other.state(), control.state());
+    let (state, time) = (Vector2::new(0.49, -0.05), Elapsed::seconds(0.1));
+    assert_eq!(other.step(&state, time), control.step(&state, time));
+    assert!(other.has_backup());
 }

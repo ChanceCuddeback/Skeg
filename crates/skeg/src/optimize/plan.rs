@@ -1,9 +1,11 @@
-use nalgebra::{SMatrix, SVector};
+use nalgebra::{RowSVector, SMatrix, SVector};
+use num_traits::float::FloatCore;
 
 use super::{
     Task,
-    number::{jacobian, varying},
+    curved::{Curved, slopes},
     sets::Set,
+    tube::Reach,
 };
 use crate::{
     Policy,
@@ -79,8 +81,7 @@ impl<S: Real, const N: usize, const M: usize, const H: usize> Track<S, N, M, H> 
                 self.states.column(k).into_owned(),
                 self.inputs.column(k).into_owned(),
             );
-            let a = jacobian(&task.next(&varying(&x), &u.map(Into::into)));
-            let b = jacobian(&task.next(&x.map(Into::into), &varying(&u)));
+            let (_, a, b) = slopes(&task.next(&Curved::states(&x), &Curved::inputs(&u)));
             for _ in 0..if k + 1 == H { H + 1 } else { 1 } {
                 let push = b.transpose() * later;
                 let gain = (r + push * b)
@@ -121,7 +122,8 @@ impl<S: Real, const N: usize, const M: usize, const H: usize> Track<S, N, M, H> 
 /// where the plan expected it. Something unstable needs that. With the planned inputs alone, a pendulum
 /// that is off by 1° falls over within a second.
 ///
-/// Get one from [`Mpc::plan`](crate::optimize::Mpc::plan). Each [`command`](Policy::command) is
+/// Get one from [`Mpc::plan`](crate::optimize::Mpc::plan) or [`Ilqr::plan`](crate::optimize::ilqr::Ilqr::plan),
+/// or hand over [one from a computer](Self::new). Each [`command`](Policy::command) is
 /// [allowed](Task::allowed), but [other limits](Task::excess) are up to the plan.
 ///
 /// `age` counts from the moment that the plan starts, which is when the state was measured. It takes
@@ -139,6 +141,149 @@ where
     S: Real,
     P: Task<S, N, M, C>,
 {
+    /// A plan that was made somewhere else, such as on a computer with much more time.
+    ///
+    /// `seconds` is how long a step is. `states` are the ones before each step, and `end` is the one after
+    /// the last. All they have to do is fit the `inputs` and the task, because nothing here checks that.
+    ///
+    /// `gains` say how to stay on the plan, as for a [`StateFeedback`](crate::feedback::StateFeedback):
+    /// `input = planned input + gain * (planned state - state)`. So the gains of a time-varying LQR fit as
+    /// they are, if they are for a law like `u = u₀ - K (x - x₀)`. If the design has another sign, turn it
+    /// around first.
+    ///
+    /// `None` if `seconds` is not above 0, or if there is NaN or infinity in any of the others.
+    ///
+    /// ```
+    /// use skeg::{Policy, nalgebra::{Matrix1, SMatrix, Vector1}, real::Real};
+    /// use skeg::optimize::{Number, Plan, Task, sets::{Range, Set}};
+    ///
+    /// /// Something that moves by its input in each step.
+    /// struct Slide;
+    /// # impl<S: Real> Task<S, 1, 1> for Slide {
+    /// #     fn next<T: Number<S>>(&self, x: &Vector1<T>, u: &Vector1<T>) -> Vector1<T> {
+    /// #         x + u
+    /// #     }
+    /// #     fn cost<T: Number<S>>(&self, _: usize, x: &Vector1<T>, u: &Vector1<T>) -> T {
+    /// #         x[0].squared() + u[0].squared()
+    /// #     }
+    /// #     fn final_cost<T: Number<S>>(&self, x: &Vector1<T>) -> T {
+    /// #         x[0].squared()
+    /// #     }
+    /// #     fn allowed(&self) -> impl Set<S, 1> {
+    /// #         Range::within(S::one())
+    /// #     }
+    /// # }
+    ///
+    /// // From 0 to 0.6 in three steps of 0.1 s.
+    /// let (inputs, states) = (SMatrix::repeat(0.2), SMatrix::from([[0.0], [0.2], [0.4]]));
+    /// let gains = [Matrix1::new(0.5); 3];
+    /// let plan = Plan::<f32, _, 1, 1, 3>::new(Slide, 0.1, inputs, states, Vector1::new(0.6), gains)
+    ///     .expect("all numbers are finite");
+    ///
+    /// // In the second step, it is 0.1 too far. So it does a bit less.
+    /// let input = plan.command(&Vector1::new(0.3), 0.1).expect("the plan is not over");
+    /// assert!((input[0] - 0.15).abs() < 1e-6);
+    /// ```
+    pub fn new(
+        task: P,
+        seconds: S,
+        inputs: SMatrix<S, M, H>,
+        states: SMatrix<S, N, H>,
+        end: SVector<S, N>,
+        gains: [SMatrix<S, M, N>; H],
+    ) -> Option<Self> {
+        let is_fine = seconds > S::zero()
+            && FloatCore::is_finite(seconds)
+            && all_finite(&inputs)
+            && all_finite(&states)
+            && all_finite(&end)
+            && gains.iter().all(all_finite);
+        is_fine.then(|| Self {
+            task,
+            step: seconds,
+            track: Track {
+                inputs,
+                states,
+                end,
+                gains: SVector::from(gains.map(|gain| -gain)),
+            },
+        })
+    }
+
+    /// How it corrects the input in step `k`, as for a [`StateFeedback`](crate::feedback::StateFeedback).
+    /// `None` after the end. All zeros if there is no feedback.
+    pub fn gain(&self, k: usize) -> Option<SMatrix<S, M, N>> {
+        (k < H).then(|| -self.track.gains[k])
+    }
+
+    /// The same plan with new gains to stay on it, which it finds with an LQR along the plan. For the weights, see
+    /// [`Mpc::with_feedback`](crate::optimize::Mpc::with_feedback).
+    ///
+    /// The gains of an [`Ilqr`](crate::optimize::ilqr::Ilqr) are 0 where an input is at its limit. These are not.
+    #[must_use]
+    pub fn with_feedback(mut self, state: SVector<S, N>, input: SVector<S, M>) -> Self {
+        self.track.stabilize(&self.task, &(state, input));
+        self
+    }
+
+    /// How far gusts can push this away from its limits while the gains pull it back.
+    ///
+    /// `gusts` says what the strongest gust of each kind adds to the state in one step, one column for each, as for a
+    /// [`Tube`](super::tube::Tube). The start is known exactly. It takes the system to be linear close to the plan, so this
+    /// is only right for gusts that are not too strong.
+    ///
+    /// Together with [`with_feedback`](Self::with_feedback), it takes a bit longer than a round of an
+    /// [`Ilqr`](crate::optimize::ilqr::Ilqr). The time grows with the square of the number of steps.
+    ///
+    /// Give the result to a [`Careful`](super::tube::Careful) task, and the next plan leaves that much room.
+    pub fn reach<const W: usize>(&self, gusts: &SMatrix<S, N, W>) -> Reach<S, M, H, C> {
+        let track = &self.track;
+        let mut closed = [SMatrix::<S, N, N>::zeros(); H];
+        let mut reach = Reach::none();
+        for k in 0..H {
+            let (x, u) = (
+                track.states.column(k).into_owned(),
+                track.inputs.column(k).into_owned(),
+            );
+            let gain = &track.gains[k];
+            let next = self.task.next(&Curved::states(&x), &Curved::inputs(&u));
+            let (_, a, b) = slopes(&next);
+            closed[k] = a + b * gain;
+            // What a change along this at step `k` can come from: the gusts of all steps before.
+            let so_far = |mut along: RowSVector<S, N>| {
+                let mut sum = S::zero();
+                for closed in closed[..k].iter().rev() {
+                    sum += (along * gusts).lp_norm(1);
+                    along *= closed;
+                }
+                sum
+            };
+            for i in 0..M {
+                reach.inputs[(i, k)] = so_far(gain.row(i).into_owned());
+            }
+            if C > 0 {
+                let after = if k + 1 < H {
+                    track.states.column(k + 1).into_owned()
+                } else {
+                    track.end
+                };
+                let (after, input) = (Curved::states(&after), Curved::inputs(&u));
+                let (_, x, u) = slopes(&self.task.excess(k, &after, &input));
+                for i in 0..C {
+                    let (x, u) = (x.row(i), u.row(i));
+                    reach.excess[(i, k)] =
+                        (x * gusts).lp_norm(1) + so_far(x * closed[k] + u * gain);
+                }
+            }
+        }
+        reach
+    }
+
+    /// The state that it expects after the last step.
+    pub const fn end(&self) -> &SVector<S, N> {
+        &self.track.end
+    }
+
     /// The planned inputs, one column for each step.
     pub const fn inputs(&self) -> &SMatrix<S, M, H> {
         &self.track.inputs

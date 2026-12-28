@@ -1,4 +1,5 @@
 /target
+/tools/*/target
 /output
 /data/*
 !/data/README.md

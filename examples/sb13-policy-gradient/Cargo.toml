@@ -1,0 +1,17 @@
+[package]
+name = "sb13-policy-gradient"
+description = "Sutton & Barto, Chapter 13 (policy gradient methods) examples"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+skeg-lab-core.workspace = true
+skeg-lab-plot.workspace = true
+skeg-lab-rl.workspace = true
+skeg-lab-examples = { path = "../common" }
+anyhow.workspace = true
+rand.workspace = true
+
+[lints]
+workspace = true

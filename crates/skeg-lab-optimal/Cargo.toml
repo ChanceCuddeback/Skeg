@@ -1,0 +1,22 @@
+[package]
+name = "skeg-lab-optimal"
+description = "Nonlinear optimal control after Russ Tedrake's Underactuated Robotics: dynamic programming, LQR, Lyapunov analysis, trajectory optimization, policy search, robust control, legged robots"
+version.workspace = true
+edition.workspace = true
+# `skeg` needs this.
+rust-version = "1.89"
+license.workspace = true
+
+[dependencies]
+skeg.workspace = true
+skeg-lab-core.workspace = true
+skeg-lab-control.workspace = true
+skeg-lab-nn.workspace = true
+# Matrices whose size is only known at run time. Not `std`: that would change how `skeg` computes.
+nalgebra = { workspace = true, features = ["alloc", "macros"] }
+rand.workspace = true
+rand_distr.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -36,6 +36,48 @@ pub(crate) fn root<T: Real, const N: usize>(covariance: &SMatrix<T, N, N>) -> SM
     root
 }
 
+/// `a * b`, without the zeros of `b`, like those above the diagonal of a root.
+pub(crate) fn product<T: Real, const N: usize, const M: usize, const K: usize>(
+    a: &SMatrix<T, N, M>,
+    b: &SMatrix<T, M, K>,
+) -> SMatrix<T, N, K> {
+    let mut product = SMatrix::<T, N, K>::zeros();
+    add(&mut product, a, b);
+    product
+}
+
+/// `sum += a * b`, without the zeros of `b`.
+pub(crate) fn add<T: Real, const N: usize, const M: usize, const K: usize>(
+    sum: &mut SMatrix<T, N, K>,
+    a: &SMatrix<T, N, M>,
+    b: &SMatrix<T, M, K>,
+) {
+    for (sum, times) in sum.data.0.iter_mut().zip(&b.data.0) {
+        for (column, &times) in a.data.0.iter().zip(times) {
+            if times != T::zero() {
+                for i in 0..N {
+                    sum[i] += column[i] * times;
+                }
+            }
+        }
+    }
+}
+
+/// `root * root'`, for a lower triangular root.
+pub(crate) fn square<T: Real, const N: usize>(root: &SMatrix<T, N, N>) -> SMatrix<T, N, N> {
+    let mut square = SMatrix::<T, N, N>::zeros();
+    for k in 0..N {
+        for j in k..N {
+            let times = root[(j, k)];
+            for i in j..N {
+                square[(i, j)] += root[(i, k)] * times;
+            }
+        }
+    }
+    square.fill_upper_triangle_with_lower_triangle();
+    square
+}
+
 /// The lower triangular root of `a * a' + b * b'`, without ever computing these squares.
 ///
 /// It reflects the space of the columns, one row after the other, until the numbers above the diagonal are 0.
@@ -138,6 +180,18 @@ mod tests {
         assert!((l * l.transpose() - covariance).norm() < 1e-13);
         assert!(l.upper_triangle().map_diagonal(|x| x).norm() > 0.0);
         assert_eq!(l, l.lower_triangle());
+    }
+
+    #[test]
+    fn products_are_the_same_without_the_zeros() {
+        let l = root(&(A * A.transpose()));
+        assert!((square(&l) - l * l.transpose()).norm() < 1e-14);
+        let mut b = Matrix3x2::new(0.4, 0.0, -1.0, 2.0, 0.0, 3.0);
+        for a in [A, l, l.transpose(), Matrix3::zeros(), Matrix3::identity()] {
+            assert!((product(&a, &b) - a * b).norm() < 1e-14);
+        }
+        b[(1, 0)] = f64::NAN;
+        assert!(product(&A, &b).column(0).iter().all(|x| x.is_nan()));
     }
 
     #[test]

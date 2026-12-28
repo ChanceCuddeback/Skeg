@@ -1,0 +1,211 @@
+# A library for robots with many joints
+
+December 2026. What it is for, what we measured, and in which order to build it. Part 1, arms, is done: [`skeg-body`](../crates/skeg-body), with a UR5e in
+[`skeg-ur`](../crates/skeg-ur), after [this plan](plans/2026-12-27-skeg-body-arms.md). The rest is still a plan.
+
+## The goal
+
+Every model in Skeg is written by hand: a pendulum, a cart with a pole, the acrobot. That ends at about two joints. The equations of an
+arm with six joints fill pages, and nobody gets them right.
+
+So the library should take a list of links and joints, and answer what controllers ask:
+
+| Question | Name in textbooks | Who asks |
+|---|---|---|
+| Which torques give these accelerations? | inverse dynamics | arms that follow a path, whole-body control |
+| How heavy is it in each direction? | mass matrix | the same, and every simulation |
+| How does it move with these torques? | forward dynamics | simulations, `optimize`, `safety` |
+| Where is the hand, and how does it move with each joint? | kinematics, Jacobians | everything that touches something |
+| Where is the center of mass, and how much momentum is there? | centroidal dynamics | walking, balance |
+
+It opens up much of what we still lack from *Underactuated Robotics*: whole-body control, push recovery, planning through contact, and
+real arms and legs for all solvers that we have.
+
+## What there is already
+
+| Library | Why not simply that |
+|---|---|
+| [Drake](https://drake.mit.edu), [Pinocchio](https://github.com/stack-of-tasks/pinocchio) | C++, and made for computers. They are what we test against |
+| [`featherstone`](https://docs.rs/featherstone) 0.1 | Rust, and it has all three algorithms and contact. But it keeps its state in vectors on the heap, and only in `f32`. So it does not run on our chips, and our solvers cannot get slopes from it |
+| [`dynamics-rs`](https://docs.rs/dynamics-rs) 0.0.3 | Rust, close to Pinocchio, and calls itself experimental |
+
+What we need and did not find is one library without a heap, with sizes that are known in advance, and for any number type. The last point matters:
+if a model is written for any [`Number`](../crates/skeg/src/optimize/number.rs), then iterative LQR, MPC and the safety filter
+work with it at once.
+
+## What we measured
+
+A prototype of about 100 lines, for trees of hinges. (It is not in the repository.) For a tree with 12 joints, it agrees with Drake to 5e-13 in `f64`, and to 1e-5 of 60 N m in
+`f32`. On an emulated Cortex-M4F at 168 MHz, in `f32`:
+
+| Joints | Inverse dynamics | Mass matrix | Forward dynamics | All slopes of the inverse dynamics |
+|---|---|---|---|---|
+| 6, an arm | 0.030 ms | 0.042 ms | 0.079 ms | 0.9 ms |
+| 12, a trunk with three legs | 0.059 ms | 0.096 ms | 0.219 ms | 3.9 ms |
+| 18, as many as a body with four legs | 0.089 ms | 0.178 ms | 0.430 ms | 9.2 ms |
+
+The emulator counts cycles, but no waiting for the flash memory, so a real chip is somewhat slower. "Forward dynamics" is the mass matrix, the inverse dynamics and a
+Cholesky factorization. The slopes are those along all positions and speeds, from numbers that carry them along.
+
+What follows from that:
+
+- **An arm can use its full model a thousand times per second,** with most of the time left.
+- **The model is not what limits whole-body control.** For four legs, it needs about 0.27 ms. What the optimization on top takes is open.
+- **Slopes from numbers are enough for an arm, but not for four legs.** A plan with 20 steps would need at least 180 ms for the slopes of a single pass. The
+  known closed formulas (Carpentier and Mansard, 2018) should be several times faster. We have to write and measure them to know.
+
+## Decisions
+
+The first three parts were built like that.
+
+- **A crate of its own, `skeg-body`,** in this workspace, and like `skeg` without `std` and without a heap. `skeg` has no models and no
+  orientations [on purpose](SKEG.md#decisions). It depends on `skeg` for numbers and slopes, and `skeg` knows nothing about it.
+- **A robot is an array of links,** `[Link; N]`, each with its parent, and parents first. `N` is known to the compiler, so all sizes are.
+- **Every joint has one degree of freedom:** a hinge or a slider. A ball joint is three hinges, as in most robots. Only the body of a robot that walks or flies is
+  different, see part 2.
+- **Vectors with 3 numbers in the axes of each link, and not matrices of 6 × 6.** That is what the prototype does. It needs fewer multiplications,
+  and each line can be compared with a drawing.
+- **Forward dynamics from the mass matrix first.** The articulated-body algorithm grows more slowly with the number of joints, but we need the mass matrix
+  anyway. If simulations of long chains become important, it can be added.
+- **It knows no robot.** It takes angles and speeds, and says the full torque of each joint, also what it takes against gravity. A robot that expects something else gets a wrapper
+  in a crate of its own, with its numbers. The first one is `skeg-ur`. Reading a URDF file happens on a computer, and writes an array of links.
+- **Drake is the reference,** as for the rest.
+
+## The parts
+
+Each one is useful alone, and gets its own pull request.
+
+1. **Arms.** Hinges and sliders on a fixed base: inverse dynamics, mass matrix, forward dynamics, places and Jacobians of points, center of mass, energy, and a
+   controller that uses the model to follow a path. The first robot is a UR5e.
+2. **Bodies that float.** The base gets a place, an orientation and six speeds. Its state is not a plain vector, so it implements
+   [`Manifold`](../crates/skeg/src/manifold.rs), as filters already need. Also the momentum about the center of mass.
+3. **Feet on the ground.** Forces at contacts, and whole-body control: the accelerations and forces that come closest to what a plan wants, where no foot slides and no
+   motor does too much. (After Kuindersma, Permenter and Tedrake, 2014. The notes have no text for that yet.) It has the
+   [safety filter's](../crates/skeg/src/safety.rs) kind of problem, but larger: about 30 unknowns for four legs. First find out which of our solvers
+   does that in under 1 ms, and write a new one only if none does.
+4. **Fast slopes,** in closed form. They have to be the same as those from numbers, which makes them easy to test.
+5. **Contact on a computer,** in `skeg-lab-optimal`: a simulation where things touch, slide and come to rest, and then plans that find out by themselves
+   when to touch the ground (contact-implicit optimization).
+
+Parts 4 and 5 do not depend on each other. Closed loops of links and inverse kinematics can come after part 3.
+
+## What part 1 came to
+
+- 100 random trees with up to 12 joints agree with Drake to 1e-9 in everything, and so does a UR5e, also with a load and on a ceiling. In `f32`, its torques are off by 3e-5 N m of 100.
+- Nothing in `skeg-body` is there only because of one robot. A UR5e that holds itself against gravity stays within 2e-4 rad of its path through its wrapper, and gets 0.12 rad off without it.
+- For a UR5e, torques take 0.031 ms on the chip, the mass matrix 0.045 ms and accelerations 0.079 ms, as in the prototype.
+  (Up to 20 % more if the program has a second robot, because the compiler then shares code between them.) A step of `Follow` with the wrapper takes 0.067 ms of the
+  2 ms that the robot gives.
+- With the whole model, its hand draws a circle to 0.05 mm in a simulation, instead of 75 mm with springs alone. An unknown load of 3 kg makes that 46 mm.
+- A `SafetyFilter` keeps the hand off a table and all joints below their speed. It takes up to 1.2 ms. That was 2.7 ms until the arm was worked out only once per step, which is
+  what `Tree::response` is for.
+
+One thing went wrong on the way: the tool that counts cycles missed all code that had run before a step began. So all times that we wrote down before were too low, for the cone solver
+by a third. It is fixed, and checked against a count of single instructions. The times here are new.
+
+## What part 2 came to
+
+- `Floating` is a `Tree` on a `Base` that is free. 75 random ones with up to 12 joints agree with Drake to 1e-11 in everything. Nothing about arms changed, and they are as fast as before.
+- The base moves in the axes of the room and turns about its own. Rust cannot add 6 to the number of joints yet, so forces and the mass matrix come in blocks: the base, the joints, and
+  what is between them. That also helps: accelerations solve for the joints first, and then for the 6 numbers of the base.
+- A robot with four legs and 12 joints needs 0.08 ms for its forces, 0.11 ms for its mass matrix and 0.34 ms for its accelerations.
+- `Pose` and `State` are manifolds. An LQR from `skeg` brings a drone back from 1 m away and on its side.
+- A UR5e on a satellite of 100 kg misses its goal by 17 cm if it thinks that it is bolted down, and by less than 0.01 mm if each step counts how the satellite answers. If it goes round in a
+  loop five times, the satellite turns by 36°, while the momentum of both together stays 0. (The example `in_space`.)
+
+Two things went wrong on the way. A base without mass gave accelerations of 1e17 m/s², because only rounding was left to divide by. There is no right answer for one, so
+`Floating::new` refuses it. And the tests of part 1 would have passed results that are not a number, because `f64::max` skips those. There were none.
+
+## What part 3 came to
+
+- `WholeBody` finds the torques with which a robot gets closest to what you want while it stands. In 50 random cases with numbers from MuJoCo, Clarabel finds nothing better.
+- **None of our solvers for chips did that in time.** The first version used [`Allocator`](../crates/skeg/src/allocate.rs), with 28 unknowns, and took 15 ms on the chip, and up to 39 ms. So there is
+  a new one, [`Squares`](../crates/skeg/src/optimize/squares.rs): least squares with limits, for small problems that change every time. With 24 unknowns, it takes 1.3 ms if the robot stands, and up
+  to 3.8 ms if something hit it, at 168 MHz. The goal was 1 ms, so we missed that. It is enough for 500 steps per second while it stands, but not after a hard bump.
+- **In MuJoCo, it stands.** The robot sways, lifts a leg, and takes shoves of 50 to 80 N for 0.1 s, with a controller in `f32` that runs 500 times per second. What the ground
+  does to each foot is within 4 N of what the controller wanted.
+- **Friction is not a detail.** The same controller slid 12 cm if it believed in 0.5 where 0.6 was true. If it ignored friction, it fell. If it believed in 0.3, nothing slid. (Now feet that stand
+  also brake. With that, 0.5 is fine, and it slides 15 cm if it ignores friction.)
+
+MuJoCo found a mistake that no other test had shown. Feet can push against each other without moving anything, and nearly nothing said how much. In `f32`, rounding decided that, and pushes
+jumped by up to 34 N from step to step. All accelerations were right, so the comparison with Clarabel was fine. Now small pushes count a bit more, there is a test for it, and
+pushes in `f32` are off by 0.04 N.
+
+## What came after part 3: steps
+
+- `Walk` decides when and where to step, from the point where the robot would come to rest. On an ideal stick that falls over, one step catches a shove, and it walks at exactly the speed that
+  you want. In MuJoCo, a robot with four legs trots ahead, to the side and round curves, and is as fast as it should within a few percent on flat ground.
+- **It survives twice as much.** Without steps, all shoves of up to 90 N, and none of 150 N. With steps, all of up to 210 N if it stands, and of up to 150 N if it trots. With noise, a delay, an
+  unknown load and rough ground, 179 of 180 with up to 150 N. (`python py/mujoco_legs.py --table`)
+- **250 steps per second are enough.** It survives as much as with 500. With 166, it does not. On the chip with 168 MHz, a step takes 2.0 ms typically and
+  4.0 ms at most. So usually that is enough, but the worst case leaves nothing to spare, and a real chip is a bit slower. For a robot, take a faster one.
+- `Squares` has limits with a price now, so that they give way if nobody can keep them. That is exact, too. `WholeBody` needs it for the ends of joints.
+
+Each fall in MuJoCo showed something, and most of that was not about steps:
+
+- The robot dropped although two feet stood, because height counted no more than the way to the side. Weights are per direction now.
+- A knee became straight and bent the wrong way, so joints have ends now.
+- A weak shove was worse than a strong one, because one foot landed on another. Feet keep apart now.
+- A foot slid off an edge and pushed against the air. It looks for the ground now.
+- Long steps are worse than short ones: the body hangs so far from its feet that friction cannot hold it.
+
+## What came after steps: knowing where it is
+
+- `Sense` works out the state from a gyroscope, an accelerometer, the joints and the feet, with the Kalman filter of `skeg`. **In MuJoCo, the robot now runs on nothing else.** The sensors have
+  noise, and errors that stay the same, such as 0.3° in each joint.
+- **It survives as much as before.** If it trots, all shoves of up to 150 N and 13 of 15 with 180 N. With a delay, an unknown load and rough ground, 180 of 180 with up to 150 N, and 58 of 60 with 180 N.
+- **Round feet roll.** The first version thought that it was 7 % slower than it was. In MuJoCo, smaller feet made that error smaller in proportion. Now it knows that its feet are balls, and the speed is off by
+  half as much.
+- The filter took 0.97 ms with two feet on the ground and 1.66 ms with four. Now it takes 0.61 and 0.99 ms. It skips what is 0, copies less, and takes no sines in `f64`. All Kalman
+  filters of `skeg` get the first two.
+- **With 250 steps per second, it is worse now:** 54 of 60 shoves with 150 N, instead of all. And all three together take about 2.5 ms typically and 5 ms at most on the chip with 168 MHz. So 250 per second is
+  possible most of the time there, but not always. A chip that is twice as fast has enough time for that, and one that is three times as fast for 500.
+
+## What came after that: a humanoid, and nothing special for it
+
+- **The same code walks on two legs.** `Walk` used to expect that the feet that carry the robot are below it. Now it works out how the robot has to sway from where the feet of each group are. That covers a
+  trot, a pace, one leg at a time and two legs, and each goes at the speed that it should, to 0.02 m/s.
+- The G1 of Unitree, with 29 joints and 33 kg, walks in MuJoCo with its own sensors only. With a delay, an unknown load, rough ground and friction in its joints, it survives 236 of 240 shoves of 90 to 180 N.
+- **The robot with four legs got better, too,** without any new number: 29 of 30 shoves with 240 N instead of 14.
+- `Touch` feels which feet stand, from the torques of the motors. `Sense::see` takes a place and a heading from outside.
+- **Its arms and legs are solid, and it knows that.** At first, they went through each other in the simulation, and in 14 % of a run a hand was inside a hip. With the published shapes, they stop each other.
+  `Limbs` keeps them apart before that. In 18 runs with shoves of 180 N, nothing touches, and in 2 of 18 with 240 N something does for a moment. It is for any robot, also for two arms.
+- The chip with 168 MHz is too slow for the humanoid: all parts together take up to 23 ms for a step, and it needs one every 2 ms. A PC takes about 0.1 ms. For the robot with four legs, nothing changed.
+
+Again, each fall showed something that was wrong for all robots:
+
+- A corner of a foot that carried nothing was taken for one that had lost the ground, so it hesitated between two feet.
+- The hips stayed at the same height on wide steps, until a knee was straight.
+- A push that is not possible was made shorter, and not moved to the closest point of the feet.
+- Feet that stood were told not to speed up, but not to stop. So a foot that had begun to tip went on. This one change brought it from 6 to 29 of 30 on rough ground.
+
+## What to do next
+
+- **Part 4,** fast slopes. Plans for the whole robot need them, such as for a jump or a climb.
+- **Rougher ground:** where to step if some places are not possible, and slopes. So far, `Walk` expects the ground where the other feet are.
+- **Feeling the ground with two legs.** `Touch` is good enough for four legs, but a humanoid on rough ground falls more often than not with it. It could learn from how fast a foot moves, and not only
+  from forces.
+- **Fewer numbers for a flat foot.** Four corners have 12 numbers, but only 6 of them matter. That would help the most with the time of a humanoid.
+
+If a real arm comes first: friction and the inertia of the motors, from measurements. `skeg-lab-optimal` can already
+[fit](../crates/skeg-lab-optimal/src/identify.rs) such numbers for two links.
+
+## Why a UR5e
+
+Its maker publishes the [full description](https://github.com/UniversalRobots/Universal_Robots_ROS2_Description), and since 2025, the robots take torques from outside,
+500 times per second. (The larger and smaller ones have the same shape with other numbers.) We checked the prototype with it:
+
+- It agrees with Drake to 1e-8 N m of up to 90.
+- The last joint moves 16 000 times less inertia than the first one. Even so, accelerations in `f32` are off by at most 1e-4 of 10 rad/s².
+
+Two things about the real robot matter. It always holds itself against gravity. In a simulation, a controller that sends that as well ends up 0.1 rad off its
+path, and one that leaves it out 0.0001 rad. So `skeg-ur` takes it out, and nothing else has to know. And the inertia of the motors is not in the description.
+Every robot with gears has that, so there is a number for it per joint, which has to be measured. (A place to start is Gnad and others, *A complete set of physically
+consistent dynamics parameters for the Universal Robots UR5e and UR10e*, 2026. We have only read its summary.)
+
+## Books and papers
+
+- R. Featherstone, *Rigid Body Dynamics Algorithms*, 2008. The algorithms of part 1 and 2.
+- R. Tedrake, [Multi-body dynamics](https://underactuated.csail.mit.edu/multibody.html), in *Underactuated Robotics*. Constraints and contact.
+- J. Carpentier and N. Mansard, [Analytical derivatives of rigid body dynamics algorithms](https://hal.laas.fr/hal-01790971v1), 2018. Part 4.
+- S. Kuindersma, F. Permenter and R. Tedrake, *An efficiently solvable quadratic program for stabilizing dynamic locomotion*, 2014. Part 3.

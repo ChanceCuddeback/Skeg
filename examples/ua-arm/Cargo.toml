@@ -1,0 +1,19 @@
+[package]
+name = "ua-arm"
+description = "Underactuated Robotics and beyond: a UR5e with skeg-body"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.89"
+publish = false
+
+[dependencies]
+skeg.workspace = true
+skeg-body.workspace = true
+skeg-ur.workspace = true
+skeg-lab-plot.workspace = true
+skeg-lab-examples = { path = "../common" }
+anyhow.workspace = true
+rand.workspace = true
+
+[lints]
+workspace = true

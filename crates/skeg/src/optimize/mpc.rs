@@ -4,9 +4,10 @@ use nalgebra::{SMatrix, SVector};
 use num_traits::float::FloatCore;
 
 use super::{
-    Limit, Number, Objective, Plan, Slope, Status,
+    Limit, Number, Objective, Plan, Status,
+    curved::{Curved, Sloped, weighted},
     limits::{Limited, Limits, Outcome, Search},
-    number::{add, varying},
+    number::varying,
     plan::Track,
     sets::Set,
 };
@@ -593,29 +594,33 @@ impl<'a, S: Real, P, const N: usize, const H: usize, const C: usize> Shooting<'a
         (cost, state)
     }
 
-    /// How the cost from step `k` on changes with whatever the slopes of `state` and `input` stand for.
-    /// `later` says how it changes with the state after the step.
-    fn slopes<const M: usize, const D: usize>(
+    /// How the cost from step `k` on changes with the state before it, and with its input. `later` says how it
+    /// changes with the state after the step.
+    fn slopes<const M: usize>(
         &self,
         k: usize,
-        state: &SVector<Slope<S, D>, N>,
-        input: &SVector<Slope<S, D>, M>,
+        state: &SVector<S, N>,
+        input: &SVector<S, M>,
         later: &SVector<S, N>,
         limits: Option<&Limits<S, C, H>>,
-    ) -> SVector<S, D>
+    ) -> (SVector<S, N>, SVector<S, M>)
     where
         P: Task<S, N, M, C>,
     {
-        let mut sum = SVector::from(self.task.cost(k, state, input).slopes);
-        let next = self.task.next(state, input);
-        add(&mut sum, &next, later);
+        let (state, input) = (Curved::states(state), Curved::inputs(input));
+        let cost: Sloped<S, N, M> = self.task.cost(k, &state, &input);
+        let next = self.task.next(&state, &input);
+        let after = weighted(&next, later);
+        let (mut x, mut u) = (cost.x + after.0, cost.u + after.1);
         if let Some(limits) = limits.filter(|_| C > 0) {
-            let excess = self.task.excess(k, &next, input);
+            let excess = self.task.excess(k, &next, &input);
             let values = excess.map(|over| over.value);
             let pushes = limits.pushes(k, &values, |row| self.task.limit(row));
-            add(&mut sum, &excess, &pushes);
+            let more = weighted(&excess, &pushes);
+            x += more.0;
+            u += more.1;
         }
-        sum
+        (x, u)
     }
 }
 
@@ -646,9 +651,9 @@ where
         let mut gradient = SMatrix::<S, M, H>::zeros();
         for (k, before) in before.iter().enumerate().rev() {
             let input = inputs.column(k).into_owned();
-            let slopes = self.slopes(k, &before.map(Into::into), &varying(&input), &later, limits);
-            gradient.set_column(k, &slopes);
-            later = self.slopes(k, &varying(before), &input.map(Into::into), &later, limits);
+            let slopes = self.slopes(k, before, &input, &later, limits);
+            later = slopes.0;
+            gradient.set_column(k, &slopes.1);
         }
         (cost + end.value, gradient)
     }

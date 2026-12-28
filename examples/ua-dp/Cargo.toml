@@ -1,0 +1,18 @@
+[package]
+name = "ua-dp"
+description = "Underactuated Robotics: dynamic programming"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.89"
+publish = false
+
+[dependencies]
+skeg.workspace = true
+skeg-lab-core.workspace = true
+skeg-lab-optimal.workspace = true
+skeg-lab-plot.workspace = true
+skeg-lab-examples = { path = "../common" }
+anyhow.workspace = true
+
+[lints]
+workspace = true

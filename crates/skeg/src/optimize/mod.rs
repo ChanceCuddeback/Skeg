@@ -1,6 +1,9 @@
 //! Finds the best of many possibilities, again and again, while something is running.
 //!
 //! - [`Mpc`] plans ahead and steers something along its plan, within limits. (Model predictive control.)
+//! - [`exact`], [`linear`], [`ilqr`] and [`sampling`] have other ways to plan ahead. The first two are for linear models.
+//! - [`tube`] keeps limits also in gusts.
+//! - [`squares`] finds the best numbers for a small least-squares problem with limits, exactly.
 //! - [`Optimizer`] finds the best choice for anything else that you can write as a cost with limits.
 //! - [`Panoc`] is the solver behind them, for a cost whose slopes you work out yourself.
 //! - [`Plan`] is what a fast loop follows while a slow one plans on.
@@ -27,19 +30,27 @@
 //!
 //! A pointing task fits that well, and `tests/orientation.rs` has one. Something that tumbles does not.
 
+mod curved;
+pub mod exact;
+pub mod ilqr;
 mod limits;
+pub mod linear;
 mod mhe;
 mod mpc;
 mod number;
 mod panoc;
 mod plan;
 mod problem;
+pub mod sampling;
 pub mod sets;
+pub mod squares;
+pub mod tube;
 
 pub use limits::{Limit, Status};
 pub use mhe::{Belief, Mhe, MheState, Observed, Seen};
 pub use mpc::{Decision, Mpc, MpcState, Shooting, Task};
 pub use number::{Number, Slope};
+pub(crate) use number::{jacobian, varying};
 pub use panoc::{Objective, Panoc, Progress};
 pub use plan::Plan;
 pub use problem::{Answer, Optimizer, OptimizerState, Problem};
