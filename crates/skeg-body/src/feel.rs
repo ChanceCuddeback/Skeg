@@ -136,14 +136,16 @@ struct Sole<S: Real> {
     /// How fast it should be if the ground pushed as it should, and how much faster it is, as a mean over a short time.
     should: Vector3<S>,
     faster: Vector3<S>,
-    /// How much deeper this point is than when the foot came down, and the deepest that it was, in m. Each point has its own.
-    deep: [S; 2],
+    /// How far it has sunk in, in m.
+    deep: S,
 }
 
 /// What a [`Feel`] remembers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FeelState<S: Real, const F: usize> {
     soles: [Sole<S>; F],
+    /// How much deeper each point is than when its foot came down, and the deepest that it was, in m.
+    deep: [[S; 2]; F],
     footing: Footing<S>,
 }
 
@@ -185,7 +187,7 @@ impl<S: Real, const N: usize, const F: usize> Feel<S, N, F> {
             faster: Vector3::zeros(),
             gets: Vector3::zeros(),
             loads: [zero; 2],
-            deep: [zero; 2],
+            deep: zero,
         };
         Self {
             robot,
@@ -194,6 +196,7 @@ impl<S: Real, const N: usize, const F: usize> Feel<S, N, F> {
             radius: zero,
             memory: FeelState {
                 soles: [sole; F],
+                deep: [[zero; 2]; F],
                 footing: Footing {
                     friction,
                     sink: zero,
@@ -310,10 +313,6 @@ impl<S: Real, const N: usize, const F: usize> Controller for Feel<S, N, F> {
                     self.feet[*g].link == self.feet[f].link && planned[*g] && touching[*g]
                 })
             };
-            let deep = |soles: &[Sole<S>; F]| {
-                let all = on().map(|g| soles[g].deep[1]);
-                all.fold(<S as FloatCore>::infinity(), FloatCore::min)
-            };
             let sole = &mut memory.soles[f];
             if !planned[f] {
                 sole.since = None;
@@ -333,8 +332,9 @@ impl<S: Real, const N: usize, const F: usize> Controller for Feel<S, N, F> {
                 (sole.wants, sole.gets) = (Vector3::zeros(), Vector3::zeros());
                 sole.loads = [S::zero(); 2];
                 sole.faster = Vector3::zeros();
+                sole.deep = S::zero();
                 for g in on() {
-                    memory.soles[g].deep = [S::zero(); 2];
+                    memory.deep[g] = [S::zero(); 2];
                 }
             }
             let sole = &mut memory.soles[f];
@@ -342,8 +342,8 @@ impl<S: Real, const N: usize, const F: usize> Controller for Feel<S, N, F> {
             sole.since = Some(before + dt);
 
             // How the ground lies below its points. In snow, a foot tilts, and all of its points are too deep or too high together. So they do not count more than one.
-            let sink = FloatCore::max(memory.footing.sink, deep(&memory.soles));
-            let sole = &mut memory.soles[f];
+            let Footing { sink, uneven, .. } = memory.footing;
+            let sink = FloatCore::max(sink.hypot(uneven), sole.deep);
             let Some(plane) = sole.plane.as_mut() else {
                 continue;
             };
@@ -373,16 +373,21 @@ impl<S: Real, const N: usize, const F: usize> Controller for Feel<S, N, F> {
             let at = on().fold(Vector3::zeros(), |sum, g| sum + self.feet[g].at) / many
                 - turn.inverse() * up * self.radius;
             let (_, speed) = self.robot.moving_point(state, link, &at);
-            // How deep each point is. If a foot comes down on its heel and then turns until it is flat, that point does not sink in, and only this one counts.
+            // If a foot comes down on its heel and then turns until it is flat, its tip goes down, but its heel does not. So the ground gave way only if all points went down by more than noise.
+            let (mut least, mut all) = (<S as FloatCore>::infinity(), S::zero());
             for g in on() {
-                let deep = &mut memory.soles[g].deep;
-                deep[0] -= points[g].1.dot(&up) * dt;
-                deep[1] = FloatCore::max(deep[1], deep[0]);
+                let [deep, deepest] = &mut memory.deep[g];
+                *deep -= points[g].1.dot(&up) * dt;
+                *deepest = FloatCore::max(*deepest, *deep);
+                least = FloatCore::min(least, *deepest);
+                all += *deepest;
             }
+            let least = least * least;
+            let deep = all / many * least / (least + guess.noise * guess.noise);
+            memory.soles[f].deep = deep;
             if before < real(SUNK) && before + dt >= real(SUNK) {
-                let deepest = deep(&memory.soles);
                 let footing = &mut memory.footing;
-                let off = deepest - footing.sink;
+                let off = deep - footing.sink;
                 footing.sink += off * real(LEARN);
                 let spread = footing.uneven * footing.uneven;
                 footing.uneven =
