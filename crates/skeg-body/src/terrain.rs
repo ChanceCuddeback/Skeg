@@ -17,6 +17,17 @@ pub struct Spot<S> {
 pub trait Terrain<S> {
     /// What the ground is like there, in the axes of the room. `None` if it does not know.
     fn spot(&self, place: &Vector2<S>) -> Option<Spot<S>>;
+
+    /// The closest place to this one where a foot can stand, at most so many m `within` it. `None` if there is none, or if it does not know: then, [`spot`](Self::spot) is `None` too.
+    ///
+    /// Unless somebody knows better, every place that it knows is fine.
+    fn safe(&self, place: &Vector2<S>, within: S) -> Option<Vector2<S>>
+    where
+        S: Copy,
+    {
+        let _ = within;
+        self.spot(place).map(|_| *place)
+    }
 }
 
 /// Knows nothing. Then, a robot expects level ground at the height of the feet that it stands on.
@@ -34,10 +45,28 @@ impl<S, A: Terrain<S>, B: Terrain<S>> Terrain<S> for (A, B) {
     fn spot(&self, place: &Vector2<S>) -> Option<Spot<S>> {
         self.0.spot(place).or_else(|| self.1.spot(place))
     }
+
+    fn safe(&self, place: &Vector2<S>, within: S) -> Option<Vector2<S>>
+    where
+        S: Copy,
+    {
+        if self.0.spot(place).is_some() {
+            self.0.safe(place, within)
+        } else {
+            self.1.safe(place, within)
+        }
+    }
 }
 
 impl<S, T: Terrain<S> + ?Sized> Terrain<S> for &T {
     fn spot(&self, place: &Vector2<S>) -> Option<Spot<S>> {
         (**self).spot(place)
+    }
+
+    fn safe(&self, place: &Vector2<S>, within: S) -> Option<Vector2<S>>
+    where
+        S: Copy,
+    {
+        (**self).safe(place, within)
     }
 }
