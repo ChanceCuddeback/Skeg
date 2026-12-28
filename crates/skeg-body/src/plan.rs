@@ -409,6 +409,83 @@ mod tests {
         x.to_f64().unwrap()
     }
 
+    /// A humanoid that walks ahead on level ground, with its feet 24 cm apart, and what it would do if it only thought about one step. `off` is how far it is from where it should be.
+    fn one_and_three_steps(moving: Vector2<f64>, off: Vector2<f64>) -> [Vector2<f64>; 2] {
+        let (fall, seconds, left) = (Falling { rate: 3.8 }, 0.3, 0.2);
+        let homes = [Vector2::new(0.0, 0.12), Vector2::new(0.0, -0.12)];
+        let growth = fall.growth(seconds);
+        let short = |moving: Vector2<f64>| fall.short(&moving.push(0.0), seconds).xy();
+        // The first foot stands, and the second one lands. The point of rest is this far from the feet that stand, when a step begins.
+        let sway = |group: usize| (homes[group] - homes[1 - group]) / (growth + 1.0);
+        let stands = Vector2::new(0.3, 0.12);
+        let start = stands + short(moving) + sway(1);
+        let rest = stands + (start - stands) * fall.growth(seconds - left) + off;
+        let planned = Situation {
+            center: rest - Vector2::new(0.05, 0.02),
+            rest,
+            fall,
+            group: 1,
+            left,
+            seconds,
+            count: 2,
+            sizes: &[4.0, 4.0],
+            places: &[stands, Vector2::new(0.2, -0.1)],
+            homes: &homes,
+            heading: 0.0,
+            turning: 0.0,
+            moving,
+            reach: [1.0; 2],
+            pairs: &[[None; PAIRS]; 2],
+        }
+        .solve()
+        .unwrap();
+        assert!(planned.off < 0.01 * (off.norm() + 1e-3), "{planned:?}");
+        // The capture point, a bit short of it to go on, and a bit to the outside to sway.
+        let lands = stands + (rest - stands) * fall.growth(left);
+        [lands - short(moving) - sway(0), planned.places[0]]
+    }
+
+    #[test]
+    fn without_trouble_it_does_what_one_step_would_do() {
+        let moving = Vector2::new(0.4, 0.05);
+        let [one, three] = one_and_three_steps(moving, Vector2::zeros());
+        assert!((one - three).norm() < 1e-5, "{one} {three}");
+        // After a shove, the next steps help a bit. But if they wait, there is more to do, so the first one does most of it.
+        let off = Vector2::new(0.05, -0.03);
+        let [far, less] = one_and_three_steps(moving, off).map(|place| place - one);
+        let part = less.dot(&far) / far.norm_squared();
+        std::println!("{part:.3} of what one step alone would do");
+        assert!(part > 0.85 && part < 0.95 && (less - far * part).norm() < 1e-6);
+    }
+
+    /// Along a slope, the push has to go through the center of mass, and keep it at the same height above the slope. That is all that `Falling` knows.
+    #[test]
+    fn it_falls_along_a_slope_as_on_level_ground() {
+        let (slope, height, gravity) = (Vector3::new(0.3, -0.1, 0.0), 0.65, 9.81);
+        let fall = Falling {
+            rate: (gravity / height).sqrt(),
+        };
+        let speeding = |place: &Vector3<f64>| {
+            // From the foot at the origin. So far up that the acceleration is along the slope.
+            let up = gravity / (place.z - slope.dot(place));
+            place * up - Vector3::z() * gravity
+        };
+        let (mut place, mut speed) = (
+            Vector3::new(0.05, -0.02, height + slope.x * 0.05 + slope.y * -0.02),
+            Vector3::new(0.3, 0.2, 0.3 * slope.x + 0.2 * slope.y),
+        );
+        let rest = fall.rest(&place, &speed).xy();
+        let dt = 1e-4;
+        for _ in 0..3000 {
+            speed += speeding(&place) * (dt / 2.0);
+            place += speed * dt;
+            speed += speeding(&place) * (dt / 2.0);
+        }
+        assert!((place.z - slope.dot(&place) - height).abs() < 1e-6);
+        let after = fall.rest(&place, &speed).xy();
+        assert!((after - rest * fall.growth(0.3)).norm() < 1e-6);
+    }
+
     #[test]
     fn it_steps_where_clarabel_says() {
         let (long, short) = (largest_error::<f64>(), largest_error::<f32>());

@@ -122,8 +122,9 @@ fn walks<const N: usize, const F: usize>(
     [way.x, way.y, turned / seconds, far / steps]
 }
 
-/// `inwards` is how far the hips turn the legs below the body, in rad.
+/// `inwards` is how far the hips turn the legs below the body, in rad. If it `plans`, it thinks about three steps at a time.
 fn on_four_legs(
+    plans: bool,
     groups: [usize; 4],
     seconds: f32,
     inwards: f64,
@@ -147,7 +148,10 @@ fn on_four_legs(
         ..*four_legs::walk::<f32>().gait()
     };
     let feet = four_legs::feet::<f32>(1.0);
-    let walk = Walk::new(four_legs::robot().cast(), feet, gait, &standing.cast());
+    let mut walk = Walk::new(four_legs::robot().cast(), feet, gait, &standing.cast());
+    if plans {
+        walk = walk.with_plan();
+    }
     let control = four_legs::control(friction);
     walks(
         four_legs::robot(),
@@ -175,12 +179,15 @@ fn a_trot_a_pace_and_a_walk_go_ahead() {
         // One leg at a time.
         ("walk", [1, 3, 0, 2], 0.16, 0.0),
     ] {
-        let [ahead, left, turning, far] = on_four_legs(groups, seconds, inwards, AHEAD, 0.4, NONE);
-        println!(
-            "{name}: {ahead:.3} m/s ahead, {left:.3} to the left, {turning:.3} rad/s, feet {far:.3} m ahead"
-        );
-        assert!(far.abs() < 0.02);
-        assert!((ahead - 0.3).abs() < 0.05 && left.abs() < 0.05 && turning.abs() < 0.05);
+        for plans in [false, true] {
+            let [ahead, left, turning, far] =
+                on_four_legs(plans, groups, seconds, inwards, AHEAD, 0.4, NONE);
+            println!(
+                "{name}, plans: {plans}: {ahead:.3} m/s ahead, {left:.3} to the left, {turning:.3} rad/s, feet {far:.3} m ahead"
+            );
+            assert!(far.abs() < 0.02);
+            assert!((ahead - 0.3).abs() < 0.05 && left.abs() < 0.05 && turning.abs() < 0.05);
+        }
     }
 }
 
@@ -330,7 +337,8 @@ fn a_humanoid_walks_outside() {
 fn a_trot_goes_outside() {
     for (name, ground, friction) in TERRAINS {
         let trouble = Trouble { ground, ..NONE };
-        let [ahead, left, ..] = on_four_legs([0, 1, 1, 0], 0.16, 0.0, AHEAD, friction, trouble);
+        let [ahead, left, ..] =
+            on_four_legs(false, [0, 1, 1, 0], 0.16, 0.0, AHEAD, friction, trouble);
         println!("{name}: {ahead:.3} m/s ahead, {left:.3} to the left");
         assert!((ahead - 0.3).abs() < 0.1 && left.abs() < 0.1);
     }

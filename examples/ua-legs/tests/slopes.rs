@@ -47,7 +47,7 @@ fn ahead(time: f64) -> (Wish<f32>, f64) {
 
 fn shoved(time: f64) -> (Wish<f32>, f64) {
     let push = if (3.0..3.1).contains(&time) {
-        240.0
+        300.0
     } else {
         0.0
     };
@@ -179,13 +179,15 @@ fn a_humanoid_goes_up_and_down_an_edge() {
     }
 }
 
-/// A third harder than what one step at a time has to survive.
+/// How it falls after a hard shove is chaotic, so only how often it does means something. With one step at a time, it is still up after 10 of these 16.
 #[test]
 fn a_humanoid_that_plans_catches_itself() {
-    for i in 0..8 {
-        let towards = f64::from(i) * PI / 4.0;
-        let place = humanoid(true, FIRM, shoved, towards, 6.0);
+    let mut good = 0;
+    for i in 0..16 {
+        let towards = f64::from(i) * PI / 8.0;
+        let place = humanoid(true, FIRM, shoved, towards, 5.0);
         println!("pushed towards {towards:.2} rad: {place:.2?}");
-        assert!(place.is_ok());
+        good += u32::from(place.is_ok());
     }
+    assert!(good >= 12, "{good} of 16");
 }
