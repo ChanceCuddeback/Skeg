@@ -6,8 +6,10 @@ use skeg::nalgebra::{Dim, Matrix, Matrix3, RawStorage, Rotation3, SMatrix, SVect
 use skeg_body::{Joint, Link};
 
 /// The answers by name, one row of numbers for each.
+#[allow(dead_code, reason = "not all tests need them")]
 pub struct Answers(HashMap<&'static str, Vec<f64>>);
 
+#[allow(dead_code, reason = "not all tests need them")]
 impl Answers {
     pub fn read(text: &'static str) -> Self {
         let lines = text.lines().filter(|line| !line.starts_with('#'));
@@ -42,6 +44,7 @@ impl<R: Dim, C: Dim, M: RawStorage<f64, R, C>> Largest for Matrix<f64, R, C, M> 
     }
 }
 
+#[allow(dead_code, reason = "not all tests need it")]
 pub fn vector<const N: usize>(numbers: &[f64]) -> SVector<f64, N> {
     SVector::from_column_slice(numbers)
 }

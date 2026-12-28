@@ -2,8 +2,10 @@ use num_traits::float::FloatCore;
 use skeg::{
     manifold::Manifold,
     nalgebra::{
-        Matrix3, Quaternion, SMatrix, SVector, Scalar, UnitQuaternion, Vector3, try_convert,
+        ComplexField, Matrix3, Quaternion, SMatrix, SVector, Scalar, UnitQuaternion, Vector3,
+        try_convert,
     },
+    optimize::Number,
     real::{Real, real},
 };
 
@@ -42,7 +44,7 @@ impl<S: Real> Pose<S> {
     pub fn moved(&self, moving: &Vector3<S>, turning: &Vector3<S>, seconds: S) -> Self {
         Self {
             place: self.place + moving * seconds,
-            turn: self.turn * UnitQuaternion::from_scaled_axis(turning * seconds),
+            turn: self.turn * turned(&(turning * seconds)),
         }
     }
 
@@ -59,6 +61,33 @@ impl<S: Real> Pose<S> {
     pub(crate) fn matrix(&self) -> Matrix3<S> {
         self.turn.to_rotation_matrix().into_inner()
     }
+}
+
+/// A turn about an axis by its length, in rad. (The exponential map.)
+///
+/// Like [`UnitQuaternion::from_scaled_axis`]. But that one takes sines in `f64` on a chip, even for `f32`.
+pub(crate) fn turned<S: Real>(axis: &Vector3<S>) -> UnitQuaternion<S> {
+    let half = axis * real::<S>(0.5);
+    let square = half.norm_squared();
+    let (share, cos) = if square < real(1e-3) {
+        // Most turns within a step are so small that a few terms are exact.
+        let series = |terms: [f64; 4]| {
+            let sum = terms
+                .iter()
+                .rev()
+                .fold(S::zero(), |sum, term| sum * square + real(*term));
+            S::one() - square * sum
+        };
+        (
+            series([1.0 / 6.0, -1.0 / 120.0, 1.0 / 5040.0, 0.0]),
+            series([0.5, -1.0 / 24.0, 1.0 / 720.0, -1.0 / 40320.0]),
+        )
+    } else {
+        let angle = ComplexField::sqrt(square);
+        let (sin, cos) = Number::<S>::sin_cos(angle);
+        (sin / angle, cos)
+    };
+    UnitQuaternion::new_unchecked(Quaternion::from_parts(cos, half * share))
 }
 
 /// How it moves, and how it turns.
@@ -86,9 +115,32 @@ impl<S: Real> Manifold<S, 6> for Pose<S> {
 
     fn transport(&self, step: &SVector<S, 6>) -> SMatrix<S, 6, 6> {
         let [_, turning] = parts(step);
-        let back = UnitQuaternion::from_scaled_axis(-turning).to_rotation_matrix();
+        let back = turned(&-turning).to_rotation_matrix();
         let mut matrix = SMatrix::<S, 6, 6>::identity();
         matrix.fixed_view_mut::<3, 3>(3, 3).copy_from(back.matrix());
         matrix
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turns_are_those_of_nalgebra() {
+        for size in [0.0, 1e-9, 1e-3, 0.0632, 0.0633, 0.3, 3.0, 7.0] {
+            let axis = Vector3::new(0.6, -0.48, 0.64) * size;
+            let off = turned(&axis).coords - UnitQuaternion::from_scaled_axis(axis).coords;
+            assert!(off.norm() < 3e-15, "{size}: {off}");
+            let single = turned(&axis.cast::<f32>()).coords.cast::<f64>();
+            // An angle of 7 rad has no more digits.
+            assert!((single - turned(&axis).coords).norm() < 6e-7, "{size}");
+        }
+        assert!(
+            turned(&Vector3::new(0.0, f64::NAN, 0.0))
+                .coords
+                .iter()
+                .any(|x| x.is_nan())
+        );
     }
 }

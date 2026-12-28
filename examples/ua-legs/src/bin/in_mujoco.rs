@@ -2,9 +2,10 @@
 //!
 //! `py/mujoco_legs.py` starts this, and simulates the robot in `MuJoCo`. First, this writes down the robot: its links, its base, and where its feet are.
 //! Then it reads one line for each step: the time, where everything is, how it moves, and which feet touch the ground. It answers with the torques of the motors, what it wants
-//! the ground to do to each foot, and whether that was the best that there is.
+//! the ground to do to each foot, whether that was the best that there is, and where it thinks that it is and how fast it moves.
 //!
-//! The first argument is what to do, `stand` or `trot`, and the second one the friction that it believes in.
+//! The first argument is what to do, `stand` or `trot`, and the second one the friction that it believes in. If there is a third one, `alone`, it does not look at where it is and how it
+//! moves, but works that out from its gyroscope, its accelerometer, its joints and its feet.
 
 use std::io::{BufRead, Write, stdin, stdout};
 
@@ -13,7 +14,7 @@ use skeg::{
     Controller, Elapsed,
     nalgebra::{Quaternion, SVector, UnitQuaternion, Vector3},
 };
-use skeg_body::{Pose, Seen, State, Whole};
+use skeg_body::{Felt, Joints, Pose, Seen, State, Whole};
 use ua_legs::four_legs::{self, story, stroll};
 
 fn write(name: &str, numbers: impl IntoIterator<Item = f64>) {
@@ -69,17 +70,22 @@ fn main() -> anyhow::Result<()> {
     let mut arguments = std::env::args().skip(1);
     let trots = arguments.next().is_some_and(|what| what == "trot");
     let friction = arguments.next().map_or(Ok(0.3), |x| x.parse())?;
+    let is_alone = arguments.next().is_some_and(|how| how == "alone");
     describe();
     let control = four_legs::control::<f32>(friction);
     let mut walk = four_legs::walk::<f32>();
+    let mut sense = four_legs::sense::<f32>();
     let mut last = None;
     for line in stdin().lock().lines() {
         let numbers: Result<Vec<f32>, _> = line?.split_whitespace().map(str::parse).collect();
         let x = numbers.context("a number is not a number")?;
-        anyhow::ensure!(x.len() == 1 + 7 + 12 + 18 + 4, "42 numbers for each step");
+        anyhow::ensure!(
+            x.len() == 1 + 7 + 12 + 18 + 4 + 6,
+            "48 numbers for each step"
+        );
         let vector = |i: usize| Vector3::new(x[i], x[i + 1], x[i + 2]);
         let turn = Quaternion::new(x[4], x[5], x[6], x[7]);
-        let state = State {
+        let mut state = State {
             pose: Pose {
                 place: vector(1),
                 turn: UnitQuaternion::new_normalize(turn),
@@ -91,17 +97,27 @@ fn main() -> anyhow::Result<()> {
                 joints: SVector::from_column_slice(&x[26..38]),
             },
         };
+        let touching = core::array::from_fn(|f| x[38 + f] > 0.5);
+        let time = Elapsed::seconds(x[0] - last.replace(x[0]).unwrap_or(x[0]));
+        if is_alone {
+            let felt = Felt {
+                turning: vector(42),
+                acceleration: vector(45),
+                joints: Joints {
+                    positions: state.positions,
+                    speeds: state.speeds.joints,
+                },
+                standing: touching,
+            };
+            state = sense.step(&felt, time).context("it feels nonsense")?;
+        }
         let aim = if trots {
             let seen = Seen {
                 state,
-                touching: core::array::from_fn(|f| x[38 + f] > 0.5),
+                touching,
                 wish: stroll(x[0]),
             };
-            walk.step(
-                &seen,
-                Elapsed::seconds(x[0] - last.replace(x[0]).unwrap_or(x[0])),
-            )
-            .context("it makes no sense")?
+            walk.step(&seen, time).context("it makes no sense")?
         } else {
             story(x[0], &state)
         };
@@ -114,7 +130,15 @@ fn main() -> anyhow::Result<()> {
             .iter()
             .copied()
             .chain(pushes)
-            .chain([if effort.is_best { 1.0 } else { 0.0 }]);
+            .chain([if effort.is_best { 1.0 } else { 0.0 }])
+            .chain(state.pose.place.iter().copied())
+            .chain([
+                state.pose.turn.w,
+                state.pose.turn.i,
+                state.pose.turn.j,
+                state.pose.turn.k,
+            ])
+            .chain(state.speeds.moving.iter().copied());
         write("do", answer.map(f64::from));
         stdout().flush()?;
     }

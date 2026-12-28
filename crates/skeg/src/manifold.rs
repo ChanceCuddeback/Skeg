@@ -123,6 +123,14 @@ pub trait Manifold<T: Real, const N: usize>: Copy {
     fn transport(&self, _step: &SVector<T, N>) -> SMatrix<T, N, N> {
         SMatrix::identity()
     }
+
+    /// Multiplies `errors` with [`transport`](Self::transport). Each column is an error, or a part of one.
+    ///
+    /// This only saves work, so leave it out if in doubt. It helps for a large state of which only a few
+    /// numbers belong to an orientation, because a filter does this three times for each reading.
+    fn carry<const K: usize>(&self, step: &SVector<T, N>, errors: &mut SMatrix<T, N, K>) {
+        *errors = self.transport(step) * *errors;
+    }
 }
 
 impl<T: Real, const N: usize> Manifold<T, N> for SVector<T, N> {
@@ -200,6 +208,20 @@ where
             .fixed_view_mut::<NB, NB>(NA, NA)
             .copy_from(&self.1.transport(&b));
         matrix
+    }
+
+    fn carry<const K: usize>(&self, step: &SVector<T, N>, errors: &mut SMatrix<T, N, K>) {
+        let (a, b) = split(step);
+        if !A::FLAT {
+            let mut part = errors.fixed_rows::<NA>(0).into_owned();
+            self.0.carry(&a, &mut part);
+            errors.fixed_rows_mut::<NA>(0).copy_from(&part);
+        }
+        if !B::FLAT {
+            let mut part = errors.fixed_rows::<NB>(NA).into_owned();
+            self.1.carry(&b, &mut part);
+            errors.fixed_rows_mut::<NB>(NA).copy_from(&part);
+        }
     }
 }
 

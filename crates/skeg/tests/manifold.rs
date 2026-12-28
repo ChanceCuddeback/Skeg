@@ -132,6 +132,9 @@ fn transport<const N: usize, X: Manifold<f64, N>>(x: X, longest: f64) {
         let seen = differences(|error| x.plus(error).plus(&step).minus(&there));
         let claimed = x.transport(&step);
         assert!((claimed - seen).norm() < 1e-8, "{step}{claimed}{seen}");
+        let mut errors = seen;
+        x.carry(&step, &mut errors);
+        assert!((errors - claimed * seen).norm() < 1e-12, "{errors}");
     }
 }
 
