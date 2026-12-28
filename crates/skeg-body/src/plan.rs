@@ -1,0 +1,318 @@
+//! Where the next few feet should land, all at once.
+
+use num_traits::float::FloatCore;
+use skeg::{
+    nalgebra::{ComplexField, RealField, Rotation2, SMatrix, SVector, Vector2, Vector3},
+    optimize::squares::Squares,
+    real::{Real, real},
+};
+
+/// How many steps it looks ahead.
+///
+/// What is wrong at the end of a step is about 3 times as wrong one step later, so what happens after three steps hardly matters for the next one.
+pub const STEPS: usize = 3;
+const UNKNOWNS: usize = 2 * STEPS;
+const DEMANDS: usize = 2 * STEPS + 2;
+/// Pairs of feet that could be in each other's way in one step. If there are more, those that are closest count.
+pub const PAIRS: usize = 4;
+/// Limits for one step: how far legs reach along two axes and between them, and those pairs.
+const EACH: usize = 4 + PAIRS;
+const LIMITS: usize = STEPS * EACH;
+
+/// How much worse it is to be off by 1 m at the end, where it would fall over, than to step 1 m from where it usually does. Twice as much counts four times.
+const LAST: f64 = 10.0;
+/// Legs do not get longer, and cannot go through each other, whatever happens. That is worth more than being off by several m at the end.
+const SOLID: f64 = 10.0 * LAST * LAST;
+
+/// How something falls over that a point carries, at a constant height above the ground. (The linear inverted pendulum.)
+///
+/// It may also move along a slope. If its height above the slope stays the same, all of this is still true for how it moves as seen from above.
+#[derive(Clone, Copy, Debug)]
+pub struct Falling<S> {
+    /// `√(g / height)`, in 1/s.
+    pub rate: S,
+}
+
+impl<S: Real> Falling<S> {
+    /// How much further away the point of rest is a bit later, if the point that carries it stays.
+    pub fn growth(&self, seconds: S) -> S {
+        ComplexField::exp(self.rate * seconds)
+    }
+
+    /// Where the point that carries it would have to be so that it comes to rest above it, all from where the point is now.
+    pub fn rest(&self, away: &Vector3<S>, speed: &Vector3<S>) -> Vector3<S> {
+        away + speed / self.rate
+    }
+
+    /// How far to step short of the point of rest to move at this speed on average, with steps that take so long.
+    ///
+    /// One step later, this distance has grown by the factor [`growth`](Self::growth). To repeat, the next step has to take away as much as it has grown, and that is
+    /// how far it goes in a step.
+    pub fn short(&self, speed: &Vector3<S>, seconds: S) -> Vector3<S> {
+        speed * (seconds / (self.growth(seconds) - S::one()))
+    }
+}
+
+/// Two feet that must not come too close: one of the group that steps, and one of another group.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pair<S> {
+    pub other: usize,
+    /// From the other foot to this one, as seen by the robot, with a length of 1.
+    pub side: Vector2<S>,
+    /// How far the middle of this group has to be from that of the other one in that direction, in m. Below 0 if it can be on the other side.
+    pub least: S,
+}
+
+/// What a plan has to know. All places are seen from above, in the axes of the room, and `F` is the most groups that there can be.
+#[derive(Clone, Copy, Debug)]
+pub struct Situation<'a, S: Real, const F: usize> {
+    /// Where the center of mass is, and where it would come to rest.
+    pub center: Vector2<S>,
+    pub rest: Vector2<S>,
+    pub fall: Falling<S>,
+    /// Which group lands next, in how many seconds, and how long each step after that takes.
+    pub group: usize,
+    pub left: S,
+    pub seconds: S,
+    /// How many groups there are, and how many feet are in each one.
+    pub count: usize,
+    pub sizes: &'a [S; F],
+    /// Where the middle of each group is.
+    pub places: &'a [Vector2<S>; F],
+    /// Where it usually is, from the center of mass, as seen by the robot.
+    pub homes: &'a [Vector2<S>; F],
+    /// How the robot is turned when the first ones land, in rad, and how fast that changes.
+    pub heading: S,
+    pub turning: S,
+    /// How fast it should go, as seen by the robot.
+    pub moving: Vector2<S>,
+    /// How far legs reach ahead and to the side.
+    pub reach: [S; 2],
+    pub pairs: &'a [[Option<Pair<S>>; PAIRS]; F],
+}
+
+/// What to do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Planned<S> {
+    /// Where the middle of each of the next groups should land.
+    pub places: [Vector2<S>; STEPS],
+    /// How far it is from where it should be after that, in m, so that it could go on forever.
+    pub off: S,
+    /// How far all of it is from what it usually does, in m.
+    pub effort: S,
+}
+
+/// Some fixed place and a part of each step: a number in proportion to the unknowns, for both axes.
+#[derive(Clone, Copy)]
+struct Sum<S: Real> {
+    fixed: Vector2<S>,
+    parts: SVector<S, STEPS>,
+}
+
+impl<S: Real> Sum<S> {
+    fn at(fixed: Vector2<S>) -> Self {
+        Self {
+            fixed,
+            parts: SVector::zeros(),
+        }
+    }
+
+    /// Where this step lands.
+    fn step(i: usize) -> Self {
+        Self {
+            fixed: Vector2::zeros(),
+            parts: SVector::ith(i, S::one()),
+        }
+    }
+
+    /// This, and so many times the other one.
+    fn and(self, times: S, other: &Self) -> Self {
+        Self {
+            fixed: self.fixed + other.fixed * times,
+            parts: self.parts + other.parts * times,
+        }
+    }
+
+    fn times(self, times: S) -> Self {
+        Self {
+            fixed: self.fixed * times,
+            parts: self.parts * times,
+        }
+    }
+
+    /// How far it is along some direction: what each unknown does to that, and what is there anyway.
+    fn along(&self, way: &Vector2<S>) -> (SVector<S, UNKNOWNS>, S) {
+        let each = SVector::from_fn(|i, _| self.parts[i / 2] * way[i % 2]);
+        (each, self.fixed.dot(way))
+    }
+
+    fn value(&self, x: &SVector<S, UNKNOWNS>) -> Vector2<S> {
+        (0..STEPS).fold(self.fixed, |sum, i| {
+            sum + Vector2::new(x[2 * i], x[2 * i + 1]) * self.parts[i]
+        })
+    }
+}
+
+impl<S: Real, const F: usize> Situation<'_, S, F> {
+    /// The middle of the feet that carry it while this group is in the air.
+    fn carrier(&self, places: &[Sum<S>; F], group: usize) -> Sum<S> {
+        let (mut sum, mut count) = (Sum::at(Vector2::zeros()), S::zero());
+        for other in (0..self.count).filter(|other| *other != group) {
+            sum = sum.and(self.sizes[other], &places[other]);
+            count += self.sizes[other];
+        }
+        sum.times(S::one() / count)
+    }
+
+    /// How the center of mass and the point of rest move on in one step.
+    fn later(&self, [center, rest]: [Sum<S>; 2], carrier: &Sum<S>, growth: S) -> [Sum<S>; 2] {
+        // One part of the way to the feet grows, and the other one shrinks.
+        let away = rest.and(-S::one(), carrier);
+        let calms = center.times(real(2.0)).and(-S::one(), &rest);
+        let calms = calms.and(-S::one(), carrier);
+        let half = real::<S>(0.5);
+        [
+            carrier
+                .and(half * growth, &away)
+                .and(half / growth, &calms),
+            carrier.and(growth, &away),
+        ]
+    }
+
+    /// The best steps. `None` if a number makes no sense.
+    pub fn solve(&self) -> Option<Planned<S>> {
+        let turn = |i: usize| {
+            Rotation2::new(self.heading + self.turning * self.seconds * real::<S>(i as f64))
+        };
+        let next = |group: usize| (group + 1) % self.count;
+        let one = S::one();
+        let mut problem = Squares {
+            effect: SMatrix::<S, DEMANDS, UNKNOWNS>::zeros(),
+            demand: SVector::zeros(),
+            // Only so that there is always an answer. The usual steps say what each one should be.
+            pull: SVector::repeat(real(1e-3)),
+            preferred: SVector::zeros(),
+            limited: SMatrix::<S, UNKNOWNS, LIMITS>::zeros(),
+            low: SVector::repeat(-<S as FloatCore>::infinity()),
+            high: SVector::repeat(<S as FloatCore>::infinity()),
+            prices: SVector::repeat(real(SOLID)),
+        };
+        let mut places = self.places.map(Sum::at);
+        let mut group = self.group;
+        let mut carrier = self.carrier(&places, group);
+        let mut body = self.later(
+            [Sum::at(self.center), Sum::at(self.rest)],
+            &carrier,
+            self.fall.growth(self.left),
+        );
+        let growth = self.fall.growth(self.seconds);
+        let mut wanted = [(Sum::at(Vector2::zeros()), one); STEPS + 1];
+        for i in 0..STEPS {
+            let turned = turn(i);
+            let lands = Sum::step(i);
+            // As far from the others as usual, and a bit further ahead for each step since they landed.
+            let (mut home, mut since, mut count) = (Vector2::zeros(), S::zero(), S::zero());
+            for other in (0..self.count).filter(|other| *other != group) {
+                let steps = (group + self.count - other) % self.count;
+                home += self.homes[other] * self.sizes[other];
+                since += real::<S>(steps as f64) * self.sizes[other];
+                count += self.sizes[other];
+            }
+            let usual = turned
+                * (self.homes[group] - home / count + self.moving * (self.seconds * since / count));
+            wanted[i] = (lands.and(-one, &carrier).and(-one, &Sum::at(usual)), one);
+
+            let mut limits = Limits {
+                problem: &mut problem,
+                next: i * EACH,
+            };
+            // Legs reach to an ellipse around where the feet usually are.
+            let far = lands
+                .and(-one, &body[0])
+                .and(-one, &Sum::at(turned * self.homes[group]));
+            let [ahead, aside] = self.reach;
+            let diagonal = real::<S>(core::f64::consts::FRAC_1_SQRT_2);
+            for (x, y) in [
+                (one, S::zero()),
+                (S::zero(), one),
+                (diagonal, diagonal),
+                (diagonal, -diagonal),
+            ] {
+                let way = turned * Vector2::new(x / ahead, y / aside);
+                limits.keep(&far, &way, [-one, one]);
+            }
+            for pair in &self.pairs[group] {
+                if let Some(pair) = pair {
+                    let gap = lands.and(-one, &places[pair.other]);
+                    let ways = [pair.least, <S as FloatCore>::infinity()];
+                    limits.keep(&gap, &(turned * pair.side), ways);
+                } else {
+                    limits.next += 1;
+                }
+            }
+
+            places[group] = lands;
+            group = next(group);
+            carrier = self.carrier(&places, group);
+            if i + 1 < STEPS {
+                body = self.later(body, &carrier, growth);
+            }
+        }
+
+        // From then on, each group goes on in the same way forever. The point of rest has to be where it stays close to all of these steps: their middle, where each next one counts less by
+        // the factor by which it grows.
+        let last = turn(STEPS - 1);
+        let goes = last * self.moving * (self.seconds * real::<S>(self.count as f64));
+        let mut ends = Sum::at(Vector2::zeros());
+        let mut share = one;
+        for _ in 0..self.count {
+            ends = ends.and((one - one / growth) * share, &carrier);
+            places[group] = places[group].and(one, &Sum::at(goes));
+            group = next(group);
+            carrier = self.carrier(&places, group);
+            share /= growth;
+        }
+        let ends = ends
+            .times(one / (one - share))
+            .and(share / (one - share), &Sum::at(goes));
+        let off = body[1].and(-one, &ends);
+        wanted[STEPS] = (off, real(LAST));
+
+        for (i, (sum, weight)) in wanted.iter().enumerate() {
+            for (j, way) in [Vector2::x(), Vector2::y()].iter().enumerate() {
+                let (each, anyway) = sum.along(way);
+                problem
+                    .effect
+                    .set_row(2 * i + j, &(each * *weight).transpose());
+                problem.demand[2 * i + j] = -anyway * *weight;
+            }
+        }
+        let x = problem.solve_in_place()?.x;
+        let effort = wanted
+            .iter()
+            .map(|(sum, weight)| (sum.value(&x) * *weight).norm_squared())
+            .fold(S::zero(), |sum, x| sum + x);
+        Some(Planned {
+            places: core::array::from_fn(|i| Vector2::new(x[2 * i], x[2 * i + 1])),
+            off: off.value(&x).norm(),
+            effort: ComplexField::sqrt(effort),
+        })
+    }
+}
+
+/// Writes one limit after the other.
+struct Limits<'a, S: Real> {
+    problem: &'a mut Squares<S, UNKNOWNS, DEMANDS, LIMITS>,
+    next: usize,
+}
+
+impl<S: Real> Limits<'_, S> {
+    /// The sum has to stay between these along some way.
+    fn keep(&mut self, sum: &Sum<S>, way: &Vector2<S>, [low, high]: [S; 2]) {
+        let (each, anyway) = sum.along(way);
+        self.problem.limited.set_column(self.next, &each);
+        self.problem.low[self.next] = low - anyway;
+        self.problem.high[self.next] = high - anyway;
+        self.next += 1;
+    }
+}

@@ -8,7 +8,11 @@ use skeg::{
     real::{Real, all_finite, real},
 };
 
-use crate::{Aim, Floating, Foot, Pose, State, Step, Terrain, Unknown, Whole, pose::turned};
+use crate::{
+    Aim, Floating, Foot, Pose, State, Step, Terrain, Unknown, Whole,
+    plan::{Falling, PAIRS, Pair, Planned, Situation},
+    pose::turned,
+};
 
 /// A foot in the air gets no less time than this for the rest of its way, in s. Otherwise, it would have to be infinitely fast at the end.
 const LEAST: f64 = 0.03;
@@ -138,7 +142,20 @@ pub struct Walk<S: Scalar, const N: usize, const F: usize> {
     height: S,
     /// Where its feet are then, from its center of mass, with x ahead.
     homes: [Vector3<S>; F],
+    /// What it has to know about the groups to plan several steps.
+    plan: Option<Groups<S, F>>,
     memory: WalkState<S, F>,
+}
+
+/// The groups of a gait, for a plan.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Groups<S: Scalar, const F: usize> {
+    /// How many points are in each one.
+    sizes: [S; F],
+    /// Where the middle of each is if the robot stands, from its center of mass, with x ahead.
+    homes: [Vector2<S>; F],
+    /// Which feet could hit each other.
+    pairs: [[Option<Pair<S>>; PAIRS]; F],
 }
 
 impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
@@ -195,6 +212,7 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
             joints: standing.positions,
             height: standing.pose.place.z - level,
             homes: places.map(|place| back * (place - center)),
+            plan: None,
             memory: WalkState {
                 group: 0,
                 since: None,
@@ -207,6 +225,87 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
                 trim: Vector3::zeros(),
             },
         }
+    }
+
+    /// It plans its next three steps together, instead of only the next one.
+    #[must_use]
+    pub fn with_plan(mut self) -> Self {
+        let groups = &self.gait.groups;
+        let mut sizes = [S::zero(); F];
+        for group in groups {
+            sizes[*group] += S::one();
+        }
+        let homes = self.middles(&self.homes);
+        let mut pairs = [[None; PAIRS]; F];
+        // Each link once. All of its points move together.
+        let is_first = |f: usize| !(0..f).any(|other| self.is_together(f, other));
+        for f in (0..F).filter(|f| is_first(*f)) {
+            for other in (0..F).filter(|other| is_first(*other) && groups[*other] != groups[f]) {
+                let way = (self.foot(&self.homes, f) - self.foot(&self.homes, other)).xy();
+                let side = way.normalize();
+                let usual = (homes[groups[f]] - homes[groups[other]]).dot(&side);
+                let room = way.norm() - self.gait.apart;
+                let mut pair = Some((
+                    Pair {
+                        other: groups[other],
+                        side,
+                        least: usual - room,
+                    },
+                    room,
+                ));
+                // Those that have the least room come first, and the last ones drop out.
+                for place in &mut pairs[groups[f]] {
+                    let is_closer = match (&pair, &place) {
+                        (Some((_, room)), Some((_, its))) => room < its,
+                        (Some(_), None) => true,
+                        _ => false,
+                    };
+                    if is_closer {
+                        core::mem::swap(&mut pair, place);
+                    }
+                }
+            }
+        }
+        self.plan = Some(Groups {
+            sizes,
+            homes,
+            pairs: pairs.map(|its| its.map(|pair| pair.map(|(pair, _)| pair))),
+        });
+        self
+    }
+
+    /// Where the middle of each group is.
+    fn middles(&self, places: &[Vector3<S>; F]) -> [Vector2<S>; F] {
+        let count = self.count();
+        core::array::from_fn(|group| {
+            if group < count {
+                middle(places, |f| self.gait.groups[f] == group).xy()
+            } else {
+                Vector2::zeros()
+            }
+        })
+    }
+
+    /// The next steps.
+    fn ahead(&self, now: &Now<S, F>, groups: &Groups<S, F>, group: usize, left: S) -> Option<Planned<S>> {
+        Situation {
+            center: now.center.xy(),
+            rest: now.rest.xy(),
+            fall: now.fall,
+            group,
+            left,
+            seconds: self.gait.seconds,
+            count: self.count(),
+            sizes: &groups.sizes,
+            places: &self.middles(&now.places),
+            homes: &groups.homes,
+            heading: now.heading,
+            turning: now.turning,
+            moving: now.own.xy(),
+            reach: self.gait.reach,
+            pairs: &groups.pairs,
+        }
+        .solve()
     }
 
     /// How it walks.
@@ -244,6 +343,23 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
 
     /// Where the feet of a group should land, and how far that is from where they would have to, in m. 0 if they can get there.
     fn landing(&self, now: &Now<S, F>, group: usize, left: S) -> ([Vector3<S>; F], S) {
+        if let Some(groups) = &self.plan
+            && let Some(planned) = self.ahead(now, groups, group, left)
+        {
+            let support = middle(&now.places, |f| self.gait.groups[f] != group);
+            let middle = groups.homes[group];
+            let goals = self.homes.map(|home| {
+                let place = planned.places[0] + (now.turned * level(&(home - Vector3::new(middle.x, middle.y, S::zero())))).xy();
+                Vector3::new(place.x, place.y, support.z)
+            });
+            let miss = match knob("MISS", 0.0) as u32 { 0 => planned.off, 1 => planned.effort, 2 => {
+                let next = self.next(group);
+                let growth = now.fall.growth(self.gait.seconds);
+                let rest = support + (now.rest - support) * now.fall.growth(left);
+                let goal = rest - now.fall.short(&now.moving, self.gait.seconds) - now.turned * self.sway(next, growth);
+                (goal.xy() - planned.places[0]).norm() }, _ => S::zero() };
+            return (goals, miss);
+        }
         let Now {
             fall,
             places,
@@ -321,6 +437,10 @@ struct Now<S, const F: usize> {
     turned: UnitQuaternion<S>,
     /// How fast it should go.
     moving: Vector3<S>,
+    /// The same as seen by the robot, how far it will have turned to the left, and how fast it turns.
+    own: Vector3<S>,
+    heading: S,
+    turning: S,
 }
 
 impl<S: Real, const N: usize, const F: usize> Controller for Walk<S, N, F> {
@@ -401,7 +521,8 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
             let fall = Falling {
                 rate: ComplexField::sqrt(gravity / height),
             };
-            let turned = about_z(ahead + wish.turning * (later + seconds * real(0.5)));
+            let heading = ahead + wish.turning * (later + seconds * real(0.5));
+            let turned = about_z(heading);
             Now {
                 center,
                 speed: level(&speed),
@@ -410,6 +531,9 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
                 places,
                 turned,
                 moving: turned * (own + memory.trim),
+                own: own + memory.trim,
+                heading,
+                turning: wish.turning,
             }
         };
         // The next ones go, or it stands still.
@@ -676,33 +800,6 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
     }
 }
 
-/// How something falls over that a point carries, at a constant height. (The linear inverted pendulum.)
-#[derive(Clone, Copy)]
-struct Falling<S> {
-    /// `√(g / height)`, in 1/s.
-    rate: S,
-}
-
-impl<S: Real> Falling<S> {
-    /// Where that point would have to be so that it comes to rest above it, all from where the point is now.
-    fn rest(&self, away: &Vector3<S>, speed: &Vector3<S>) -> Vector3<S> {
-        away + speed / self.rate
-    }
-
-    /// How much further away that is a bit later, if the point stays.
-    fn growth(&self, seconds: S) -> S {
-        ComplexField::exp(self.rate * seconds)
-    }
-
-    /// How far to step short of the point of rest to move at this speed on average, with steps that take so long.
-    ///
-    /// One step later, this distance has grown by the factor [`growth`](Self::growth). To repeat, the next step has to take away as much as it has grown, and that is
-    /// how far it goes in a step.
-    fn short(&self, speed: &Vector3<S>, seconds: S) -> Vector3<S> {
-        speed * (seconds / (self.growth(seconds) - S::one()))
-    }
-}
-
 /// The middle of some of them.
 fn middle<S: Real, const F: usize>(
     places: &[Vector3<S>; F],
@@ -881,3 +978,6 @@ mod tests {
         assert!(((after - before) - wish).norm() < 1e-4, "{before} {after}");
     }
 }
+
+extern crate std;
+pub fn knob(name: &str, or: f64) -> f64 { std::env::var(name).map_or(or, |x| x.parse().unwrap()) }

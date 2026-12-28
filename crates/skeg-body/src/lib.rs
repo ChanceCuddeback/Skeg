@@ -7,6 +7,7 @@ mod follow;
 mod limbs;
 mod link;
 mod places;
+mod plan;
 mod pose;
 mod sense;
 mod small;

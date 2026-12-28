@@ -94,6 +94,11 @@ impl<const N: usize, const F: usize> World<N, F> {
         }
     }
 
+    /// Where its center of mass is.
+    pub fn state_center(&self) -> Vector3<f64> {
+        self.robot.center_of_mass(&self.state)
+    }
+
     /// Where the feet are.
     pub fn places(&self) -> [Vector3<f64>; F] {
         self.feet
