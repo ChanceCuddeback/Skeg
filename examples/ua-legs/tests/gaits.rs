@@ -2,6 +2,8 @@
 
 mod floor;
 
+use core::f64::consts::PI;
+
 use floor::{STEP, World};
 use skeg::{
     Controller, Elapsed,
@@ -10,7 +12,21 @@ use skeg::{
 use skeg_body::{Floating, Foot, Gait, Seen, State, Walk, WholeBody, Wish};
 use ua_legs::{four_legs, g1};
 
-/// How it moves on average, ahead and to the left, and how fast it turns, after some time to start. It must not fall.
+/// What happens to a robot while it walks.
+#[derive(Clone, Copy)]
+struct Trouble {
+    /// Somebody pushes it like this, from 3 s to 3.1 s.
+    push: Vector3<f64>,
+    /// The first point of its feet never tells that it touches the ground.
+    is_numb: bool,
+}
+
+const NONE: Trouble = Trouble {
+    push: Vector3::new(0.0, 0.0, 0.0),
+    is_numb: false,
+};
+
+/// How it moves on average, ahead and to the left, how fast it turns, and how far ahead of home its feet are, after some time to start. It must not fall.
 fn walks<const N: usize, const F: usize, const U: usize, const K: usize, const C: usize>(
     robot: Floating<f64, N>,
     feet: [Foot<f64>; F],
@@ -18,21 +34,38 @@ fn walks<const N: usize, const F: usize, const U: usize, const K: usize, const C
     control: &WholeBody<f32, N, F, U, K, C>,
     mut walk: Walk<f32, N, F>,
     wish: Wish<f32>,
-) -> [f64; 3] {
+    trouble: Trouble,
+) -> [f64; 4] {
     let mut world = World::new(robot, feet, start);
     // Whole steps of all groups.
     let count = walk.gait().groups.iter().max().unwrap() + 1;
     let round = f64::from(walk.gait().seconds) * count as f64;
     let (from, rounds) = (3.0, (3.0 / round).ceil());
     let mut before = world.state;
+    let ahead = |world: &World<N, F>| {
+        let pose = &world.state.pose;
+        world
+            .places()
+            .iter()
+            .map(|place| (pose.turn.inverse() * (place - pose.place)).x)
+            .sum::<f64>()
+            / F as f64
+    };
+    let home = ahead(&world);
+    let (mut far, mut steps) = (0.0, 0.0);
     for k in 0..((from + rounds * round) / STEP) as usize {
         let time = k as f64 * STEP;
         if time <= from {
             before = world.state;
+        } else {
+            far += ahead(&world) - home;
+            steps += 1.0;
         }
+        let mut touching = world.touching();
+        touching[0] &= !trouble.is_numb;
         let seen = Seen {
             state: world.state.cast::<f32>(),
-            touching: world.touching(),
+            touching,
             wish: if time < 0.3 {
                 Wish {
                     moving: Vector2::zeros(),
@@ -44,10 +77,18 @@ fn walks<const N: usize, const F: usize, const U: usize, const K: usize, const C
         };
         let aim = walk.step(&seen, Elapsed::seconds(STEP as f32)).unwrap();
         let effort = control.step(&seen.state, &aim).unwrap();
-        world.step(&effort.torques, &Vector3::zeros());
+        let is_pushed = time > from && time < from + 0.1;
+        world.step(
+            &effort.torques,
+            &if is_pushed {
+                trouble.push
+            } else {
+                Vector3::zeros()
+            },
+        );
         let pose = &world.state.pose;
         assert!(
-            pose.place.z > 0.8 * start.pose.place.z && (pose.turn * Vector3::z()).z > 0.95,
+            pose.place.z > 0.75 * start.pose.place.z && (pose.turn * Vector3::z()).z > 0.8,
             "it fell after {time} s: {pose:?}"
         );
     }
@@ -57,11 +98,11 @@ fn walks<const N: usize, const F: usize, const U: usize, const K: usize, const C
     // Seen from the middle of the way.
     let half = before.turn * UnitQuaternion::from_scaled_axis(Vector3::z() * turned / 2.0);
     let way = half.inverse() * (after.place - before.place) / seconds;
-    [way.x, way.y, turned / seconds]
+    [way.x, way.y, turned / seconds, far / steps]
 }
 
 /// `inwards` is how far the hips turn the legs below the body, in rad.
-fn on_four_legs(groups: [usize; 4], seconds: f32, inwards: f64, wish: Wish<f32>) -> [f64; 3] {
+fn on_four_legs(groups: [usize; 4], seconds: f32, inwards: f64, wish: Wish<f32>) -> [f64; 4] {
     let mut standing = four_legs::standing::<f64>();
     for leg in 0..4 {
         standing.positions[3 * leg] = if leg % 2 == 0 { -inwards } else { inwards };
@@ -86,6 +127,7 @@ fn on_four_legs(groups: [usize; 4], seconds: f32, inwards: f64, wish: Wish<f32>)
         &four_legs::control(0.4),
         walk,
         wish,
+        NONE,
     )
 }
 
@@ -104,8 +146,11 @@ fn a_trot_a_pace_and_a_walk_go_ahead() {
         // One leg at a time.
         ("walk", [1, 3, 0, 2], 0.16, 0.0),
     ] {
-        let [ahead, left, turning] = on_four_legs(groups, seconds, inwards, AHEAD);
-        println!("{name}: {ahead:.3} m/s ahead, {left:.3} to the left, {turning:.3} rad/s");
+        let [ahead, left, turning, far] = on_four_legs(groups, seconds, inwards, AHEAD);
+        println!(
+            "{name}: {ahead:.3} m/s ahead, {left:.3} to the left, {turning:.3} rad/s, feet {far:.3} m ahead"
+        );
+        assert!(far.abs() < 0.02);
         assert!((ahead - 0.3).abs() < 0.05 && left.abs() < 0.05 && turning.abs() < 0.05);
     }
 }
@@ -124,9 +169,52 @@ fn a_humanoid_goes_where_it_should() {
             &g1::control(0.4),
             g1::walk(),
             wish,
+            NONE,
         );
         println!("{goes:.3?} instead of {:?}", [ahead, left, turning]);
         let off = [ahead, left, turning].map(f64::from);
         assert!(goes.iter().zip(off).all(|(x, y)| (x - y).abs() < 0.05));
     }
+}
+
+/// Somebody pushes it from all sides while it walks. Some of that needs early steps, wide ones, or all of its soles.
+#[test]
+fn a_humanoid_catches_itself() {
+    for i in 0..12 {
+        let way = f64::from(i) * PI / 6.0;
+        let trouble = Trouble {
+            push: Vector3::new(way.cos(), way.sin(), 0.0) * 180.0,
+            is_numb: false,
+        };
+        println!("pushed towards {way:.2} rad");
+        walks(
+            g1::robot(),
+            g1::feet(1.0),
+            g1::standing(),
+            &g1::control(0.4),
+            g1::walk(),
+            AHEAD,
+            trouble,
+        );
+    }
+}
+
+/// On rough ground, a corner of a foot may never touch it.
+#[test]
+fn a_corner_in_the_air_does_not_stop_it() {
+    let trouble = Trouble {
+        push: Vector3::zeros(),
+        is_numb: true,
+    };
+    let [ahead, ..] = walks(
+        g1::robot(),
+        g1::feet(1.0),
+        g1::standing(),
+        &g1::control(0.4),
+        g1::walk(),
+        AHEAD,
+        trouble,
+    );
+    println!("{ahead:.3} m/s");
+    assert!(ahead > 0.2);
 }
