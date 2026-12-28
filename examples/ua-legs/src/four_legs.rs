@@ -6,9 +6,11 @@ use skeg::{
     real::{Real, real},
 };
 use skeg_body::{
-    Aim, Base, Floating, Foot, Gait, Inertial, Joint, Link, Pose, Sense, State, Step, Touch, Walk,
-    Weights, Whole, WholeBody, Wish,
+    Aim, Base, Floating, Foot, Gait, HeightMap, Inertial, Joint, Link, Look, Pose, Sense, State,
+    Step, Touch, Walk, Weights, Whole, WholeBody, Wish,
 };
+
+use crate::sight::{Eye, Map};
 
 /// Three for each leg.
 pub const JOINTS: usize = 12;
@@ -229,6 +231,35 @@ pub fn touch<S: Real>() -> Touch<S, JOINTS, FEET, 12> {
         turn: UnitQuaternion::identity(),
     };
     Touch::new(robot().cast(), feet(1.0), sensor, real(8.0), real(0.005))
+}
+
+/// A lidar and a depth camera like those of the [humanoid](crate::g1::eyes), at the front of its trunk. As made up as the robot is.
+pub fn eyes() -> [Eye<f64>; 2] {
+    let at = |place: [f64; 3], roll, pitch, noise| Eye {
+        link: None,
+        pose: Pose {
+            place: place.into(),
+            turn: UnitQuaternion::from_euler_angles(roll, pitch, 0.0),
+        },
+        noise,
+    };
+    [
+        at([0.25, 0.0, 0.1], core::f64::consts::PI, 0.0, [0.02, 0.0]),
+        at([0.23, 0.0, 0.05], 0.0, 0.8, [0.0, 0.005]),
+    ]
+}
+
+/// What it knows about the ground, at first nothing.
+pub fn map() -> Map {
+    HeightMap::new(Look {
+        cell: 0.04,
+        foot: 0.06,
+        rough: 0.02,
+        steep: 0.5,
+        // `Sense` drifts by up to 7 cm within 18 s and 4 m on level ground, and not while it stands.
+        wander: [0.002, 0.02],
+        unsure: 0.05,
+    })
 }
 
 /// How it takes steps: a trot, with 0.16 s for each step.

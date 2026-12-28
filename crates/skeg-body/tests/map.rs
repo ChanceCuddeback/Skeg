@@ -39,33 +39,53 @@ fn look_at<const W: usize>(
     for (i, j) in (0..W * W).map(|k| (k / W, k % W)) {
         let [x, y] = [(i, middle.x), (j, middle.y)]
             .map(|(i, middle)| (middle + i as f64 - (W / 2) as f64 + 0.5) * cell);
-        assert!(map.see(&Vector3::new(x, y, ground(x, y)), 0.001));
+        for _ in 0..2 {
+            assert!(map.see(&Vector3::new(x, y, ground(x, y)), 0.001));
+        }
     }
 }
 
 #[test]
-fn many_readings_and_a_foot_count_as_in_least_squares() {
+fn many_readings_count_as_in_least_squares() {
     let answers = read();
-    let one = |name: &str, case| answers.case(&format!("fusion.{name}"), case, CASES)[0];
     for case in 0..CASES {
         let all = |name: &str| answers.case(&format!("fusion.{name}"), case, CASES);
         let mut map = HeightMap::<f64, 8>::new(LOOK);
+        // It does not believe the first one before somebody repeats it.
+        assert!(map.see(&Vector3::new(0.01, 0.01, all("seen")[0]), all("noises")[0]));
+        assert_eq!(map.height(&ORIGIN), None);
         for ((height, noise), wait) in all("seen").iter().zip(all("noises")).zip(all("waits")) {
-            assert!(map.go(&ORIGIN, *wait));
+            if *height != all("seen")[0] {
+                assert!(map.go(&ORIGIN, *wait));
+            }
             assert!(map.see(&Vector3::new(0.01, 0.01, *height), *noise));
         }
         let (height, sigma) = map.height(&ORIGIN).unwrap();
-        assert!((height - one("height", case)).abs() < 1e-9);
-        assert!((sigma - one("sigma", case)).abs() < 1e-9);
-        assert!(map.feel(&Vector3::new(0.02, 0.0, one("felt", case)), 0.005));
-        let after = map.height(&ORIGIN).unwrap().0 - map.lift();
-        assert!((after - one("after", case)).abs() < 1e-9, "case {case}");
-        assert!(
-            (map.lift() - one("lift", case)).abs() < 1e-9,
-            "case {case}: {} and not {}",
-            map.lift(),
-            one("lift", case)
-        );
+        assert!((height - all("height")[0]).abs() < 1e-9);
+        assert!((sigma - all("sigma")[0]).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn a_foot_corrects_all_cells_as_in_a_normal_distribution() {
+    let answers = read();
+    for case in 0..CASES {
+        let all = |name: &str| answers.case(&format!("feet.{name}"), case, CASES);
+        let place = |i: usize| Vector2::new(0.01 + 0.04 * i as f64, -0.03);
+        let mut map = HeightMap::<f64, 16>::new(LOOK);
+        for (i, (height, wait)) in all("heights").iter().zip(all("waits")).enumerate() {
+            for _ in 0..2 {
+                assert!(map.see(&place(i).push(*height), 1e-6));
+            }
+            assert!(map.go(&ORIGIN, *wait));
+        }
+        let below = all("below")[0] as usize;
+        assert!(map.feel(&[place(below).push(all("felt")[0])], 0.005));
+        for (i, (after, its)) in all("after").iter().zip(all("sigmas")).enumerate() {
+            let (height, sigma) = map.height(&place(i)).unwrap();
+            assert!((height - after).abs() < 1e-7, "{height} and not {after}");
+            assert!((sigma - its).abs() < 1e-7, "{sigma} and not {its}");
+        }
     }
 }
 
@@ -82,7 +102,9 @@ fn patches_are_as_scipy_finds_them() {
         let mut map = HeightMap::<f64, 16>::new(look);
         for k in (0..256).filter(|k| noises[*k] > 0.0) {
             let [x, y] = [k / 16, k % 16].map(|i| (i as f64 - 7.5) * look.cell);
-            assert!(map.see(&Vector3::new(x, y, heights[k]), noises[k]));
+            for _ in 0..2 {
+                assert!(map.see(&Vector3::new(x, y, heights[k]), noises[k]));
+            }
         }
         let place = Vector2::from_column_slice(all("places"));
         let found = all("found");
@@ -141,7 +163,9 @@ fn it_is_as_good_with_small_numbers_far_away() {
     for k in 0..1024 {
         let away = Vector2::new((k / 32) as f32 - 15.5, (k % 32) as f32 - 15.5) * 0.04;
         let place = far + away;
-        assert!(map.see(&place.push(5.0 + away.x * 0.1), 0.001));
+        for _ in 0..2 {
+            assert!(map.see(&place.push(5.0 + away.x * 0.1), 0.001));
+        }
     }
     let Spot { height, up } = map.spot(&far).unwrap();
     assert!((height - 5.0).abs() < 1e-4, "{height}");
@@ -150,11 +174,15 @@ fn it_is_as_good_with_small_numbers_far_away() {
 
 #[test]
 fn a_foot_keeps_away_from_the_edge_of_a_step() {
-    let map = seen::<32>(LOOK, step);
+    let look = Look {
+        foot: 0.095,
+        ..LOOK
+    };
+    let map = seen::<32>(look, step);
     assert!(map.is_good(&ORIGIN));
     assert!(map.is_good(&Vector2::new(0.4, 0.0)));
-    // The cells next to the edge have their middle 2 cm from it.
-    for (x, is_good) in [(0.11, true), (0.13, false), (0.27, false), (0.29, true)] {
+    // The cells next to the edge have their middle 2 cm from it, and count if the circle touches them.
+    for (x, is_good) in [(0.1, true), (0.11, false), (0.29, false), (0.3, true)] {
         assert_eq!(map.is_good(&Vector2::new(x, 0.02)), is_good, "at {x} m");
     }
     // To the closer side of the two.
@@ -249,10 +277,9 @@ fn it_still_works_after_hours() {
     for _ in 0..100_000 {
         assert!(map.go(&place, 0.1));
         assert!(map.see(&Vector3::new(0.0, 0.0, 0.2), 0.01));
-        assert!(map.feel(&Vector3::new(0.0, 0.0, 0.25), 0.01));
     }
     let (height, sigma) = map.height(&place).unwrap();
-    assert!((height - 0.25).abs() < 2e-3, "{height}");
+    assert!((height - 0.2).abs() < 1e-3, "{height}");
     // Between readings, it loses 3 mm, and a reading has 1 cm. So the variance settles where p = q / 2 + sqrt(q² / 4 + q r) after the wait.
     assert!(sigma > 1e-3 && sigma < 6e-3, "{sigma}");
     // Not seen for 1 minute, it forgets.
@@ -305,38 +332,67 @@ fn one_wrong_point_changes_little_but_many_do() {
 }
 
 #[test]
-fn feet_move_the_whole_map() {
-    // The eyes are 3 cm too high, also ahead where no foot was.
-    let mut map = seen::<16>(LOOK, |x, _| 0.03 + 0.1 * x);
-    for (x, y) in [(-0.05, 0.05), (0.05, 0.05), (-0.05, -0.05), (0.05, -0.05)] {
-        assert!(map.feel(&Vector3::new(x, y, 0.1 * x), 0.002));
+fn a_robot_that_drifts_still_knows_the_ground_around_its_feet() {
+    // It saw a slope, walked 2 m to and fro, and now everything seems 3 cm higher than it did.
+    let slope = |x: f64, _: f64| 0.1 * x;
+    let look = Look {
+        wander: [0.0, 0.02],
+        ..LOOK
+    };
+    let mut map = seen::<16>(look, slope);
+    for k in 0..200 {
+        let x = if k % 2 == 0 { 0.01 } else { 0.0 };
+        assert!(map.go(&Vector2::new(x, 0.0), 0.02));
     }
-    assert!((map.lift() + 0.03).abs() < 3e-3, "{}", map.lift());
-    let ahead = map.spot(&Vector2::new(0.2, 0.0)).unwrap();
-    assert!((ahead.height - 0.02).abs() < 3e-3, "{}", ahead.height);
-    // What a foot says about new ground is right there, with what the eyes say later next to it.
+    // This cell is new, so it is right already.
+    let new = Vector2::new(0.22, 0.22);
+    for _ in 0..20 {
+        assert!(map.see(&new.push(0.03 + slope(new.x, 0.0)), 0.004));
+    }
+    let foot = [(-0.05, 0.05), (0.05, 0.05), (-0.05, -0.05), (0.05, -0.05)]
+        .map(|(x, y)| Vector3::new(x, y, 0.03 + slope(x, y)));
+    assert!(map.feel(&foot, 0.002));
+    for (x, y) in [(0.02, 0.02), (0.22, -0.22), (-0.22, 0.1), (new.x, new.y)] {
+        let (height, _) = map.height(&Vector2::new(x, y)).unwrap();
+        assert!((height - 0.03 - slope(x, y)).abs() < 1.5e-3, "{height}");
+    }
+    // Where nobody saw anything, it believes the foot at once.
     let mut other = HeightMap::<f64, 16>::new(LOOK);
-    assert!(other.feel(&Vector3::new(0.0, 0.0, 0.5), 0.002));
+    assert!(other.feel(&[Vector3::new(0.0, 0.0, 0.5)], 0.002));
     assert!((other.height(&ORIGIN).unwrap().0 - 0.5).abs() < 1e-12);
-    // And if the map already has a lift.
-    let new = Vector3::new(0.45, 0.45, 0.7);
-    assert!(map.go(&Vector2::new(0.2, 0.2), 0.0) && map.feel(&new, 0.002));
-    assert!((map.height(&new.xy()).unwrap().0 - 0.7).abs() < 1e-12);
 }
 
 #[test]
 fn a_foot_over_an_edge_does_not_lift_the_map() {
-    let mut map = seen::<16>(LOOK, |_, _| 0.0);
+    let mut map = seen::<16>(LOOK, |x, _| if x < 0.0 { 0.15 } else { 0.0 });
     let before = map.clone();
-    // Its other corners stand on something 15 cm high.
-    assert!(map.feel(&Vector3::new(0.0, 0.0, 0.15), 0.005));
-    assert_eq!(map, before);
-    // But the ground is not above a foot. If it breaks through, the map learns that, there and only there.
-    for _ in 0..2 {
-        assert!(map.feel(&Vector3::new(0.0, 0.0, -0.15), 0.005));
+    // The toes are in the air.
+    let foot = [-0.05, 0.05].map(|x| Vector3::new(x, 0.0, 0.15));
+    assert!(map.feel(&foot, 0.005));
+    for x in [-0.05, 0.05, 0.2, -0.2] {
+        let [now, before] = [&map, &before].map(|map| map.height(&Vector2::new(x, 0.0)));
+        assert!((now.unwrap().0 - before.unwrap().0).abs() < 1e-12);
     }
-    assert!((map.height(&ORIGIN).unwrap().0 + 0.15).abs() < 0.02);
-    assert!(map.lift().abs() < 0.025, "{}", map.lift());
+    // But the ground is not above a foot. If it breaks through, the map learns that, there and only there.
+    assert!(map.feel(&[Vector3::new(-0.05, 0.0, 0.0)], 0.005));
+    assert_eq!(map.height(&Vector2::new(-0.05, 0.0)).unwrap().0, 0.0);
+    assert_eq!(map.height(&Vector2::new(-0.1, 0.0)).unwrap().0, 0.15);
+}
+
+#[test]
+fn a_thing_in_the_air_is_not_the_ground() {
+    let mut map = HeightMap::<f64, 16>::new(LOOK);
+    // Points that do not agree with each other, where nobody sees the ground.
+    for k in 0..20 {
+        let height = 0.1 + 0.07 * f64::from(k * 7 % 11);
+        assert!(map.see(&Vector3::new(0.0, 0.0, height), 0.005));
+        assert_eq!(map.height(&ORIGIN), None);
+    }
+    // And two that do.
+    for _ in 0..2 {
+        assert!(map.see(&Vector3::new(0.0, 0.0, 0.02), 0.005));
+    }
+    assert!((map.height(&ORIGIN).unwrap().0 - 0.02).abs() < 1e-12);
 }
 
 #[test]
@@ -347,10 +403,11 @@ fn nonsense_changes_nothing() {
         for i in 0..3 {
             let mut point = Vector3::new(0.0, 0.0, 0.3);
             point[i] = bad;
-            assert!(!map.see(&point, 0.01) && !map.feel(&point, 0.01));
+            assert!(!map.see(&point, 0.01));
+            assert!(!map.feel(&[Vector3::zeros(), point], 0.01));
         }
         let point = Vector3::new(0.0, 0.0, 0.3);
-        assert!(!map.see(&point, bad) && !map.feel(&point, bad));
+        assert!(!map.see(&point, bad) && !map.feel(&[point], bad));
         assert!(!map.go(&ORIGIN, bad));
         assert!(!map.go(&Vector2::new(bad, 0.0), 0.1) && !map.go(&Vector2::new(0.0, bad), 0.1));
         assert_eq!(map.spot(&Vector2::new(0.0, bad)), None);
@@ -358,13 +415,13 @@ fn nonsense_changes_nothing() {
         assert_eq!(map.safe(&Vector2::new(bad, 0.0), 0.1), None);
     }
     let point = Vector3::new(0.0, 0.0, 0.3);
-    assert!(!map.see(&point, 0.0) && !map.see(&point, -0.01) && !map.feel(&point, 0.0));
+    assert!(!map.see(&point, 0.0) && !map.see(&point, -0.01) && !map.feel(&[point], 0.0));
     assert!(!map.go(&ORIGIN, -0.1) && !map.go(&Vector2::new(1e300, 0.0), 0.1));
     assert!(!map.go(&ORIGIN, 1e308) || map.height(&ORIGIN).is_none());
     // Far away is no nonsense, but not on the map.
     let mut map = before.clone();
     assert!(map.see(&Vector3::new(9.0, 0.0, 0.3), 0.01));
-    assert!(map.feel(&Vector3::new(0.0, -0.33, 0.3), 0.01));
+    assert!(map.feel(&[Vector3::new(0.0, -0.33, 0.3)], 0.01));
     assert_eq!(map, before);
 }
 

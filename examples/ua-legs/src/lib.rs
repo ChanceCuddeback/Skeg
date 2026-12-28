@@ -8,6 +8,7 @@ pub mod g1;
     reason = "a program wrote them"
 )]
 mod g1_links;
+pub mod sight;
 
 use skeg_lab_optimal::{hybrid::Run, skeg::nalgebra::SVector};
 use skeg_lab_plot::Series;

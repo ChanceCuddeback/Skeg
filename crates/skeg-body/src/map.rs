@@ -29,7 +29,7 @@ pub struct Look<S> {
 /// What the map knows about a square of the ground.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Cell<S> {
-    /// As the eyes said, in m.
+    /// In m, in the axes of the room.
     height: S,
     /// How far off that may be, as a variance in m², without what [`HeightMap::faded`] adds to all of them. Infinite if nobody saw it.
     doubt: S,
@@ -45,13 +45,16 @@ struct Cell<S> {
 ///
 /// 1. Tell it where the robot is with [`go`](Self::go), at any rate.
 /// 2. For each point that a camera or a lidar sees, call [`see`](Self::see). Leave out the robot itself, and what is above its head. Take the pose that the robot had **when it saw the point**.
-/// 3. For each foot that stands, call [`feel`](Self::feel) once or a few times during a step. A foot knows best how high the ground is, and eyes do not see what is below the robot.
+/// 3. For each foot that stands, call [`feel`](Self::feel) once during a step. A foot knows best how high the ground is, and eyes do not see what is below the robot.
 /// 4. Ask it as a [`Terrain`].
 ///
 /// # How it works
 ///
-/// Each new point moves the height of its cell, the more the less sure the cell is. Over time, all of them get less sure. What the feet say also moves the map as a whole (its
-/// [`lift`](Self::lift)), because if the eyes are off at one place, they are off by about the same nearby.
+/// Each new point moves the height of its cell, the more the less sure the cell is. One point alone is not enough, because eyes sometimes see things in the air: a second one has to agree.
+///
+/// All heights are in the axes that the robot believes in, and those drift. So a height that somebody saw a while ago is off by as much as the robot drifted since then, and that is the same for all
+/// heights of that age. A foot that stands shows how much it is below the foot. The map then moves with it, and what is older moves more. (The gain of a Kalman filter in which all cells share
+/// one random walk.)
 ///
 /// At the edge of a step, a cell has two heights. It keeps the upper one, because that is what carries a foot. So a point far above a cell only makes it less sure, and the next one like it counts. That
 /// also keeps out single points that are wrong. A point far below a cell counts only if many in a row say so.
@@ -74,18 +77,12 @@ pub struct HeightMap<S, const W: usize> {
     cells: [[Cell<S>; W]; W],
     /// By how much all cells got less sure, as a variance in m². So nobody has to go through all of them in each step.
     faded: S,
-    /// How much higher the ground is for the feet than for the eyes, in m.
-    lift: S,
-    /// How far off that may be, as a variance in m², without `faded`.
-    lift_doubt: S,
 }
 
 /// A height that is off by more than so many sigmas is from something else.
 const GATE: f64 = 3.0;
 /// So many points below a cell in a row outvote it.
 const PATIENCE: f64 = 8.0;
-/// How far the eyes may be off as a whole at the start, in m: how well somebody mounted them.
-const LIFT: f64 = 0.02;
 /// How much of the ground below a foot it has to know.
 const KNOWN: f64 = 0.75;
 
@@ -138,19 +135,12 @@ impl<S: Real, const W: usize> HeightMap<S, W> {
             first: Self::around([0; 2]),
             cells: [[Cell::unknown(); W]; W],
             faded: S::zero(),
-            lift: S::zero(),
-            lift_doubt: real(LIFT * LIFT),
         }
     }
 
     /// What it has to know about the robot.
     pub const fn look(&self) -> &Look<S> {
         &self.look
-    }
-
-    /// How much higher the ground is for the feet than for the eyes, in m. All heights that it tells already have that in them.
-    pub fn lift(&self) -> S {
-        self.lift
     }
 
     /// The robot is there now, and that took so many `seconds`. The map goes along.
@@ -192,7 +182,6 @@ impl<S: Real, const W: usize> HeightMap<S, W> {
             for cell in self.cells.iter_mut().flatten() {
                 cell.doubt += self.faded;
             }
-            self.lift_doubt += self.faded;
             self.faded = S::zero();
         }
         true
@@ -206,26 +195,27 @@ impl<S: Real, const W: usize> HeightMap<S, W> {
         let Some(noise) = Self::variance(point, noise) else {
             return false;
         };
-        let faded = self.faded;
+        let (faded, unsure) = (self.faded, self.look.unsure * self.look.unsure);
         let Some(cell) = self.cell_mut(&point.xy()) else {
             return true;
         };
         let doubt = cell.doubt + faded;
         let off = point.z - cell.height;
-        let both = doubt + noise;
-        let most = both * real(GATE * GATE);
-        if !FloatCore::is_finite(doubt) {
+        let gate = real::<S>(GATE * GATE);
+        if doubt > unsure {
+            // Nobody knows the ground there. If this is not the first point that says so, it does now.
+            let agrees = off * off <= noise * gate * real(2.0) && FloatCore::is_finite(doubt);
             *cell = Cell {
                 height: point.z,
-                doubt: noise - faded,
+                doubt: if agrees { noise } else { noise + unsure } - faded,
             };
-        } else if off * off <= most {
-            let share = doubt / both;
+        } else if off * off <= (doubt + noise) * gate {
+            let share = doubt / (doubt + noise);
             cell.height += off * share;
             cell.doubt = share * noise - faded;
         } else {
             // It is from something else. If the next one says the same, that fits.
-            let mut more = off * off / real(GATE * GATE);
+            let mut more = off * off / gate;
             if off < S::zero() {
                 more /= real(PATIENCE);
             }
@@ -234,55 +224,74 @@ impl<S: Real, const W: usize> HeightMap<S, W> {
         true
     }
 
-    /// A foot stands there, and the height of the ground below it may be off by `noise` in m (one sigma), as the robot knows its own legs. For a flat foot, tell it about each corner.
+    /// A foot stands there with these points, and each may be off by `noise` in m (one sigma), as the robot knows its own legs. For a flat foot, they are its corners.
     ///
-    /// The errors of a foot that stands stay the same. So do not repeat this in each step of the controller: a few times during each step of the foot are enough.
+    /// Call it once when a foot stands firmly, and not in each step of the controller. The errors of a foot stay the same while it stands, so it would believe them too much, and it takes a while,
+    /// because it goes through the whole map.
     ///
-    /// It passes over places that are not on the map. `false` if a number makes no sense. Then it changes nothing.
-    pub fn feel(&mut self, point: &Vector3<S>, noise: S) -> bool {
-        let Some(noise) = Self::variance(point, noise) else {
+    /// It passes over points that are not on the map. `false` if a number makes no sense. Then it changes nothing.
+    pub fn feel(&mut self, foot: &[Vector3<S>], noise: S) -> bool {
+        let Some(noise) = foot
+            .iter()
+            .try_fold(noise * noise, |_, point| Self::variance(point, noise))
+            .filter(|_| noise > S::zero())
+        else {
             return false;
         };
-        let (faded, lift) = (self.faded, self.lift);
-        let lifts = self.lift_doubt + faded;
-        let Some(cell) = self.cell_mut(&point.xy()) else {
-            return true;
-        };
-        let doubt = cell.doubt + faded;
-        if !FloatCore::is_finite(doubt) {
-            *cell = Cell {
-                height: point.z - lift,
-                doubt: noise + lifts - faded,
+        let faded = self.faded;
+        // How far the map is off below the foot, and how far it may be, on average.
+        let (mut off, mut doubt, mut count) = (S::zero(), S::zero(), S::zero());
+        for point in foot {
+            let Some(index) = self.index(&point.xy()).and_then(|index| self.slots(index)) else {
+                continue;
             };
-            return true;
+            let [i, j] = index;
+            let known = self.known(&self.cells[i][j]);
+            let its = known.map(|(height, doubt)| (point.z - height, doubt));
+            match its {
+                Some((its, doubts)) if its * its <= (doubts + noise) * real(GATE * GATE) => {
+                    off += its;
+                    doubt += doubts;
+                    count += S::one();
+                }
+                // A part of a foot that is far above the ground hangs over an edge.
+                Some((its, _)) if its > S::zero() => {}
+                // But the ground cannot be above a foot.
+                _ => {
+                    self.cells[i][j] = Cell {
+                        height: point.z,
+                        doubt: noise - faded,
+                    };
+                }
+            }
         }
-        let off = point.z - (cell.height + lift);
-        let both = doubt + lifts + noise;
-        if off * off <= both * real(GATE * GATE) {
-            // Either the map is off as a whole, or only this cell. The one that is less sure takes more of it. (A Kalman filter for both.)
-            let [share, lift_share] = [doubt, lifts].map(|its| its / both);
-            cell.height += off * share;
-            cell.doubt = doubt * (S::one() - share) - faded;
-            self.lift += off * lift_share;
-            self.lift_doubt = lifts * (S::one() - lift_share) - faded;
-        } else if off < S::zero() {
-            // The ground cannot be above a foot. If the next one says the same, that fits.
-            cell.doubt += off * off / real(GATE * GATE);
+        if count > S::zero() {
+            let (off, doubt) = (off / count, doubt / count);
+            let most = self.look.unsure * self.look.unsure;
+            for cell in self.cells.iter_mut().flatten() {
+                let its = cell.doubt + faded;
+                if its <= most {
+                    // They drifted together since somebody saw the one that is newer.
+                    let both = FloatCore::min(its, doubt);
+                    let share = both / (doubt + noise);
+                    cell.height += off * share;
+                    cell.doubt -= both * share;
+                }
+            }
         }
-        // A part of a foot that is far above the ground hangs over an edge.
         true
     }
 
-    /// How high the ground is in the cell at a place, for the feet, and how far off that may be, both in m (one sigma). `None` if it does not know.
+    /// How high the ground is in the cell at a place, and how far off that may be, both in m (one sigma). `None` if it does not know.
     ///
     /// A foot is larger than that. For where to put one, see [`Terrain::spot`] and [`Terrain::safe`].
     pub fn height(&self, place: &Vector2<S>) -> Option<(S, S)> {
         let [i, j] = self.slots(self.index(place)?)?;
         let (height, doubt) = self.known(&self.cells[i][j])?;
-        Some((height + self.lift, ComplexField::sqrt(doubt)))
+        Some((height, ComplexField::sqrt(doubt)))
     }
 
-    /// Its height without the lift, and its variance, if it is sure enough.
+    /// Its height and its variance, if it is sure enough.
     fn known(&self, cell: &Cell<S>) -> Option<(S, S)> {
         let doubt = cell.doubt + self.faded;
         (doubt <= self.look.unsure * self.look.unsure).then_some((cell.height, doubt))
@@ -328,7 +337,7 @@ impl<S: Real, const W: usize> HeightMap<S, W> {
         Vector2::from(index.map(|i| (real::<S>(f64::from(i)) + real(0.5)) * self.look.cell))
     }
 
-    /// All cells of the map with their middle at most so far from a place, as the way there and what it knows about them: the height without the lift, and the variance.
+    /// All cells of the map with their middle at most so far from a place, as the way there and what it knows about them: the height and the variance.
     fn near(
         &self,
         place: &Vector2<S>,
@@ -389,10 +398,12 @@ impl<S: Real, const W: usize> HeightMap<S, W> {
 
     /// Whether a foot can stand there: it knows the ground, it is not too steep, and nothing sticks out, no hole and no edge.
     pub fn is_good(&self, place: &Vector2<S>) -> bool {
+        // All cells that the circle touches, and not only those with their middle in it. A step may be there.
+        let far = self.look.foot + self.look.cell * real(0.5);
         self.patch(place).is_some_and(|patch| {
             Self::up(&patch).z >= self.upright
                 && self
-                    .near(place, self.look.foot)
+                    .near(place, far)
                     .filter_map(|(away, cell)| Some((away, cell?.0)))
                     .all(|(away, height)| {
                         let off = height - patch.height - patch.rise.dot(&away);
@@ -416,7 +427,7 @@ impl<S: Real, const W: usize> Terrain<S> for HeightMap<S, W> {
     /// From the plane that is closest to what it knows within the circle of a foot. `None` if it knows less than three quarters of that.
     fn spot(&self, place: &Vector2<S>) -> Option<Spot<S>> {
         self.patch(place).map(|patch| Spot {
-            height: patch.height + self.lift,
+            height: patch.height,
             up: Self::up(&patch),
         })
     }

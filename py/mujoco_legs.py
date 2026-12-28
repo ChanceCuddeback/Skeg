@@ -31,6 +31,8 @@ ROOT = Path(__file__).resolve().parent.parent
 PROGRAM = sys.argv[sys.argv.index("--controller") + 1] if "--controller" in sys.argv else ROOT / "target/release/in_mujoco"
 # Where a slope begins, in m ahead.
 EDGE = 0.4
+# How many stairs there are. Behind them, it is level.
+STAIRS = 12
 SECONDS, EVERY, STEP = 10.5, 2, 0.001
 # When, for how long, and with which force on the body (in N, in the axes of the room).
 SHOVES = [(6.8, 0.1, (0, 50, 0)), (8.0, 0.1, (80, 0, 0)), (9.2, 0.1, (-40, -40, 40))]
@@ -54,19 +56,23 @@ class Controller:
         return self.read("do")
 
 
-def height(ahead, slope):
-    """How high the ground is there, if it goes up by `slope` degrees after the first bit."""
-    return np.tan(np.radians(slope)) * max(ahead - EDGE, 0)
+def height(ahead, slope, stairs=None, edge=EDGE):
+    """How high the ground is there, if it goes up by `slope` degrees after the first bit, or by `stairs`: how high and how deep each one is."""
+    if stairs:
+        return stairs[0] * min(max(np.floor((ahead - edge) / stairs[1]) + 1, 0), STAIRS)
+    return np.tan(np.radians(slope)) * max(ahead - edge, 0)
 
 
-def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, noise=0.0, load=0.0, rough=0.0, late=0, alone=False, seed=4, solid=True, careless=False, slope=0.0, sink=0.0):
+def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, noise=0.0, load=0.0, rough=0.0, late=0, alone=False, seed=4, solid=True, careless=False, slope=0.0, sink=0.0, stairs=None, edge=EDGE, sight=None):
     """Returns one row for each step: the time, what the controller saw, what it answered, and the real forces and places of the feet.
 
     The controller knows nothing of these: `noise` in what it sees (1 is like sensors that you can buy), a `load` in kg on its back, plates on the floor
     that are up to `rough` m high, and that it sees everything so many steps too `late`. The ground can go up by `slope` degrees (down if it is below 0), or give way like
     snow: a pressure of 32 kPa, as below a humanoid on one foot, makes a hole of `sink` m that stays. That is a simple model, and nobody compared it with real snow.
+    With `stairs`, it goes up by so many m every so many m, or down. Slopes and stairs begin at `edge`.
     If it is `alone`, nobody tells it where it is and how it moves. It only has a gyroscope and an accelerometer with noise and with constant errors, its joints, which are not
     calibrated perfectly, and its feet. If `alone` is "numb", there are no switches in its feet either.
+    If it is "sees", it also has the eyes of `sight`, a `Sight` from `mujoco_sight.py`.
     If it is not `solid`, its limbs go through each other. If it is `careless`, its controller does not know that they are solid.
     """
     rng = np.random.default_rng(3)
@@ -124,9 +130,13 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, n
     if slope != 0:
         angle, thick = np.radians(slope), 0.2
         ahead, up = np.array([np.cos(angle), np.sin(angle)]), np.array([-np.sin(angle), np.cos(angle)])
-        middle = np.array([EDGE, 0]) + 5 * ahead - thick * up
-        world = (f'<geom name="floor" type="box" size="2.5 5 {thick}" pos="{EDGE - 2.5} 0 {-thick}" {ground}/>'
+        middle = np.array([edge, 0]) + 5 * ahead - thick * up
+        world = (f'<geom name="floor" type="box" size="2.5 5 {thick}" pos="{edge - 2.5} 0 {-thick}" {ground}/>'
                  f'<geom name="slope" type="box" size="5 5 {thick}" pos="{middle[0]} 0 {middle[1]}" quat="{np.cos(angle / 2)} 0 {-np.sin(angle / 2)} 0" {ground}/>')
+    if stairs:
+        rise, deep, low = *stairs, min(0, STAIRS * stairs[0]) - 0.2
+        world = "".join(f'<geom name="{name}" type="box" size="{(to - since) / 2} 5 {(top - low) / 2}" pos="{(to + since) / 2} 0 {(top + low) / 2}" {ground}/>' for name, since, to, top in [
+            ("floor", edge - 5, edge, 0), *((f"stair{i}", edge + i * deep, edge + (i + 1) * deep, (i + 1) * rise) for i in range(STAIRS - 1)), ("top", edge + (STAIRS - 1) * deep, edge + (STAIRS - 1) * deep + 5, STAIRS * rise)])
     if sink > 0:
         # Columns that slide down if something presses harder than their friction, and stay there. The usual friction of MuJoCo creeps, so this one is as hard as it gets.
         size = 0.05
@@ -155,6 +165,8 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, n
     felt = [np.r_[0, 0, 0, 0, 0, 9.81]]
     own = np.random.default_rng(seed)
     offsets = np.r_[own.normal(size=3) * 0.01, own.normal(size=3) * 0.05], own.normal(size=n) * 0.005
+    if sight:
+        sight.begin(control, robot)
     for k in range(int(seconds / STEP)):
         time = k * STEP
         if k % EVERY == 0:
@@ -167,7 +179,11 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, n
                 sees = np.r_[time, np.full(7, np.nan), seen[8 : 8 + n] + offsets[1] + 0.001 * own.normal(size=n), np.full(6, np.nan), seen[14 + n :] + 0.05 * own.normal(size=n)]
             saw.append(np.r_[sees, touching, feels])
             felt = []
+            if sight:
+                sight.look(k)
             answer = control.ask(saw[max(len(saw) - 1 - late, 0)])
+            if sight:
+                sight.check(k, answer, touching > 0, np.array([data.xpos[link] + data.xmat[link].reshape(3, 3) @ spot for link, spot in zip(links, spots)]))
         data.qfrc_applied[robot.order[6:]] = answer[:n]
         data.xfrc_applied[robot.body(-1), :3] = sum(np.array(force) * (start <= time < start + length) for start, length, force in shoves)
         if sink > 0:
@@ -189,7 +205,7 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, n
             # Nobody can tell which corner of a sole touches the ground.
             touching = np.array([sum(pushes[i, 2] for i in range(f) if links[i] == link) > 1.0 for link in links])
             rows.append(np.r_[seen, answer[: n + 3 * f + 1], pushes.ravel(), places.ravel(), answer[n + 3 * f + 1 : n + 3 * f + 11]])
-        if data.qpos[2] - height(data.qpos[0], slope) < 0.3 * control.start[2]:
+        if data.qpos[2] - height(data.qpos[0], slope, stairs, edge) < 0.3 * control.start[2]:
             break
     control.program.stdin.close()
     return np.array(rows)
@@ -238,7 +254,7 @@ def table(which=""):
 def stays_up(job):
     what, believed, seconds, more = job
     run = simulate(believed, more["friction"], what, [], seconds, alone=True, **{key: x for key, x in more.items() if key != "friction"})
-    return run[-1, 0] > seconds - 0.1 and run[-1, 3] - height(run[-1, 1], more.get("slope", 0)) > 0.8 * run[0, 3]
+    return run[-1, 0] > seconds - 0.1 and run[-1, 3] - height(run[-1, 1], more.get("slope", 0), more.get("stairs"), more.get("edge", EDGE)) > 0.8 * run[0, 3]
 
 
 def terrain(which="", believed=0.4, count=8):

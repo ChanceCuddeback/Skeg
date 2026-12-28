@@ -6,7 +6,8 @@
 //!
 //! The first argument is what to do: `stand` or `trot` for the robot with four legs, and `walk` for the humanoid. The second one is the friction that it believes in. If there is a third one,
 //! `alone`, it does not look at where it is and how it moves, but works that out from its gyroscope, its accelerometer, its joints and its feet. With `numb`, it does not even have switches in its
-//! feet, and works out which of them stand from what its motors have to do.
+//! feet, and works out which of them stand from what its motors have to do. With `sees`, it is alone but has eyes, and keeps a map of the ground. `sees-only` is the same, but its feet do not
+//! correct the map. Then, there are more kinds of lines, see [`Watch::listen`], and it also writes down its eyes. The map does not change how it walks.
 
 use std::io::{BufRead, Write, stdin, stdout};
 
@@ -19,7 +20,10 @@ use skeg_body::{
     Aim, Effort, Felt, Floating, Foot, Joints, Pose, Seen, Sense, State, Step, Strained, Touch,
     Touched, Walk, Whole, Wish,
 };
-use ua_legs::{four_legs, g1};
+use ua_legs::{
+    four_legs, g1,
+    sight::{Eye, Map, Watch},
+};
 
 fn write(name: &str, numbers: impl IntoIterator<Item = f64>) {
     let numbers: Vec<String> = numbers.into_iter().map(|x| format!("{x:?}")).collect();
@@ -38,6 +42,7 @@ struct Machine<const N: usize, const F: usize> {
     sensor: [f64; 3],
     /// Friction in each joint, in N m. The controller does not know about it.
     sticky: f64,
+    eyes: [Eye<f64>; 2],
 }
 
 impl<const N: usize, const F: usize> Machine<N, F> {
@@ -84,19 +89,59 @@ impl<const N: usize, const F: usize> Machine<N, F> {
         );
     }
 
+    /// Whoever sees also says where its eyes are: for each, its link, its place there, and its turn, row by row.
+    fn watch(&self, map: Map, feels: bool) -> Watch<N, F> {
+        let feet = self.feet.map(|foot| Foot {
+            link: foot.link,
+            at: foot.at.cast(),
+            friction: foot.friction as f32,
+            strongest: foot.strongest as f32,
+        });
+        let radius = self.radius as f32;
+        Watch::new(&self.robot, feet, radius, &self.eyes, map, feels)
+    }
+
+    fn describe_eyes(&self) {
+        let eyes = self.eyes.iter().flat_map(|eye| {
+            let mut row = vec![eye.link.map_or(-1.0, |link| link as f64)];
+            row.extend(eye.pose.place.iter());
+            row.extend(
+                eye.pose
+                    .turn
+                    .to_rotation_matrix()
+                    .matrix()
+                    .transpose()
+                    .iter(),
+            );
+            row
+        });
+        write("eyes", eyes);
+    }
+
     /// `aim` says what to do at a time, and `effort` finds the torques for that.
     fn run<const U: usize>(
         &self,
         mut sense: Option<Sense<f32, N, F>>,
         mut touch: Option<Touch<f32, N, F, U>>,
+        mut watch: Option<Watch<N, F>>,
         mut aim: impl FnMut(f32, State<f32, N>, [bool; F], Elapsed<f32>) -> Option<Aim<f32, N, F>>,
         effort: impl Fn(&State<f32, N>, &Aim<f32, N, F>) -> Option<Effort<f32, N, F>>,
     ) -> anyhow::Result<()> {
         self.describe();
+        if watch.is_some() {
+            self.describe_eyes();
+        }
         let mut last = None;
         let (mut torques, mut planned) = (SVector::zeros(), [true; F]);
         for line in stdin().lock().lines() {
-            let numbers: Result<Vec<f32>, _> = line?.split_whitespace().map(str::parse).collect();
+            let line = line?;
+            if let Some(watch) = watch.as_mut() {
+                if watch.listen(&line)? {
+                    stdout().flush()?;
+                    continue;
+                }
+            }
+            let numbers: Result<Vec<f32>, _> = line.split_whitespace().map(str::parse).collect();
             let x = numbers.context("a number is not a number")?;
             let size = 1 + 7 + N + 6 + N + F + 6;
             anyhow::ensure!(x.len() == size, "{size} numbers for each step");
@@ -140,6 +185,11 @@ impl<const N: usize, const F: usize> Machine<N, F> {
                     (felt.standing, touching) = (standing, standing);
                 }
                 state = sense.step(&felt, time).context("it feels nonsense")?;
+            }
+            if let Some(watch) = watch.as_mut() {
+                watch
+                    .step(x[0], &state, &touching)
+                    .context("it is nowhere")?;
             }
             let aim = aim(x[0], state, touching, time).context("it makes no sense")?;
             let effort = effort(&state, &aim).context("a state that makes no sense")?;
@@ -187,7 +237,8 @@ fn main() -> anyhow::Result<()> {
     // It does not care whether its limbs hit each other.
     let is_careless = arguments.next().is_some_and(|how| how == "careless");
     // Without switches in its feet, it also has to work out which of them stand.
-    let (is_alone, is_numb) = (how == "alone" || how == "numb", how == "numb");
+    let (sees, is_numb) = (how == "sees" || how == "sees-only", how == "numb");
+    let (is_alone, feels) = (how == "alone" || is_numb || sees, how == "sees");
     if what == "walk" {
         let robot = Machine {
             robot: g1::robot(),
@@ -197,11 +248,13 @@ fn main() -> anyhow::Result<()> {
             start: g1::standing(),
             sensor: g1::SENSOR,
             sticky: 0.3,
+            eyes: g1::eyes(),
         };
         let (control, limbs) = (g1::control::<f32>(friction), g1::limbs());
         return robot.run(
             is_alone.then(g1::sense),
             is_numb.then(g1::touch),
+            sees.then(|| robot.watch(g1::map(), feels)),
             walks(g1::walk(), g1::stroll),
             |state, aim| {
                 if is_careless {
@@ -220,6 +273,7 @@ fn main() -> anyhow::Result<()> {
         start: four_legs::standing(),
         sensor: [0.02, 0.0, 0.03],
         sticky: 0.0,
+        eyes: four_legs::eyes(),
     };
     let control = four_legs::control::<f32>(friction);
     let effort = |state: &_, aim: &_| control.step(state, aim);
@@ -227,15 +281,17 @@ fn main() -> anyhow::Result<()> {
         is_alone.then(four_legs::sense),
         is_numb.then(four_legs::touch),
     );
+    let watch = sees.then(|| robot.watch(four_legs::map(), feels));
     if what == "trot" {
         robot.run(
             sense,
             touch,
+            watch,
             walks(four_legs::walk(), four_legs::stroll),
             effort,
         )
     } else {
         let story = |now, state, _, _| Some(four_legs::story(now, &state));
-        robot.run(sense, touch, story, effort)
+        robot.run(sense, touch, watch, story, effort)
     }
 }
