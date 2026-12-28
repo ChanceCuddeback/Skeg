@@ -21,8 +21,9 @@ use skeg_body::{
     Touched, Walk, Whole, Wish,
 };
 use ua_legs::{
+    eye::{Eye, Map},
     four_legs, g1,
-    sight::{Eye, Map, Watch},
+    sight::Watch,
 };
 
 fn write(name: &str, numbers: impl IntoIterator<Item = f64>) {
@@ -135,11 +136,12 @@ impl<const N: usize, const F: usize> Machine<N, F> {
         let (mut torques, mut planned) = (SVector::zeros(), [true; F]);
         for line in stdin().lock().lines() {
             let line = line?;
-            if let Some(watch) = watch.as_mut() {
-                if watch.listen(&line)? {
-                    stdout().flush()?;
-                    continue;
-                }
+            let is_other = watch
+                .as_mut()
+                .map_or(Ok(false), |watch| watch.listen(&line))?;
+            if is_other {
+                stdout().flush()?;
+                continue;
             }
             let numbers: Result<Vec<f32>, _> = line.split_whitespace().map(str::parse).collect();
             let x = numbers.context("a number is not a number")?;

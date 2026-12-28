@@ -24,7 +24,7 @@ use skeg::{
     sim::rk4,
 };
 
-use skeg_body::{Aim, Effort, Felt, Floating, Follow, Joints, Pose, Seen, Sense, State, Strained, Touch, Tree, Walk, Wanted, Whole, WholeBody, Wish};
+use skeg_body::{Aim, Effort, Felt, Floating, Follow, Joints, Pose, Seen, Sense, State, Strained, Terrain, Touch, Tree, Walk, Wanted, Whole, WholeBody, Wish};
 use skeg_ur::{Ur, ur5e};
 
 #[path = "../../../crates/skeg/examples/cart_pole/model.rs"]
@@ -758,6 +758,9 @@ extern "C" fn ur5e_guarded(steps: u32, _: u32) {
     }
 }
 
+#[path = "../../../examples/ua-legs/src/eye.rs"]
+mod eye;
+
 #[path = "../../../examples/ua-legs/src/four_legs.rs"]
 mod four_legs;
 
@@ -930,6 +933,97 @@ extern "C" fn human_sense(steps: u32, _: u32) {
 #[unsafe(no_mangle)]
 extern "C" fn human_touch(steps: u32, _: u32) {
     touch_with(steps, g1::touch(), &g1::standing());
+}
+
+/// The map of the humanoid, with ground that is a bit rough in each of its cells.
+fn mapped(random: &mut Random) -> eye::Map {
+    let mut map = g1::map();
+    for k in 0..64 * 64 {
+        let [x, y] = [k / 64, k % 64].map(|i| (i as f32 - 31.5) * 0.04);
+        // Now and then, a cell sticks out so far that a foot cannot stand there.
+        let height = if random.next() > 0.98 { 0.05 } else { 0.005 * random.next() as f32 };
+        for _ in 0..2 {
+            map.see(&Vector3::new(x, y, height), 0.01);
+        }
+    }
+    map
+}
+
+/// The camera of a humanoid sees 100 points, in its own axes, and all of them go into the map.
+#[unsafe(no_mangle)]
+extern "C" fn map_see(steps: u32, _: u32) {
+    let mut random = Random(12);
+    let (robot, eye) = (g1::robot().cast::<f32>(), g1::eyes()[1].cast());
+    let mut map = mapped(&mut random);
+    for _ in 0..steps {
+        let state = g1::standing::<f32>();
+        let points: [Vector3<f32>; 100] = core::array::from_fn(|_| {
+            let far = 1.3 + 0.2 * random.next() as f32;
+            Vector3::new(1.0, 0.8 * random.next() as f32, 0.5 * random.next() as f32) * far
+        });
+        start();
+        let pose = black_box(&eye).place(&robot, black_box(&state));
+        let mut count = 0;
+        for point in black_box(&points) {
+            let away = pose.turn * point;
+            count += u32::from(map.see(&(pose.place + away), eye.doubt(&away)));
+        }
+        stop(1, 0, count);
+    }
+}
+
+/// It goes on by a bit. Every few steps, a row of the map has to go.
+#[unsafe(no_mangle)]
+extern "C" fn map_go(steps: u32, _: u32) {
+    let mut random = Random(12);
+    let mut map = mapped(&mut random);
+    for step in 0..steps {
+        let to = Vector2::new(0.008, 0.001) * step as f32;
+        start();
+        let went = black_box(&mut map).go(black_box(&to), 0.02);
+        stop(1, 0, u32::from(went));
+    }
+}
+
+/// A foot with four corners stands, and corrects all of it.
+#[unsafe(no_mangle)]
+extern "C" fn map_feel(steps: u32, _: u32) {
+    let mut random = Random(12);
+    let mut map = mapped(&mut random);
+    for _ in 0..steps {
+        let foot = [(-0.05, -0.03), (0.12, -0.03), (-0.05, 0.03), (0.12, 0.03)].map(|(x, y)| Vector3::new(x, y, 0.01 * random.next() as f32));
+        start();
+        let felt = black_box(&mut map).feel(black_box(&foot), 0.01);
+        stop(1, 0, u32::from(felt));
+    }
+}
+
+/// What is the ground like at a place?
+#[unsafe(no_mangle)]
+extern "C" fn map_spot(steps: u32, _: u32) {
+    let mut random = Random(12);
+    let map = mapped(&mut random);
+    for _ in 0..steps {
+        let place = Vector2::new(random.next() as f32, random.next() as f32);
+        start();
+        let spot = black_box(&map).spot(black_box(&place));
+        let Some(spot) = black_box(spot) else { failed() };
+        stop(1, 0, spot.height.to_bits());
+    }
+}
+
+/// Where can a foot stand, within 0.2 m of a place?
+#[unsafe(no_mangle)]
+extern "C" fn map_safe(steps: u32, _: u32) {
+    let mut random = Random(12);
+    let map = mapped(&mut random);
+    for _ in 0..steps {
+        let place = Vector2::new(random.next() as f32, random.next() as f32);
+        start();
+        let safe = black_box(&map).safe(black_box(&place), 0.2);
+        let found = black_box(safe).is_some();
+        stop(1, u32::from(!found), 0);
+    }
 }
 
 /// It looks for limbs that could hit each other, and how to keep them apart.

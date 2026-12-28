@@ -10,7 +10,7 @@ use skeg_body::{
     Step, Touch, Walk, Weights, Whole, WholeBody, Wish,
 };
 
-use crate::sight::{Eye, Map};
+use crate::eye::{Eye, Map};
 
 /// Three for each leg.
 pub const JOINTS: usize = 12;

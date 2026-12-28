@@ -14,8 +14,8 @@ use skeg_body::{
 
 pub use crate::g1_links::PARTS;
 use crate::{
+    eye::{Eye, Map},
     g1_links::{LIMBS, PAIRS, PELVIS, ROTOR},
-    sight::{Eye, Map},
 };
 
 /// 6 for each leg, 3 for the waist and 7 for each arm.
@@ -169,7 +169,7 @@ pub fn touch<S: Real>() -> Touch<S, JOINTS, CORNERS, 24> {
     Touch::new(robot().cast(), feet(1.0), sensor, real(40.0), real(0.008))
 }
 
-/// Its lidar (a Livox MID-360, which hangs upside down in the head) and its depth camera (an Intel RealSense D435i, which looks down by 48°).
+/// Its lidar (a Livox MID-360, which hangs upside down in the head) and its depth camera (an Intel `RealSense` D435i, which looks down by 48°).
 ///
 /// The places are from `g1_29dof_rev_1_0.urdf` in `unitree_ros` of Unitree (`mid360_joint` and `d435_joint`, both on the torso). The noise is from what the makers say: 2 cm for the lidar, and for
 /// the camera at most 2 % at 2 m, taken as two sigmas. It grows with the square of the distance.

@@ -268,12 +268,13 @@ impl<S: Real, const W: usize> HeightMap<S, W> {
         if count > S::zero() {
             let (off, doubt) = (off / count, doubt / count);
             let most = self.look.unsure * self.look.unsure;
+            let part = S::one() / (doubt + noise);
             for cell in self.cells.iter_mut().flatten() {
                 let its = cell.doubt + faded;
                 if its <= most {
                     // They drifted together since somebody saw the one that is newer.
                     let both = FloatCore::min(its, doubt);
-                    let share = both / (doubt + noise);
+                    let share = both * part;
                     cell.height += off * share;
                     cell.doubt -= both * share;
                 }

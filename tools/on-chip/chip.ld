@@ -11,6 +11,7 @@ EXTERN(safety_cart safety_drone)
 EXTERN(ur5e_torques ur5e_mass ur5e_accelerations ur5e_follow ur5e_slopes ur5e_guarded)
 EXTERN(legs_forces legs_mass legs_accelerations legs_torques legs_stand legs_bumped legs_walk legs_decide legs_sense legs_touch)
 EXTERN(human_walk human_limbs human_sense human_touch)
+EXTERN(map_see map_go map_feel map_spot map_safe)
 SECTIONS
 {
   .text 0x08000000 : { KEEP(*(.text.scene*)) *(.text .text.*) *(.rodata .rodata.*) }

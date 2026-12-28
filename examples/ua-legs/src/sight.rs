@@ -1,16 +1,12 @@
-//! Eyes for robots with legs: a lidar and a depth camera that fill a [`HeightMap`].
+//! A robot that sees: its eyes and its feet fill a [`HeightMap`](skeg_body::HeightMap).
 
 use std::collections::VecDeque;
 
 use anyhow::{Context, ensure};
-use skeg::{
-    nalgebra::{Matrix3, UnitQuaternion, Vector2, Vector3},
-    real::Real,
-};
-use skeg_body::{Floating, Foot, HeightMap, Pose, State, Terrain};
+use skeg::nalgebra::{Vector2, Vector3};
+use skeg_body::{Floating, Foot, Pose, State, Terrain};
 
-/// 64 cells of 4 cm: 1.28 m to each side.
-pub type Map = HeightMap<f32, 64>;
+use crate::eye::{Eye, Map};
 
 /// How long somebody may take to tell what an eye saw, in s.
 const LONGEST: f32 = 0.5;
@@ -18,57 +14,6 @@ const LONGEST: f32 = 0.5;
 const SETTLED: f32 = 0.1;
 /// How far off a corner of a foot may be, in m, as the robot knows its own legs.
 const FOOT: f32 = 0.01;
-/// How far off the robot may be about what is up, together with how somebody mounted the eye, in rad.
-const TILT: f32 = 0.01;
-
-/// Something that sees how far away the ground is.
-#[derive(Clone, Copy, Debug)]
-pub struct Eye<S: Real> {
-    /// The link that carries it, or `None` for the base.
-    pub link: Option<usize>,
-    /// Where it is on that link. It looks along its x axis, and z is up for it.
-    pub pose: Pose<S>,
-    /// How far off a distance may be, in m (one sigma), and how much more for the square of the distance, in 1/m.
-    pub noise: [S; 2],
-}
-
-impl Eye<f64> {
-    fn cast(&self) -> Eye<f32> {
-        Eye {
-            link: self.link,
-            pose: self.pose.cast(),
-            noise: self.noise.map(|x| x as f32),
-        }
-    }
-}
-
-impl Eye<f32> {
-    /// Where it is in the room.
-    fn place<const N: usize>(&self, robot: &Floating<f32, N>, state: &State<f32, N>) -> Pose<f32> {
-        let at = |point: Vector3<f32>| {
-            robot.point(
-                state,
-                self.link,
-                &(self.pose.place + self.pose.turn * point),
-            )
-        };
-        let place = at(Vector3::zeros());
-        let axes = [Vector3::x(), Vector3::y(), Vector3::z()].map(|axis| at(axis) - place);
-        Pose {
-            place,
-            turn: UnitQuaternion::from_matrix(&Matrix3::from_columns(&axes)),
-        }
-    }
-
-    /// How far off the height of a point may be that it sees so far `away`, in the axes of the room.
-    fn doubt(&self, away: &Vector3<f32>) -> f32 {
-        let far = away.norm().max(1e-3);
-        let along = (self.noise[0] + self.noise[1] * far * far) * away.z / far;
-        // If it looks a bit too far up, everything seems higher, the more the farther it is.
-        along.hypot(TILT * away.xy().norm())
-    }
-}
-
 /// Keeps a map of the ground while a robot walks, from its eyes and its feet.
 #[derive(Clone, Debug)]
 pub struct Watch<const N: usize, const F: usize> {

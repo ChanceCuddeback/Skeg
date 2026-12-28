@@ -54,9 +54,9 @@ fn many_readings_count_as_in_least_squares() {
         // It does not believe the first one before somebody repeats it.
         assert!(map.see(&Vector3::new(0.01, 0.01, all("seen")[0]), all("noises")[0]));
         assert_eq!(map.height(&ORIGIN), None);
-        for ((height, noise), wait) in all("seen").iter().zip(all("noises")).zip(all("waits")) {
-            if *height != all("seen")[0] {
-                assert!(map.go(&ORIGIN, *wait));
+        for (i, (height, noise)) in all("seen").iter().zip(all("noises")).enumerate() {
+            if i > 0 {
+                assert!(map.go(&ORIGIN, all("waits")[i]));
             }
             assert!(map.see(&Vector3::new(0.01, 0.01, *height), *noise));
         }
@@ -375,8 +375,10 @@ fn a_foot_over_an_edge_does_not_lift_the_map() {
     }
     // But the ground is not above a foot. If it breaks through, the map learns that, there and only there.
     assert!(map.feel(&[Vector3::new(-0.05, 0.0, 0.0)], 0.005));
-    assert_eq!(map.height(&Vector2::new(-0.05, 0.0)).unwrap().0, 0.0);
-    assert_eq!(map.height(&Vector2::new(-0.1, 0.0)).unwrap().0, 0.15);
+    for (x, its) in [(-0.05, 0.0), (-0.1, 0.15)] {
+        let (height, _) = map.height(&Vector2::new(x, 0.0)).unwrap();
+        assert!((height - its).abs() < 1e-12);
+    }
 }
 
 #[test]
