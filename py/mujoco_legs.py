@@ -63,6 +63,15 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, n
         if link < 0:
             return f'<site name="sensor" pos="{" ".join(map(str, control.sensor))}"/>' + carries()
         ball = f'friction="{friction} 0.005 0.0001"'
+        if radius == 0:
+            # A flat sole, 5 mm larger than what the controller believes.
+            its = control.feet[control.feet[:, 0] == link][:, 1:]
+            if len(its) == 0:
+                return ""
+            low, high = its.min(axis=0) - 0.005, its.max(axis=0) + 0.005
+            # x points down.
+            low[0], high[0] = its[:, 0].max() - 0.02, its[:, 0].max()
+            return f'<geom name="sole{link}" type="box" size="{" ".join(map(str, (high - low) / 2))}" pos="{" ".join(map(str, (high + low) / 2))}" mass="0" {ball}/>'
         return "".join(f'<geom name="foot{i}" type="sphere" size="{radius}" pos="{" ".join(map(str, foot[1:]))}" mass="0" {ball}/>'
                        for i, foot in enumerate(control.feet) if foot[0] == link)
 
@@ -85,7 +94,8 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, n
                   options=f'timestep="{STEP}" cone="elliptic" impratio="10" integrator="implicitfast"')
     model, data = robot.model, robot.data
     robot.put(control.start[:3] + [0, 0, radius], [1, 0, 0, 0], control.start[3:], np.zeros(6 + n))
-    feet = [model.geom(f"foot{i}").id for i in range(f)]
+    feet = [model.geom(f"sole{int(foot[0])}" if radius == 0 else f"foot{i}").id for i, foot in enumerate(control.feet)]
+    links, spots = [robot.body(int(foot[0])) for foot in control.feet], control.feet[:, 1:]
     rows, touching, saw = [], np.zeros(f), []
     # Somebody holds it still until it starts.
     felt = [np.r_[0, 0, 0, 0, 0, 9.81]]
@@ -110,14 +120,17 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, n
         felt.append(data.sensordata.copy())
         if k % EVERY == 0:
             pushes = np.zeros((f, 3))
+            places = np.array([data.xpos[link] + data.xmat[link].reshape(3, 3) @ spot for link, spot in zip(links, spots)])
             for i in range(data.ncon):
                 contact, force = data.contact[i], np.zeros(6)
                 mujoco.mj_contactForce(model, data, i, force)
-                for i_foot, geom in enumerate(feet):
-                    if geom in contact.geom:
-                        pushes[i_foot] += contact.frame.reshape(3, 3).T @ force[:3] * (1 if contact.geom[1] == geom else -1)
-            places = np.array([data.geom_xpos[geom].copy() for geom in feet])
-            touching = pushes[:, 2] > 1.0
+                ours = [i_foot for i_foot, geom in enumerate(feet) if geom in contact.geom]
+                if ours:
+                    # The closest corner of a sole gets it.
+                    i_foot = min(ours, key=lambda i: np.sum((places[i] - contact.pos) ** 2))
+                    pushes[i_foot] += contact.frame.reshape(3, 3).T @ force[:3] * (1 if contact.geom[1] == feet[i_foot] else -1)
+            # Nobody can tell which corner of a sole touches the ground.
+            touching = np.array([sum(pushes[i, 2] for i in range(f) if links[i] == link) > 1.0 for link in links])
             rows.append(np.r_[seen, answer[: n + 3 * f + 1], pushes.ravel(), places.ravel(), answer[n + 3 * f + 1 :]])
         if data.qpos[2] < 0.3 * control.start[2]:
             break

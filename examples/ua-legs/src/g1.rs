@@ -19,9 +19,6 @@ use crate::g1_links::{PELVIS, ROTOR};
 pub const JOINTS: usize = 29;
 /// The four corners of each foot. A flat foot is no more than that.
 pub const CORNERS: usize = 8;
-/// There is a little ball at each corner, in m.
-pub const RADIUS: f64 = 0.005;
-
 /// Where the gyroscope and the accelerometer are in its pelvis, in m.
 pub const SENSOR: [f64; 3] = [0.04525, 0.0, -0.08339];
 
@@ -58,20 +55,20 @@ pub fn robot() -> Floating<f64, JOINTS> {
     Floating::new(base, links).expect("numbers that a robot can have")
 }
 
-/// The corners of its feet: first the left foot, and first the heel.
+/// The corners of its soles: first the left foot, and first the heel. The soles are 17 cm long and 6 cm wide, and it keeps away from their edges by 5 mm.
 pub fn feet<S: Real>(friction: f64) -> [Foot<S>; CORNERS] {
     core::array::from_fn(|i| {
         let (leg, corner) = (i / 4, i % 4);
         let side = if corner % 2 == 0 { 1.0 } else { -1.0 };
         // The axis of the last joint points ahead. So z is ahead, y to the left, and x down.
         let [ahead, left] = if corner < 2 {
-            [-0.05, 0.025 * side]
+            [-0.045, 0.025 * side]
         } else {
-            [0.12, 0.03 * side]
+            [0.115, 0.025 * side]
         };
         Foot {
             link: Some(6 * leg + 5),
-            at: Vector3::new(real(0.03), real(left), real(ahead)),
+            at: Vector3::new(real(0.035), real(left), real(ahead)),
             friction: real(friction),
             strongest: real(400.0),
         }
@@ -133,7 +130,7 @@ pub fn sense<S: Real>() -> Sense<S, JOINTS, CORNERS> {
         offset: real(0.02),
         drift: real(1e-4),
     };
-    Sense::new(robot().cast(), feet(1.0), inertial, real(0.1)).with_round_feet(real(RADIUS))
+    Sense::new(robot().cast(), feet(1.0), inertial, real(0.1))
 }
 
 /// How it takes steps.

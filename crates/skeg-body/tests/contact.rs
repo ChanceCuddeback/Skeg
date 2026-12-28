@@ -60,8 +60,11 @@ fn balanced<const N: usize, const U: usize, const K: usize, const C: usize>() ->
             joints: 0.1,
             feet: 5.0,
         };
+        // Along the ground, it is about the center of mass in every other case.
+        let of_center = right("center")[0] > 0.5;
         let control = WholeBody::<f64, N, 4, U, K, C>::new(case.robot, feet, motors)
             .with_weights(weights)
+            .with_center([of_center, of_center, false])
             .with_ends(vector(&right("low")), vector(&right("high")));
         let mut state = case.state;
         state.speeds = Whole {
@@ -113,7 +116,15 @@ fn balanced<const N: usize, const U: usize, const K: usize, const C: usize>() ->
         // And there is nothing better.
         let best = robots::whole::<N>(&right("a"));
         worst[0] = worst[0].max(off(&effort.accelerations, &best));
-        let base = effort.accelerations.moving - aim.accelerations.moving;
+        let mass = case.robot.mass(&state).base[(0, 0)];
+        let mut moving = effort.accelerations.moving;
+        if of_center {
+            // Only gravity and the ground move the center of mass.
+            let all =
+                effort.pushes.iter().sum::<Vector3<f64>>() / mass + case.robot.tree().gravity();
+            (moving.x, moving.y) = (all.x, all.y);
+        }
+        let base = moving - aim.accelerations.moving;
         let turning = effort.accelerations.turning - aim.accelerations.turning;
         let joints = effort.accelerations.joints - aim.accelerations.joints;
         let mut cost = base
@@ -126,12 +137,12 @@ fn balanced<const N: usize, const U: usize, const K: usize, const C: usize>() ->
                 case.robot
                     .speeding_point(&state, &effort.accelerations, foot.link, &foot.at);
             let wanted = match aim.feet[f] {
-                Step::Stands(_) => Vector3::zeros(),
+                // It brakes.
+                Step::Stands(_) => case.robot.moving_point(&state, foot.link, &foot.at).1 * -50.0,
                 Step::Swings(wanted) => wanted,
             };
             cost += 25.0 * (speeding - wanted).norm_squared();
         }
-        let mass = case.robot.mass(&state).base[(0, 0)];
         for (f, push) in effort.pushes.iter().enumerate() {
             cost += (3.0 * 0.05 / mass * push).norm_squared();
             worst[3] = worst[3].max((push - row("pushes", f)).largest());
@@ -154,7 +165,10 @@ fn balanced<const N: usize, const U: usize, const K: usize, const C: usize>() ->
 fn no_solver_finds_a_better_way_to_stand() {
     let worst = [balanced::<3, 15, 18, 26>(), balanced::<12, 24, 18, 44>()];
     println!("accelerations, costs, laws of motion and pushes are off by {worst:?}");
-    assert!(worst.iter().flatten().all(|off| *off < 1e-3), "{worst:?}");
+    // Clarabel stops when the cost is right to 1e-9, and that hardly depends on some of the accelerations.
+    for [accelerations, cost, laws, pushes] in worst {
+        assert!(accelerations < 5e-3 && cost < 1e-8 && laws < 1e-9 && pushes < 1e-3);
+    }
 }
 
 /// A block that can only push itself up with one foot below it.

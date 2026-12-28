@@ -16,6 +16,8 @@ use crate::{
 /// Feet can push against each other without moving anything, so it takes the smallest pushes that do the job. This is how much a push of `mass · 1 m/s²`
 /// counts, compared to 1 m/s² of the base. With less, rounding in `f32` would decide, and pushes would jump by many N from step to step.
 const TINY: f64 = 0.05;
+/// How soon a foot that stands stops if it still moves, such as a flat one that tips, in 1/s.
+const HOLD: f64 = 50.0;
 /// How soon a joint slows down before its end, in 1/s: from about `speed / BRAKE` before it.
 const BRAKE: f64 = 50.0;
 
@@ -356,7 +358,10 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
         };
         for (f, (foot, contact)) in self.feet.iter().zip(feet).enumerate() {
             let wanted = match aim.feet[f] {
-                Step::Stands(_) => Vector3::zeros(),
+                Step::Stands(_) => {
+                    let (_, speed) = self.robot.moving_point(state, foot.link, &foot.at);
+                    speed * -real::<S>(HOLD)
+                }
                 Step::Swings(wanted) => wanted,
             };
             let missing = wanted

@@ -44,12 +44,19 @@ fn it_is_the_robot_that_unitree_describes() {
         assert!((forces.joints - expected.joints).amax() < 1e-5);
         let center = Vector3::from_column_slice(&of("center", i, 3));
         assert!((robot.center_of_mass(&state) - center).amax() < 1e-8);
-        for (foot, place) in feet::<f64>(1.0)
-            .iter()
-            .zip(of("corners", i, 24).chunks_exact(3))
-        {
-            let off = robot.point(&state, foot.link, &foot.at) - Vector3::from_column_slice(place);
+        // There, a small ball is at each corner.
+        for (corner, place) in of("corners", i, 24).chunks_exact(3).enumerate() {
+            let at = [
+                [0.03, 0.025, -0.05],
+                [0.03, -0.025, -0.05],
+                [0.03, 0.03, 0.12],
+                [0.03, -0.03, 0.12],
+            ];
+            let foot = feet::<f64>(1.0)[corner];
+            let at = Vector3::from(at[corner % 4]);
+            let off = robot.point(&state, foot.link, &at) - Vector3::from_column_slice(place);
             assert!(off.amax() < 1e-8, "{off}");
+            assert!((foot.at - at).norm() < 0.01);
         }
     }
 }

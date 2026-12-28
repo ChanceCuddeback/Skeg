@@ -28,7 +28,7 @@ fn write(name: &str, numbers: impl IntoIterator<Item = f64>) {
 struct Robot<const N: usize, const F: usize> {
     robot: Floating<f64, N>,
     feet: [Foot<f64>; F],
-    /// Of the balls that are its feet.
+    /// Of the balls that are its feet. 0 if they have flat soles, with a point at each corner.
     radius: f64,
     ends: [[f64; 2]; N],
     start: State<f64, N>,
@@ -168,7 +168,7 @@ fn main() -> anyhow::Result<()> {
         let robot = Robot {
             robot: g1::robot(),
             feet: g1::feet(1.0),
-            radius: g1::RADIUS,
+            radius: 0.0,
             ends: g1::PARTS.map(|part| part.ends),
             start: g1::standing(),
             sensor: g1::SENSOR,
