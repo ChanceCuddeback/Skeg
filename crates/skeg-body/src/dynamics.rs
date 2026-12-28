@@ -8,7 +8,7 @@ use skeg::{
 
 use crate::{
     Joint, Link, Tree, link,
-    small::{back, cross, fixed, out, solve, turned},
+    small::{Factors, back, cross, fixed, out, turned},
 };
 
 /// Where the axes of a link are compared to those of its parent.
@@ -166,7 +166,34 @@ impl<S: Real, const N: usize> Tree<S, N> {
         torques: &SVector<T, N>,
     ) -> SVector<T, N> {
         let rest = torques - self.torques(positions, speeds, &SVector::zeros());
-        solve(&self.mass(positions), &rest)
+        Factors::of(&self.mass(positions)).solve(&rest)
+    }
+
+    /// What torques do in this state, worked out once for many torques.
+    pub fn response(&self, positions: &SVector<S, N>, speeds: &SVector<S, N>) -> Response<S, N> {
+        Response {
+            rest: self.torques::<S>(positions, speeds, &SVector::zeros()),
+            mass: Factors::of(&self.mass::<S>(positions)),
+        }
+    }
+}
+
+/// How a robot answers to torques in one state. From [`Tree::response`].
+///
+/// If only the torques vary, this is many times faster than [`Tree::accelerations`], above all if they carry slopes. A
+/// [`SafetyFilter`](skeg::safety::SafetyFilter) needs just that.
+#[derive(Clone, Copy, Debug)]
+pub struct Response<S, const N: usize> {
+    /// What it takes to keep all speeds as they are.
+    rest: SVector<S, N>,
+    mass: Factors<S, N>,
+}
+
+impl<S: Real, const N: usize> Response<S, N> {
+    /// The same as [`Tree::accelerations`].
+    pub fn accelerations<T: Number<S>>(&self, torques: &SVector<T, N>) -> SVector<T, N> {
+        self.mass
+            .solve(&torques.zip_map(&self.rest, |torque, rest| torque - rest))
     }
 }
 

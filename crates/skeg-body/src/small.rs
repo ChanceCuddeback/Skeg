@@ -1,7 +1,10 @@
 //! Products of small matrices and vectors, for plain numbers and for those that carry slopes.
 
+use core::ops::{Div, Mul, Sub};
+
+use num_traits::Zero;
 use skeg::{
-    nalgebra::{Matrix3, SMatrix, SVector, Vector3},
+    nalgebra::{Matrix3, SMatrix, SVector, Scalar, Vector3},
     optimize::Number,
     real::Real,
 };
@@ -42,35 +45,54 @@ pub(crate) fn turned<S: Real, T: Number<S>>(turn: &Matrix3<T>, matrix: &Matrix3<
     })
 }
 
-/// Solves `matrix * x = right` for a matrix that is symmetric and positive definite. Otherwise, the answer is not finite. (By a Cholesky
-/// factorization without roots, `L D L'`.)
-pub(crate) fn solve<S: Real, T: Number<S>, const N: usize>(
-    matrix: &SMatrix<T, N, N>,
-    right: &SVector<T, N>,
-) -> SVector<T, N> {
-    let (mut lower, mut pivots, mut x) = (*matrix, SVector::<T, N>::zeros(), *right);
-    for j in 0..N {
-        let mut pivot = lower[(j, j)];
-        for k in 0..j {
-            pivot -= lower[(j, k)] * lower[(j, k)] * pivots[k];
-        }
-        pivots[j] = pivot;
-        for i in j + 1..N {
-            let mut left = lower[(i, j)];
-            for k in 0..j {
-                left -= lower[(i, k)] * lower[(j, k)] * pivots[k];
+/// A symmetric matrix as `lower * diagonal(pivots) * lower'`, to solve with. (A Cholesky factorization without roots.)
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Factors<T, const N: usize> {
+    /// Only what is below the diagonal counts.
+    lower: SMatrix<T, N, N>,
+    pivots: SVector<T, N>,
+}
+
+impl<T, const N: usize> Factors<T, N>
+where
+    T: Scalar + Copy + Zero + Sub<Output = T> + Mul<Output = T> + Div<Output = T>,
+{
+    /// If the matrix is not positive definite, solving gives numbers that are not finite.
+    pub(crate) fn of(matrix: &SMatrix<T, N, N>) -> Self {
+        let (mut lower, mut pivots) = (*matrix, SVector::<T, N>::zeros());
+        for j in 0..N {
+            for i in j..N {
+                let mut left = lower[(i, j)];
+                for k in 0..j {
+                    left = left - lower[(i, k)] * lower[(j, k)] * pivots[k];
+                }
+                if i == j {
+                    pivots[j] = left;
+                } else {
+                    lower[(i, j)] = left / pivots[j];
+                }
             }
-            lower[(i, j)] = left / pivot;
-            let below = lower[(i, j)] * x[j];
-            x[i] -= below;
         }
+        Self { lower, pivots }
     }
-    for j in (0..N).rev() {
-        x[j] /= pivots[j];
-        for i in j + 1..N {
-            let above = lower[(i, j)] * x[i];
-            x[j] -= above;
+
+    /// The `x` for which `matrix * x = right`. That can carry slopes even if the matrix does not.
+    pub(crate) fn solve<U>(&self, right: &SVector<U, N>) -> SVector<U, N>
+    where
+        U: Scalar + Copy + Sub<Output = U> + Mul<T, Output = U> + Div<T, Output = U>,
+    {
+        let mut x = *right;
+        for j in 0..N {
+            for i in j + 1..N {
+                x[i] = x[i] - x[j] * self.lower[(i, j)];
+            }
         }
+        for j in (0..N).rev() {
+            x[j] = x[j] / self.pivots[j];
+            for i in j + 1..N {
+                x[j] = x[j] - x[i] * self.lower[(i, j)];
+            }
+        }
+        x
     }
-    x
 }

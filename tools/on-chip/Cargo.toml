@@ -9,6 +9,8 @@ publish = false
 
 [dependencies]
 skeg = { path = "../../crates/skeg" }
+skeg-body = { path = "../../crates/skeg-body" }
+skeg-ur = { path = "../../crates/skeg-ur" }
 
 [profile.release]
 debug = 1

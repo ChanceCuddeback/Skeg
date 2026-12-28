@@ -12,7 +12,7 @@ use skeg::{
     design::{Sampled, lqr, sample},
     nalgebra::{SMatrix, SVector, Vector1, Vector2, Vector3, Vector4},
     optimize::{
-        Decision, Limit, Mpc, Number, Status, Task,
+        Decision, Limit, Mpc, Number, Slope, Status, Task,
         exact::ExactMpc,
         ilqr::Ilqr,
         linear::{LinearMpc, LinearTask},
@@ -23,6 +23,9 @@ use skeg::{
     safety::{Barriers, SafetyFilter, Verdict, braking},
     sim::rk4,
 };
+
+use skeg_body::{Follow, Joints, Tree, Wanted};
+use skeg_ur::{Ur, ur5e};
 
 #[path = "../../../crates/skeg/examples/cart_pole/model.rs"]
 mod model;
@@ -641,4 +644,116 @@ extern "C" fn safety_cart(steps: u32, _: u32) {
             -2.0
         })
     });
+}
+
+/// Asks a UR5e something in random states: where the joints are, how fast they move, and how that should change.
+fn ask(
+    steps: u32,
+    mut question: impl FnMut(&Tree<f32, 6>, [&SVector<f32, 6>; 3]) -> SVector<f32, 6>,
+) {
+    let Ok(arm) = Tree::new(ur5e::links()) else {
+        failed()
+    };
+    let arm = arm.cast::<f32>();
+    let mut random = Random(5);
+    for _ in 0..steps {
+        let mut state =
+            |most: f64| SVector::<f32, 6>::from_fn(|_, _| (most * random.next()) as f32);
+        let (q, v, a) = (state(3.0), state(3.0), state(10.0));
+        start();
+        let answer = black_box(question(black_box(&arm), [&q, &v, &a]));
+        stop(1, 0, answer[0].to_bits());
+        if !answer.iter().all(|x| x.is_finite()) {
+            failed();
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn ur5e_torques(steps: u32, _: u32) {
+    ask(steps, |arm, [q, v, a]| arm.torques(q, v, a));
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn ur5e_mass(steps: u32, _: u32) {
+    ask(steps, |arm, [q, ..]| arm.mass(q).column(0).into_owned());
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn ur5e_accelerations(steps: u32, _: u32) {
+    ask(steps, |arm, [q, v, a]| arm.accelerations(q, v, a));
+}
+
+/// All slopes along the torques.
+#[unsafe(no_mangle)]
+extern "C" fn ur5e_slopes(steps: u32, _: u32) {
+    ask(steps, |arm, [q, v, a]| {
+        let torques = SVector::<Slope<f32, 6>, 6>::from(Slope::inputs((*a).into()));
+        let answer = arm.accelerations(&q.map(Into::into), &v.map(Into::into), &torques);
+        SVector::from(answer[5].slopes)
+    });
+}
+
+/// A step of the controller, and what to tell the robot.
+#[unsafe(no_mangle)]
+extern "C" fn ur5e_follow(steps: u32, _: u32) {
+    let robot = Ur::<f32>::ur5e();
+    let mut control = None;
+    ask(steps, |arm, [q, v, a]| {
+        let control = control.get_or_insert_with(|| Follow::new(*arm, SVector::repeat(400.0)));
+        let joints = Joints {
+            positions: *q,
+            speeds: *v,
+        };
+        let wanted = Wanted {
+            positions: q * 0.9,
+            speeds: v * 0.9,
+            accelerations: *a,
+        };
+        let torques = control.step(&(joints, wanted), Elapsed::seconds(0.002));
+        let command = torques.and_then(|torques| robot.command(&joints, &torques));
+        command.map_or(SVector::repeat(f32::NAN), |command| command.direct_torque)
+    });
+}
+
+#[path = "../../../examples/ua-arm/src/table.rs"]
+mod table;
+
+/// Somebody follows a path that leads through the table, as in the example `keep_distance`.
+#[unsafe(no_mangle)]
+extern "C" fn ur5e_guarded(steps: u32, _: u32) {
+    let Ok(arm) = Tree::new(ur5e::links()) else {
+        failed()
+    };
+    let arm = arm.cast::<f32>();
+    let mut guard = table::Guard::new(arm, 0.05);
+    let mut control = Follow::new(arm, SVector::repeat(100.0));
+    let mut state = SVector::<f32, 12>::zeros();
+    state
+        .fixed_rows_mut::<6>(0)
+        .copy_from(&table::path::<f32>(0.0).positions);
+    for k in 0..steps {
+        let [positions, speeds] = table::split(&state);
+        let wanted = table::path(f64::from(k) * 0.002);
+        let joints = Joints { positions, speeds };
+        let Some(wanted) = control.step(&(joints, wanted), Elapsed::seconds(0.002)) else {
+            failed()
+        };
+        start();
+        let checked = black_box(&mut guard).check(black_box(&state), &wanted);
+        let Some(checked) = black_box(checked) else {
+            failed()
+        };
+        let is_changed = checked.verdict == Verdict::Changed;
+        let is_late = checked.verdict == Verdict::Impossible;
+        stop(
+            1 + u32::from(is_changed),
+            is_late.into(),
+            checked.input[0].to_bits(),
+        );
+        state = guard.next(&state, &checked.input);
+        if guard.room(&state).min() < -2e-3 {
+            failed();
+        }
+    }
 }

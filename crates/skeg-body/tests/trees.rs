@@ -350,3 +350,19 @@ fn nonsense_has_no_answer() {
         assert_eq!(follow.step(&broken, Elapsed::seconds(0.0)), None, "{i}");
     }
 }
+
+#[test]
+fn a_response_gives_the_same_slopes() {
+    each::<5>(&answers(), |case, drake| {
+        let Case { tree, q, v, .. } = case;
+        let torques =
+            SVector::<Slope<f64, 5>, 5>::from(Slope::inputs(vector::<5>(&drake("torques")).into()));
+        let slow = tree.accelerations(&q.map(Into::into), &v.map(Into::into), &torques);
+        let fast = tree.response(q, v).accelerations(&torques);
+        for (slow, fast) in slow.iter().zip(&fast) {
+            assert!((slow.value - fast.value).abs() < 1e-9 * slow.value.abs().max(1.0));
+            let (slow, fast) = (SVector::from(slow.slopes), SVector::from(fast.slopes));
+            assert!((slow - fast).amax() < 1e-9 * slow.amax());
+        }
+    });
+}

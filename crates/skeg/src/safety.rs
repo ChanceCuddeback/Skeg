@@ -92,6 +92,9 @@ const HARD: f64 = 1e2;
 /// `N` is the size of the state, `M` the number of inputs, and `C` the number of limits.
 pub trait Barriers<S: Real, const N: usize, const M: usize, const C: usize> {
     /// Where the system is after one step with this input. [`rk4`](crate::sim::rk4) helps if you know how fast it changes.
+    ///
+    /// A [`SafetyFilter`] only asks for slopes along the input, so the state is a plain number here in disguise. If that saves a lot, work with its
+    /// [`value`](Number::value).
     fn next<T: Number<S>>(&self, state: &SVector<T, N>, input: &SVector<T, M>) -> SVector<T, N>;
 
     /// How much room is left to each limit: 0 right at it, and negative beyond it. It has to be smooth.

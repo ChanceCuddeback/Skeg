@@ -148,17 +148,19 @@ def run(program, scene, steps, rounds):
         chip.mem_write(address, data)
     chip.reg_write(UC_ARM_REG_FPEXC, 1 << 30)
     results, blocks = [], Counter()
-    hook = []
+    is_running = [False]
 
+    # It watches all the time. Unicorn keeps blocks that it has translated, so a hook that comes later misses all code that ran before.
     def count(_, address, size, __):
-        blocks[address, size] += 1
+        if is_running[0]:
+            blocks[address, size] += 1
 
     def begin(*_):
         blocks.clear()
-        hook.append(chip.hook_add(UC_HOOK_BLOCK, count))
+        is_running[0] = True
 
     def end(*_):
-        chip.hook_del(hook.pop())
+        is_running[0] = False
         total = [0, 0]
         for (address, size), times in blocks.items():
             cost, instructions, _ = program.block(address, size)
@@ -173,6 +175,7 @@ def run(program, scene, steps, rounds):
         chip.emu_stop()
         raise SystemExit(f"{scene} gave up after {len(results)} steps")
 
+    chip.hook_add(UC_HOOK_BLOCK, count)
     for name, action in (("start", begin), ("stop", end), ("failed", fail)):
         at = program.address(name)
         chip.hook_add(UC_HOOK_CODE, action, begin=at, end=at)
