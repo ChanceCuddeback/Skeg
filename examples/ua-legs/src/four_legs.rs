@@ -2,7 +2,7 @@
 
 use skeg::{
     manifold::Manifold,
-    nalgebra::{Matrix3, Rotation3, SVector, Vector3},
+    nalgebra::{Matrix3, Rotation3, SVector, UnitQuaternion, Vector3},
     real::{Real, real},
 };
 use skeg_body::{Aim, Base, Floating, Foot, Joint, Link, Pose, State, Step, Whole, WholeBody};
@@ -96,17 +96,96 @@ pub fn standing<S: Real>() -> State<S, JOINTS> {
     }
 }
 
-/// Springs and dampers that pull it to a pose and to joint positions, as accelerations. All feet stand.
-pub fn aim<S: Real>(state: &State<S, JOINTS>, target: &State<S, JOINTS>) -> Aim<S, JOINTS, FEET> {
+/// Where the body should be, how it should move there, and how that should change.
+#[derive(Clone, Copy, Debug)]
+pub struct Wanted<S: Real> {
+    /// Where, and how it is turned.
+    pub pose: Pose<S>,
+    /// How fast, in the axes of the room.
+    pub moving: Vector3<S>,
+    /// How that changes.
+    pub speeding: Vector3<S>,
+}
+
+/// Springs and dampers that pull its body to where it should be, and its joints to how it stands. All feet stand.
+pub fn aim<S: Real>(state: &State<S, JOINTS>, wanted: &Wanted<S>) -> Aim<S, JOINTS, FEET> {
     let (spring, damper): (S, S) = (real(100.0), real(20.0));
-    let off = target.pose.minus(&state.pose);
+    let off = wanted.pose.minus(&state.pose);
     let speeds = &state.speeds;
     Aim {
         accelerations: Whole {
-            moving: off.fixed_rows::<3>(0) * spring - speeds.moving * damper,
+            moving: off.fixed_rows::<3>(0) * spring
+                + (wanted.moving - speeds.moving) * damper
+                + wanted.speeding,
             turning: off.fixed_rows::<3>(3) * spring - speeds.turning * damper,
-            joints: (target.positions - state.positions) * spring - speeds.joints * damper,
+            joints: (standing::<S>().positions - state.positions) * spring - speeds.joints * damper,
         },
         feet: [Step::Stands(Vector3::z()); FEET],
     }
+}
+
+/// Somewhere between two times, it goes from 0 to 1 and back to 0. How far it is, how fast that changes, and how that changes.
+fn there_and_back<S: Real>(time: S, from: f64, to: f64) -> [S; 3] {
+    let length: S = real(to - from);
+    let part = (time - real(from)) / length;
+    if part <= S::zero() || part >= S::one() {
+        return [S::zero(); 3];
+    }
+    // (64 p³ (1 - p)³): smooth also at both ends.
+    let (p, q) = (part, S::one() - part);
+    let both = p * q;
+    let c = real::<S>;
+    [
+        c(64.0) * both * both * both,
+        c(192.0) * both * both * (q - p) / length,
+        c(384.0) * both * (q * q - c(3.0) * both + p * p) / (length * length),
+    ]
+}
+
+/// What it does in 10.5 s, on a ground at a height of 0 and with round feet of 2 cm:
+///
+/// 1. it sways to all sides and turns,
+/// 2. it moves away from its left front leg, lifts that by 10 cm, and puts it down again,
+/// 3. it stands, whatever happens to it.
+pub fn story<S: Real>(time: S, state: &State<S, JOINTS>) -> Aim<S, JOINTS, FEET> {
+    const FOOT: usize = 0;
+    let c = real::<S>;
+    let mut wanted = Wanted {
+        pose: standing::<S>().pose,
+        moving: Vector3::zeros(),
+        speeding: Vector3::zeros(),
+    };
+    let mut turn = Vector3::zeros();
+    let mut go = |from: f64, to: f64, way: [f64; 3], turning: [f64; 3]| {
+        let [far, speed, change] = there_and_back(time, from, to);
+        let way = Vector3::from(way.map(c));
+        wanted.pose.place += way * far;
+        wanted.moving += way * speed;
+        wanted.speeding += way * change;
+        turn += Vector3::from(turning.map(c)) * far;
+    };
+    go(0.2, 1.6, [0.06, 0.0, -0.05], [0.0, 0.2, 0.0]);
+    go(1.2, 2.6, [-0.05, 0.05, 0.0], [0.2, 0.0, 0.3]);
+    go(2.2, 3.6, [0.0, -0.05, 0.02], [-0.2, 0.0, -0.3]);
+    go(3.4, 6.4, [-0.07, -0.05, 0.0], [0.0; 3]);
+    wanted.pose.place.z += c(0.02);
+    wanted.pose.turn = UnitQuaternion::from_scaled_axis(turn);
+    let mut aim = aim(state, &wanted);
+
+    let (up, down) = (4.3, 5.5);
+    if time > c(up) && time < c(down) {
+        // From where it stood and back, and pressing a bit into the ground at the end, so that it surely touches it.
+        let [far, speed, change] = there_and_back(time, up, down);
+        let foot = feet::<S>(1.0)[FOOT];
+        let robot = robot().cast::<S>();
+        let (place, moves) = robot.moving_point(state, foot.link, &foot.at);
+        let home = robot.point(&standing(), foot.link, &foot.at)
+            + Vector3::new(S::zero(), S::zero(), c(0.018));
+        let up = Vector3::new(S::zero(), S::zero(), c(0.1));
+        let (spring, damper) = (c(400.0), c(40.0));
+        aim.feet[FOOT] = Step::Swings(
+            (home + up * far - place) * spring + (up * speed - moves) * damper + up * change,
+        );
+    }
+    aim
 }

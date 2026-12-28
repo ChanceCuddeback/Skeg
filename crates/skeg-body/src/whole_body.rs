@@ -13,8 +13,9 @@ use crate::{
     small::Factors,
 };
 
-/// If several pushes do the same, it takes the smallest ones. This is how much 1 m/s² of push counts, compared to 1 m/s² of the base.
-const TINY: f64 = 1e-3;
+/// Feet can push against each other without moving anything, so it takes the smallest pushes that do the job. This is how much a push of `mass · 1 m/s²`
+/// counts, compared to 1 m/s² of the base. With less, rounding in `f32` would decide, and pushes would jump by many N from step to step.
+const TINY: f64 = 0.05;
 
 /// Where a robot can stand or hold on, such as the tip of a leg. It can push there, but not turn.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -197,13 +198,7 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
         let mut problem = Squares {
             effect: SMatrix::<S, K, U>::zeros(),
             demand: SVector::zeros(),
-            pull: SVector::from_fn(|i, _| {
-                if i < N {
-                    self.weights.joints
-                } else {
-                    self.weights.moving * real(TINY)
-                }
-            }),
+            pull: SVector::repeat(self.weights.joints),
             preferred: SVector::from_fn(|i, _| if i < N { wanted.joints[i] } else { S::zero() }),
             limited: SMatrix::<S, U, C>::zeros(),
             low: SVector::repeat(-<S as FloatCore>::infinity()),
@@ -258,6 +253,10 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
         for (f, foot) in self.feet.iter().enumerate() {
             limit_foot(&mut problem.limited, N + 5 * f, N + 3 * f);
             problem.high[N + 5 * f + 4] = foot.strongest / share;
+            // Sideways numbers count in terms of friction. Without that, feet that hold well would push hard against each other for nothing.
+            let tiny = self.weights.moving * real(TINY);
+            let pull = Vector3::new(foot.friction, foot.friction, S::one()) * tiny;
+            problem.pull.fixed_rows_mut::<3>(N + 3 * f).copy_from(&pull);
         }
 
         let best = problem.solve_in_place()?;

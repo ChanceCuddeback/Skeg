@@ -41,9 +41,9 @@ fn pushes_do_the_same_as_in_mujoco() {
     assert!(worst.iter().flatten().all(|off| *off < 1e-9), "{worst:?}");
 }
 
-/// How far the accelerations and the cost are from the best ones, and how far the laws of motion are off.
-fn balanced<const N: usize, const U: usize, const K: usize, const C: usize>() -> [f64; 3] {
-    let mut worst = [0.0_f64; 3];
+/// How far the accelerations, the cost and the pushes are from the best ones, and how far the laws of motion are off.
+fn balanced<const N: usize, const U: usize, const K: usize, const C: usize>() -> [f64; 4] {
+    let mut worst = [0.0_f64; 4];
     let answers = Answers::read(include_str!("reference/balance.txt"));
     each::<N>(&answers, |case, right| {
         let row = |name: &str, f: usize| vector::<3>(&right(name)[3 * f..3 * f + 3]);
@@ -127,6 +127,11 @@ fn balanced<const N: usize, const U: usize, const K: usize, const C: usize>() ->
             };
             cost += 25.0 * (speeding - wanted).norm_squared();
         }
+        let mass = case.robot.mass(&state).base[(0, 0)];
+        for (f, push) in effort.pushes.iter().enumerate() {
+            cost += (0.05 / mass * push).norm_squared();
+            worst[3] = worst[3].max((push - row("pushes", f)).largest());
+        }
         let right = right("cost")[0];
         worst[1] = worst[1].max((cost - right).abs() / right);
     });
@@ -136,6 +141,6 @@ fn balanced<const N: usize, const U: usize, const K: usize, const C: usize>() ->
 #[test]
 fn no_solver_finds_a_better_way_to_stand() {
     let worst = [balanced::<3, 15, 18, 23>(), balanced::<12, 24, 18, 32>()];
-    println!("accelerations, costs and laws of motion are off by {worst:?}");
+    println!("accelerations, costs, laws of motion and pushes are off by {worst:?}");
     assert!(worst.iter().flatten().all(|off| *off < 1e-3), "{worst:?}");
 }

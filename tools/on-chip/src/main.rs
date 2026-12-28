@@ -835,6 +835,11 @@ extern "C" fn legs_torques(steps: u32, _: u32) {
 fn stand(steps: u32, off: f64) {
     let control = four_legs::control::<f32>(0.6);
     let home = four_legs::standing::<f32>();
+    let wanted = four_legs::Wanted {
+        pose: home.pose,
+        moving: Vector3::zeros(),
+        speeding: Vector3::zeros(),
+    };
     let mut random = Random(7);
     for _ in 0..steps {
         let mut some = |most: f64| Vector3::from_fn(|_, _| (most * random.next()) as f32);
@@ -842,7 +847,7 @@ fn stand(steps: u32, off: f64) {
         state.pose = state.pose.moved(&some(off), &some(off), 1.0);
         state.speeds.moving = some(5.0 * off);
         state.speeds.turning = some(5.0 * off);
-        let aim = four_legs::aim(&state, &home);
+        let aim = four_legs::aim(&state, &wanted);
         start();
         let effort = black_box(&control).step(black_box(&state), &aim);
         let Some(effort) = black_box(effort) else {
