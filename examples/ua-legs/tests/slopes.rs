@@ -1,182 +1,191 @@
-//! Temporary: why does it fall?
+//! `Walk` on ground that somebody told it about: slopes, an edge, and shoves, with one step or three planned at a time.
+
 mod floor;
+
+use core::f64::consts::PI;
+
 use floor::{FIRM, Ground, STEP, World};
 use skeg::{
     Elapsed,
     nalgebra::{Vector2, Vector3},
 };
-use skeg_body::{Seen, State, Step, Unknown, Walk, Wish};
-use ua_legs::g1;
+use skeg_body::{Aim, Effort, Floating, Foot, Seen, State, Walk, Wish};
+use ua_legs::{four_legs, g1};
 
-fn var(name: &str, or: f64) -> f64 {
-    std::env::var(name).map_or(or, |x| x.parse().unwrap())
+/// Where somebody wants it to go at a time, in s, and who pushes it with how many N then.
+type Story = fn(f64) -> (Wish<f32>, f64);
+
+const fn wish(ahead: f32, left: f32, turning: f32) -> Wish<f32> {
+    Wish {
+        moving: Vector2::new(ahead, left),
+        turning,
+    }
+}
+
+/// Ahead onto the slope, and then round in a curve, so that each leg is once above the others and once below. That is the hardest part.
+fn round(time: f64) -> (Wish<f32>, f64) {
+    let wish = match time {
+        t if t < 0.3 => wish(0.0, 0.0, 0.0),
+        t if t < 4.0 => wish(0.4, 0.0, 0.0),
+        _ => wish(0.3, 0.0, 0.4),
+    };
+    (wish, 0.0)
+}
+
+fn sideways(time: f64) -> (Wish<f32>, f64) {
+    let wish = match time {
+        t if t < 0.3 => wish(0.0, 0.0, 0.0),
+        t if t < 4.0 => wish(0.4, 0.0, 0.0),
+        _ => wish(0.0, 0.15, 0.0),
+    };
+    (wish, 0.0)
+}
+
+fn ahead(time: f64) -> (Wish<f32>, f64) {
+    (wish(if time < 0.3 { 0.0 } else { 0.3 }, 0.0, 0.0), 0.0)
+}
+
+fn shoved(time: f64) -> (Wish<f32>, f64) {
+    let push = if (3.0..3.1).contains(&time) {
+        240.0
+    } else {
+        0.0
+    };
+    (ahead(time).0, push)
+}
+
+/// Where it is after so many s, or when it fell. Somebody pushes it in the direction `towards`, in rad.
+fn goes<const N: usize, const F: usize>(
+    (robot, feet, start): (Floating<f64, N>, [Foot<f64>; F], State<f64, N>),
+    mut walk: Walk<f32, N, F>,
+    effort: impl Fn(&State<f32, N>, &Aim<f32, N, F>) -> Option<Effort<f32, N, F>>,
+    ground: Ground,
+    story: Story,
+    towards: f64,
+    seconds: f64,
+) -> Result<Vector3<f64>, f64> {
+    let mut world = World::on(ground, robot, feet, start);
+    for k in 0..(seconds / STEP) as usize {
+        let time = k as f64 * STEP;
+        let (wish, push) = story(time);
+        let seen = Seen {
+            state: world.state.cast::<f32>(),
+            touching: world.touching(),
+            wish,
+        };
+        let aim = walk
+            .step_on(&seen, &ground, Elapsed::seconds(STEP as f32))
+            .unwrap();
+        let effort = effort(&seen.state, &aim).unwrap();
+        let push = Vector3::new(towards.cos(), towards.sin(), 0.0) * push;
+        world.step(&effort.torques, &push);
+        let pose = &world.state.pose;
+        let above = pose.place.z - ground.height(pose.place.x);
+        if above < 0.75 * start.pose.place.z || (pose.turn * Vector3::z()).z < 0.8 {
+            return Err(time);
+        }
+    }
+    Ok(world.state.pose.place)
+}
+
+fn humanoid(
+    plans: bool,
+    ground: Ground,
+    story: Story,
+    towards: f64,
+    seconds: f64,
+) -> Result<Vector3<f64>, f64> {
+    let (control, limbs) = (g1::control(0.5), g1::limbs());
+    let walk = if plans {
+        g1::walk().with_plan()
+    } else {
+        g1::walk()
+    };
+    goes(
+        (g1::robot(), g1::feet(1.0), g1::standing()),
+        walk,
+        |state, aim| g1::effort(&control, &limbs, state, aim),
+        ground,
+        story,
+        towards,
+        seconds,
+    )
+}
+
+fn legs(plans: bool, ground: Ground, story: Story, seconds: f64) -> Result<Vector3<f64>, f64> {
+    let control = four_legs::control(0.5);
+    let walk = if plans {
+        four_legs::walk().with_plan()
+    } else {
+        four_legs::walk()
+    };
+    goes(
+        (
+            four_legs::robot(),
+            four_legs::feet(1.0),
+            four_legs::standing(),
+        ),
+        walk,
+        |state, aim| control.step(state, aim),
+        ground,
+        story,
+        0.0,
+        seconds,
+    )
+}
+
+/// It goes the same way as on level ground, as seen from above.
+#[test]
+fn slopes_do_not_lead_a_humanoid_astray() {
+    for plans in [false, true] {
+        let level = humanoid(plans, FIRM, round, 0.0, 10.0).unwrap();
+        for slope in [10.0, -10.0] {
+            let place = humanoid(plans, Ground { slope, ..FIRM }, round, 0.0, 10.0);
+            println!("plans: {plans}, {slope}°: {place:.2?} instead of {level:.2?}");
+            assert!((place.unwrap() - level).xy().norm() < 0.45);
+        }
+    }
+    for slope in [10.0, -10.0] {
+        let level = humanoid(true, FIRM, sideways, 0.0, 8.0).unwrap();
+        let place = humanoid(true, Ground { slope, ..FIRM }, sideways, 0.0, 8.0);
+        println!("sideways, {slope}°: {place:.2?} instead of {level:.2?}");
+        assert!((place.unwrap() - level).xy().norm() < 0.2);
+    }
 }
 
 #[test]
-fn why() {
-    let ground = Ground {
-        slope: var("SLOPE", 10.0),
-        friction: var("FRICTION", 0.6), stairs: [var("RISE", 0.0), var("DEEP", 10.0)],
-        ..FIRM
-    };
-    let believes = var("BELIEVES", 0.4);
-    let knows = var("KNOWS", 1.0);
-    let wish = Wish {
-        moving: Vector2::new(var("AHEAD", 0.3) as f32, var("LEFT", 0.0) as f32),
-        turning: var("TURN", 0.0) as f32,
-    };
-    let (control, limbs) = (g1::control::<f32>(believes), g1::limbs::<f32>());
-    let mut start: State<f64, 29> = g1::standing();
-    let mut walk: Walk<f32, 29, 8> = g1::walk();
-    if var("PLAN", 0.0) > 0.0 {
-        walk = walk.with_plan();
-    }
-    let control = if var("ANKLE", 0.0) > 0.0 {
-        let mut ends = g1::PARTS.map(|part| part.ends);
-        for i in [5, 11] {
-            ends[i] = [-var("ANKLE", 0.0), var("ANKLE", 0.0)];
-        }
-        control.with_ends(
-            skeg::nalgebra::SVector::from_fn(|i, _| ends[i][0] as f32),
-            skeg::nalgebra::SVector::from_fn(|i, _| ends[i][1] as f32),
-        )
-    } else {
-        control
-    };
-    let (push, way, from) = (var("PUSH", 0.0), var("WAY", 0.0), var("FROM", 5.0));
-    // Somewhere on the slope if it starts there.
-    let heading = var("HEADING", 0.0);
-    let ahead = var("AT", 0.0);
-    start.pose.place.x += ahead;
-    start.pose.place.z += ground.height(ahead);
-    start.pose.turn = skeg::nalgebra::UnitQuaternion::from_scaled_axis(Vector3::z() * heading);
-    let mut world = World::on(ground, g1::robot(), g1::feet(1.0), start);
-    let loud = var("LOUD", 0.0) > 0.0;
-    let mut slid = 0.0_f64;
-    let mut was: Option<([Vector3<f64>; 8], [bool; 8])> = None;
-    for k in 0..(var("SECONDS", 12.0) / STEP) as usize {
-        let time = k as f64 * STEP;
-        let touching = world.touching();
-        let seen = Seen {
-            state: world.state.cast::<f32>(),
-            touching,
-            wish: if time < 0.3 {
-                Wish {
-                    moving: Vector2::zeros(),
-                    turning: 0.0,
-                }
-            } else {
-                wish
-            },
-        };
-        let before = walk_state(&walk);
-        let aim = if knows > 0.0 {
-            walk.step_on(&seen, &ground, Elapsed::seconds(STEP as f32))
-        } else {
-            walk.step_on(&seen, &Unknown, Elapsed::seconds(STEP as f32))
-        }
-        .unwrap();
-        let effort = g1::effort(&control, &limbs, &seen.state, &aim).unwrap();
-        let places = world.places();
-        if let Some((old, both)) = &was {
-            for f in 0..8 {
-                if both[f] && touching[f] {
-                    slid += (places[f] - old[f]).norm() / 8.0;
-                }
-            }
-        }
-        was = Some((places, touching));
-        let center = world.state_center();
-        let pushes = world.pushes();
-        let after = walk_state(&walk);
-        if loud
-            && (before.group != after.group
-                || before.since.is_none() != after.since.is_none()
-                || k % 25 == 0)
-        {
-            let up = Vector3::new(
-                -ground.slope.to_radians().sin(),
-                0.0,
-                ground.slope.to_radians().cos(),
-            );
-            let sum: Vector3<f64> = pushes.iter().sum();
-            let normal = sum.dot(&up);
-            let need = (sum - up * normal).norm() / normal.max(1.0);
-            let planned: Vector3<f32> = effort.pushes.iter().sum();
-            let total = 33.34;
-            let got = planned / total;
-            let turn = &world.state.pose.turn;
-            let feet = [0, 4].map(|a| (a..a + 4).map(|f| places[f]).sum::<Vector3<f64>>() / 4.0);
-            let clear = [0, 4].map(|a| {
-                (a..a + 4)
-                    .map(|f| places[f].z - ground.height(places[f].x))
-                    .fold(f64::INFINITY, f64::min)
-            });
-            let own = |x: Vector3<f64>| turn.inverse() * x;
-            println!(
-                "{time:.2} {} since {:.2?}/{:.2} at {:.2} {:.2} base-over-ground {:.3} com-over {:.3} friction used {need:.2} want ({:.1} {:.1} {:.1}) got ({:.1} {:.1} {:.1}) feet L ({:.2} {:.2}) {:.3} R ({:.2} {:.2}) {:.3} rounds {} slid {slid:.3} trim {:.2} {:.2} tilt {:.2}",
-                if touching.iter().take(4).any(|x| *x) {
-                    if touching.iter().skip(4).any(|x| *x) {
-                        "LR"
-                    } else {
-                        "L "
-                    }
-                } else if touching.iter().skip(4).any(|x| *x) {
-                    " R"
-                } else {
-                    "--"
-                },
-                after.since,
-                after.seconds,
-                center.x,
-                center.y,
-                world.state.pose.place.z - ground.height(world.state.pose.place.x),
-                center.z - ground.height(center.x),
-                aim.accelerations.moving.x,
-                aim.accelerations.moving.y,
-                aim.accelerations.moving.z,
-                got.x,
-                got.y,
-                got.z - 9.81,
-                own(feet[0] - center).x,
-                own(feet[0] - center).y,
-                clear[0],
-                own(feet[1] - center).x,
-                own(feet[1] - center).y,
-                clear[1],
-                effort.rounds,
-                after.trim.x,
-                after.trim.y,
-                (turn * Vector3::z()).z.acos()
-            );
-        }
-        let _ = matches!(aim.feet[0], Step::Stands(_));
-        let is_pushed = time >= from && time < from + 0.1;
-        world.step(
-            &effort.torques,
-            &if is_pushed {
-                Vector3::new(way.cos(), way.sin(), 0.0) * push
-            } else {
-                Vector3::zeros()
-            },
-        );
-        let pose = &world.state.pose;
-        if pose.place.z - ground.height(pose.place.x) < 0.75 * g1::standing::<f64>().pose.place.z
-            || (pose.turn * Vector3::z()).z < 0.8
-        {
-            println!(
-                "FELL after {time:.2} s at {:.2} {:.2}, slid {slid:.3}",
-                pose.place.x, pose.place.y
-            );
-            return;
+fn slopes_do_not_lead_a_trot_astray() {
+    for plans in [false, true] {
+        let level = legs(plans, FIRM, round, 10.0).unwrap();
+        for slope in [15.0, -15.0] {
+            let place = legs(plans, Ground { slope, ..FIRM }, round, 10.0);
+            println!("plans: {plans}, {slope}°: {place:.2?} instead of {level:.2?}");
+            assert!((place.unwrap() - level).xy().norm() < 0.45);
         }
     }
-    println!(
-        "fine at {:.2} {:.2}, slid {slid:.3}",
-        world.state.pose.place.x, world.state.pose.place.y
-    );
 }
 
-fn walk_state(walk: &Walk<f32, 29, 8>) -> skeg_body::WalkState<f32, 8> {
-    skeg::Controller::state(walk)
+/// The feet go up before they go over the edge, and do not come down before it.
+#[test]
+fn a_humanoid_goes_up_and_down_an_edge() {
+    for rise in [0.06, -0.1] {
+        let ground = Ground {
+            stairs: [rise, 10.0],
+            ..FIRM
+        };
+        let place = humanoid(true, ground, ahead, 0.0, 6.0);
+        println!("{rise} m: {place:.2?}");
+        assert!((place.unwrap().x - 1.7).abs() < 0.15);
+    }
+}
+
+/// A third harder than what one step at a time has to survive.
+#[test]
+fn a_humanoid_that_plans_catches_itself() {
+    for i in 0..8 {
+        let towards = f64::from(i) * PI / 4.0;
+        let place = humanoid(true, FIRM, shoved, towards, 6.0);
+        println!("pushed towards {towards:.2} rad: {place:.2?}");
+        assert!(place.is_ok());
+    }
 }

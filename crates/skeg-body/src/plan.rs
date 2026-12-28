@@ -179,9 +179,9 @@ impl<S: Real, const F: usize> Situation<'_, S, F> {
 
     /// The best steps. `None` if a number makes no sense.
     pub fn solve(&self) -> Option<Planned<S>> {
-        let turn = |i: usize| {
-            Rotation2::new(self.heading + self.turning * self.seconds * real::<S>(i as f64))
-        };
+        // How it is turned while each of the next feet stand.
+        let more = Rotation2::new(self.turning * self.seconds);
+        let mut turned = Rotation2::new(self.heading);
         let next = |group: usize| (group + 1) % self.count;
         let one = S::one();
         let mut problem = Squares {
@@ -206,7 +206,9 @@ impl<S: Real, const F: usize> Situation<'_, S, F> {
         let growth = self.fall.growth(self.seconds);
         let mut wanted = [(Sum::at(Vector2::zeros()), one); STEPS + 1];
         for i in 0..STEPS {
-            let turned = turn(i);
+            if i > 0 {
+                turned = more * turned;
+            }
             let lands = Sum::step(i);
             // As far from the others as usual, and a bit further ahead for each step since they landed.
             let (mut home, mut since, mut count) = (Vector2::zeros(), S::zero(), S::zero());
@@ -259,8 +261,7 @@ impl<S: Real, const F: usize> Situation<'_, S, F> {
 
         // From then on, each group goes on in the same way forever. The point of rest has to be where it stays close to all of these steps: their middle, where each next one counts less by
         // the factor by which it grows.
-        let last = turn(STEPS - 1);
-        let goes = last * self.moving * (self.seconds * real::<S>(self.count as f64));
+        let goes = turned * self.moving * (self.seconds * real::<S>(self.count as f64));
         let mut ends = Sum::at(Vector2::zeros());
         let mut share = one;
         for _ in 0..self.count {

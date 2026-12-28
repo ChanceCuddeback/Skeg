@@ -672,32 +672,28 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
         });
         let left =
             |memory: &WalkState<S, F>, since: S| FloatCore::max(memory.seconds - since, S::zero());
-        // If a step would be too long, it has to come earlier. But not at once, because a foot needs some time to get there.
-        if let Some(since) = memory.since {
-            let part = real::<S>(HURRY);
-            while memory.seconds - seconds * part
-                > FloatCore::max(self.gait.hurry, since + seconds * part)
-                && self
-                    .landing(
-                        &now(&memory, left(&memory, since)),
-                        memory.group,
-                        left(&memory, since),
-                    )
-                    .miss
-                    > self.gait.calm
+        // Where the feet in the air should land. If a step would be too long, it has to come earlier. But not at once, because a foot needs some time to get there.
+        let mut landing = None;
+        while let Some(since) = memory.since {
+            let left = left(&memory, since);
+            let its = self.landing(&now(&memory, left), memory.group, left);
+            let sooner = memory.seconds - seconds * real(HURRY);
+            if its.miss <= self.gait.calm
+                || sooner <= FloatCore::max(self.gait.hurry, since + seconds * real(HURRY))
             {
-                memory.seconds -= seconds * part;
+                landing = Some(its);
+                break;
             }
+            memory.seconds = sooner;
         }
         let left = memory.since.map_or(seconds, |since| left(&memory, since));
         let now = now(&memory, left);
         let support = middle(&places, |f| carries(&memory, f));
-        if let Some(since) = memory.since {
-            let mut goals = self.landing(&now, memory.group, left).goals;
+        if let (Some(since), Some(Landing { goals, .. })) = (memory.since, landing) {
             // If somebody knows a better place close to a goal, all points of that foot should move there together, and that belongs here. The heights come after that.
             let off = offset(ground, &places, |f| carries(&memory, f));
             let height = |place: &Vector3<S>| Some(ground.spot(&place.xy())?.height + off);
-            goals = self.laid(&goals, ground, height);
+            let goals = self.laid(&goals, ground, height);
             for (f, step) in steps.iter_mut().enumerate() {
                 if !memory.landed[f] {
                     let edge = (0..F)
