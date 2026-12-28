@@ -130,6 +130,8 @@ def slid(places):
 
 # Somebody tries hard: real sensors, a delay, 2 kg that the controller does not know about, plates of up to 2 cm, and shoves.
 HARD = dict(noise=1.0, late=1, load=2.0, rough=0.02)
+# The same, but with nothing but sensors that a robot can have. They have their own noise.
+ALONE = dict(HARD, noise=0, alone=True)
 HARD_SHOVES = [(1.0, 0.1, (0, 150, 0)), (5.0, 0.1, (-150, 0, 0)), (9.5, 0.1, (110, -110, 0)), (12.0, 0.1, (150, 0, 0))]
 
 
@@ -154,7 +156,7 @@ def table():
             counts = np.array(pool.map(survives, jobs)).reshape(len(forces), -1).sum(axis=1)
             print(f"{name}: " + ", ".join(f"{force} N: {count}" for force, count in zip(forces, counts)))
         ways = [(np.cos(a), np.sin(a)) for a in 0.3 + np.arange(6) * np.pi / 3]
-        for name, how in (("", HARD), (", alone", dict(late=1, load=2.0, rough=0.02, alone=True))):
+        for name, how in (("", HARD), (", alone", ALONE)):
             for force in (90, 120, 150, 180):
                 jobs = [("trot", moment, (force * x, force * y, 0), dict(how, seed=10 * i + j)) for i, moment in enumerate(np.linspace(1, 11.5, 10))
                         for j, (x, y) in enumerate(ways)]
@@ -164,7 +166,7 @@ def table():
 def record(answers, name, run, parts):
     """Every 40 ms. The controller works in `f32`, so more digits would not mean anything."""
     for part in parts:
-        columns = dict(time=(0, 1), seen=(1, 38), torques=(38, 50), wanted=(50, 62), pushes=(63, 75), feet=(75, 87), pose=(1, 8))[part]
+        columns = dict(time=(0, 1), seen=(1, 38), torques=(38, 50), wanted=(50, 62), pushes=(63, 75), feet=(75, 87), pose=(1, 8), moving=(20, 23), thinks=(87, 97))[part]
         answers[f"{name}.{part}"] = [float(f"{x:.7g}") for x in np.ravel(run[::20, slice(*columns)])]
 
 
@@ -187,4 +189,7 @@ if __name__ == "__main__":
     run = simulate(0.3, 0.6, "trot", HARD_SHOVES, 13.5, **HARD)
     print(f"trot: {'fine' if run[-1, 0] > 13.4 else 'fell'} after {run[-1, 0]:.1f} s")
     record(answers, "hard", run, ("time", "pose", "feet", "pushes"))
+    run = simulate(0.3, 0.6, "trot", HARD_SHOVES, 13.5, **ALONE)
+    print(f"trot, alone: {'fine' if run[-1, 0] > 13.4 else 'fell'} after {run[-1, 0]:.1f} s")
+    record(answers, "alone", run, ("time", "pose", "moving", "thinks"))
     answers.save(tolerance=1e-3)
