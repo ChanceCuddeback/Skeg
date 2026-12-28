@@ -66,6 +66,9 @@
 //!
 //! - **Errors that last are not noise.** For something whose errors last for a few readings, use [`correct_about`](NoiseLearner::correct_about), so that nothing else gets the blame. For a rough model, use [`correct_only`](NoiseLearner::correct_only), so that it learns nothing from it. If a sensor is off in the same way for minutes, its readings agree with each other. The learner takes it for a good one, and the filter
 //!   follows it. Only a model of that error or another sensor can help.
+//! - **It does not notice a sensor that froze.** A value that never changes looks like a sensor without noise. So the learner trusts it more and more, and the
+//!   filter ends up sure of a value that is wrong. Put a [`Health`](crate::health::Health) behind it, with the number of the sensor in each
+//!   [`Verdict`], and stop using a sensor that it calls [`Quiet`](crate::health::Condition::Quiet). That takes two of its windows at most.
 //! - It learns how large the noise is, and not its shape: which axes are related, or how it depends on time.
 //! - It takes no part in the timing errors of [`Kalman`](crate::kalman::Kalman), which has fixed noise. This is a part for filters of your own.
 //!

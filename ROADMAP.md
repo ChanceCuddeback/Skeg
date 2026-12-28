@@ -65,11 +65,13 @@ little to be safe.
 - **A `SafetyFilter` lets a command through if the room is NaN now.** `check` promises `None` if a number is not
   finite, also one from your model. It looks at the room after the step and at its slopes, but not at the room in
   the present state. With NaN only there, it returned the wanted command with the verdict `Changed`.
-- **A sensor that freezes makes a `NoiseLearner` sure of something wrong.** A value that never changes looks like a
-  sensor without noise. With two thermometers that scatter by 0.2 and 5 degrees, the better one froze. Its learned
-  noise and that of the motion went to 0, the filter claimed an uncertainty of 0, and the estimate stayed at the
-  frozen value: up to 7 degrees off after 10 minutes, and 17 after 45. A gate does not help, and nothing keeps a
-  scale from falling without end. No test freezes a sensor.
+- **Alone, a `NoiseLearner` is fooled by a sensor that freezes.** A value that never changes looks like a sensor
+  without noise. With two thermometers that scatter by 0.2 and 5 degrees, the better one froze. Its learned noise
+  and that of the motion went to 0, the filter claimed an uncertainty of 0, and the estimate stayed at the frozen
+  value: up to 7 degrees off after 10 minutes, and 17 after 45. A gate does not help. A `Health` behind it does: it
+  called the sensor quiet within two of its windows in 320 of 320 runs, and without that sensor the filter was as
+  good as it claimed. There is a test for that now, and the docs of `learn` say so. Its example still has no
+  `Health`.
 - **Without a gate, a few glitches spoil what a `NoiseLearner` learns.** The docs say that a reading that is far off
   counts less, and the example has no gate. With one reading in 200 off by 50 degrees, the squared error was 70
   times what the filter claimed. With a gate of 4, it was as claimed.
@@ -99,8 +101,8 @@ little to be safe.
 - A first plan that can come from a `Policy`, such as the LQR that holds the target.
 - `Tree::new` refuses a joint that moves nothing with any mass, or the docs say to join such a link to its parent.
 - `Region::new` refuses a shape that is not symmetric or is negative in some direction.
-- A lowest noise for each source of a `NoiseLearner`, and a way to notice a reading that does not change at all.
-  The docs and the example use a gate, or it weighs far readings so that it does not need one.
+- An example for `learn` with a `Health` behind it, which stops using a sensor that is called quiet. And a gate in
+  the docs and the example, or far readings count so little that it does not need one.
 - An `Allocator` whose preference for the middle is small compared to what the actuators can really do together,
   or docs that say when a demand is not met.
 
@@ -131,7 +133,7 @@ little to be safe.
 - A step that comes twice as late as the model of a `SafetyFilter` says is refused or counted, and a test shows the
   room that is left.
 - A room that is NaN in the present state gives `None`.
-- With a sensor that freezes, the error of the estimate stays within what the filter claims, in 20 of 20 runs.
+- The example of `learn` goes on with a sensor that freezes, and its estimate stays within what the filter claims.
 - With one reading in 200 far off, the squared error is at most twice what the filter claims, as the example is
   written.
 - For two actuators that differ by 0.1 %, a demand that can be met is met to 1 %, or `is_best` is false.
