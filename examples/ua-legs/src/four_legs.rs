@@ -10,6 +10,8 @@ use skeg_body::{
     Weights, Whole, WholeBody, Wish,
 };
 
+use crate::jump::Jump;
+
 /// Three for each leg.
 pub const JOINTS: usize = 12;
 /// One for each leg.
@@ -262,5 +264,22 @@ pub fn stroll<S: Real>(time: S) -> Wish<S> {
     Wish {
         moving: Vector2::new(c(ahead), c(left)),
         turning: c(turning),
+    }
+}
+
+/// A jump over some distance, from standing to standing. It believes that the ground is as slippery as `friction` says.
+pub fn jump(ahead: f64, friction: f64) -> Jump<JOINTS, FEET, { 3 * FEET }> {
+    let start = standing::<f64>();
+    let mut goal = start;
+    goal.pose.place.x += ahead;
+    Jump {
+        robot: robot(),
+        feet: feet(friction),
+        strongest: SVector::repeat(STRONGEST),
+        ends: [0, 1].map(|end| SVector::from_fn(|i, _| ENDS[i % 3][end])),
+        start,
+        goal,
+        air: [20, 32],
+        flight: 0.24,
     }
 }

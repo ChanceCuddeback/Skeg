@@ -5,15 +5,16 @@
 
 use skeg::{
     Controller, Elapsed,
-    manifold::{Manifold, Noted},
-    nalgebra::{SMatrix, SVector, Vector3},
+    manifold::{Manifold, Noted, Space},
+    nalgebra::{Quaternion, SMatrix, SVector, Scalar, UnitQuaternion, Vector3, Vector4},
     optimize::{
         AnyTask, Decision, Limit, Number, Status,
         ilqr::Ilqr,
         sets::{Range, Set},
     },
+    real::{Real, real},
 };
-use skeg_body::{Aim, Effort, Floating, Foot, Hold, State, Step, Whole};
+use skeg_body::{Aim, Effort, Floating, Foot, Hold, Pose, State, Step, Whole};
 
 /// How long a step of the plan is while it stands, in s.
 pub const STEP: f64 = 0.02;
@@ -23,6 +24,9 @@ const SETTLE: f64 = 5.0;
 /// How much the ground gives way, in m/s² per N. The corners of a foot that lands do not fit exactly.
 const GIVE: f64 = 1e-3;
 
+/// How bad it is if a joint moves with 1 rad/s in a step. Four times as much with twice the speed. Without that, a planner lets a hip kick with 40 rad/s in the last step on the ground. That is so far
+/// for a step of 20 ms that the step makes no sense any more, and the robot gets speed from nowhere.
+const HASTE: f64 = 3e-4;
 /// How long the first hop is, and by how much each one is longer, in s.
 const HOP: f64 = 0.1;
 const MORE: f64 = 0.02;
@@ -30,7 +34,8 @@ const MORE: f64 = 0.02;
 const BAD: f64 = 0.5;
 /// How much it thinks about each hop, and about the last one.
 const ROUNDS: u32 = 12;
-const LAST_ROUNDS: u32 = 200;
+const LAST_ROUNDS: u32 = 100;
+const LAST_TRIES: u32 = 6;
 
 /// A robot in the plan, and the notes about its last step: how the ground pushed each foot, or how high the foot was in the air.
 type Moving<T, const N: usize, const R: usize> = Noted<State<T, N>, SVector<T, R>>;
@@ -146,34 +151,29 @@ impl<const N: usize, const F: usize, const R: usize> Jump<N, F, R> {
             joints: SVector::from_fn(|i, _| input[i] * self.strongest[i]),
             ..Whole::zeros()
         };
+        if self.flies(step) {
+            // Nothing pushes it, so its center of mass has to fly like a stone, however its limbs move. A coarse step would not get that right.
+            let next = self.robot.step(state, &motors, self.seconds(step));
+            let heights = self.feet.map(|foot| self.robot.point(&next, foot.link, &foot.at).z);
+            let notes = |i: usize| if i % 3 == 2 { heights[i / 3] } else { T::zero() };
+            return Noted(next, SVector::from_fn(|i, _| notes(i)));
+        }
         let holds = self.feet.map(|foot| {
-            (!self.flies(step)).then(|| {
-                // It stops within this step, also if it has just landed.
-                let (place, speed) = self.robot.moving_point(state, foot.link, &foot.at);
-                let mut speeding = speed.map(|speed| speed * (-1.0 / STEP));
-                speeding.z -= place.z * (SETTLE / STEP);
-                Hold {
-                    link: foot.link,
-                    at: foot.at,
-                    speeding,
-                    give: GIVE,
-                }
+            // It stops within this step, also if it has just landed.
+            let (place, speed) = self.robot.moving_point(state, foot.link, &foot.at);
+            let mut speeding = speed.map(|speed| speed * (-1.0 / STEP));
+            speeding.z -= place.z * (SETTLE / STEP);
+            Some(Hold {
+                link: foot.link,
+                at: foot.at,
+                speeding,
+                give: GIVE,
             })
         });
         let held = self.robot.held::<T, F, R>(state, &motors, &holds);
-        let next = state.coast(&held.accelerations, self.seconds(step));
-        let notes = SVector::from_fn(|i, _| {
-            let (f, axis) = (i / 3, i % 3);
-            if !self.flies(step) {
-                held.pushes[f][axis] / self.weight()
-            } else if axis < 2 {
-                T::zero()
-            } else {
-                let foot = &self.feet[f];
-                self.robot.point(&next, foot.link, &foot.at).z
-            }
-        });
-        Noted(next, notes)
+        let next = state.coast(&held.accelerations, STEP);
+        let push = |i: usize| held.pushes[i / 3][i % 3] / self.weight();
+        Noted(next, SVector::from_fn(|i, _| push(i)))
     }
 
     fn weight(&self) -> f64 {
@@ -220,7 +220,7 @@ impl<const N: usize, const F: usize, const R: usize> Jump<N, F, R> {
 
 /// Plans a jump in `H` steps. It begins with a hop, and lets that grow until it is as long as it should be, because a robot that has just learned to hop knows nearly how to jump.
 ///
-/// `effort` is as for [`Jump::idea`], and `tell` hears how long the flight is after each try, and what came out. `D` is `2 * N + 12`, and `C` is `2 * N + 4 * F`.
+/// `effort` is as for [`Jump::idea`], and `tell` hears how long the flight is after each try, and what came out. `D` is `2 * N + 12`, and `C` is `2 * N + 5 * F`.
 ///
 /// All of it is on the stack. For a humanoid, that takes a thread with a few GB of it, of which it uses some 100 MB.
 pub fn find<
@@ -245,9 +245,9 @@ pub fn find<
     );
     planner.suggest(hop.idea(effort));
     let start = Noted(jump.start, SVector::zeros());
-    let mut good = None;
+    let (mut good, mut tries) = (None, 0);
     loop {
-        let is_last = hop.flight >= jump.flight;
+        let is_last = hop.flight >= jump.flight - 1e-9;
         planner.task_mut().flight = hop.flight;
         if is_last {
             planner = Box::new(planner.with_iterations(LAST_ROUNDS));
@@ -269,14 +269,17 @@ pub fn find<
             hop.flight = flight;
             planner.restore(state);
         }
-        if is_last && good.is_some_and(|(flight, _)| flight >= jump.flight) {
-            return None;
+        if is_last {
+            tries += 1;
+            if tries > LAST_TRIES {
+                return None;
+            }
         }
         hop.flight = (hop.flight + more).min(jump.flight);
     }
 }
 
-/// `D` is `2 * N + 12`, and `C` is `2 * N + 4 * F`.
+/// `D` is `2 * N + 12`, and `C` is `2 * N + 5 * F`.
 impl<const N: usize, const F: usize, const R: usize, const D: usize, const C: usize>
     AnyTask<f64, D, N, C> for Jump<N, F, R>
 {
@@ -298,8 +301,10 @@ impl<const N: usize, const F: usize, const R: usize, const D: usize, const C: us
         input: &SVector<T, N>,
     ) -> T {
         let effort = input.iter().fold(T::zero(), |sum, x| sum + x.squared());
+        let haste = state.speeds.joints.iter();
+        let haste = haste.fold(T::zero(), |sum, x| sum + x.squared());
         let after = if step < self.air[1] { 0.02 } else { 1.0 };
-        effort * 0.05 + self.off(state, [0.1 * after, 0.002 * after])
+        effort * 0.05 + haste * HASTE + self.off(state, [0.1 * after, 0.002 * after])
     }
 
     fn final_cost<T: Number<f64>>(&self, Noted(state, _): &Moving<T, N, R>) -> T {
@@ -316,7 +321,7 @@ impl<const N: usize, const F: usize, const R: usize, const D: usize, const C: us
         Noted(state, notes): &Moving<T, N, R>,
         _: &SVector<T, N>,
     ) -> SVector<T, C> {
-        const { assert!(C == 2 * N + 4 * F) };
+        const { assert!(C == 2 * N + 5 * F) };
         SVector::from_fn(|i, _| {
             if i < 3 * F {
                 // The ground cannot pull, and a foot slides if it pushes too much sideways. In the air, feet stay above the ground.
@@ -330,8 +335,16 @@ impl<const N: usize, const F: usize, const R: usize, const D: usize, const C: us
                 } else {
                     T::zero()
                 }
+            } else if i < 5 * F {
+                let f = i - 4 * F;
+                // No foot can take more than that.
+                if self.flies(step) {
+                    T::zero()
+                } else {
+                    notes[3 * f + 2] - self.feet[f].strongest / self.weight()
+                }
             } else {
-                let i = i - 4 * F;
+                let i = i - 5 * F;
                 if i < N {
                     -state.positions[i] + self.ends[0][i]
                 } else {
@@ -350,6 +363,181 @@ impl<const N: usize, const F: usize, const R: usize, const D: usize, const C: us
             Limit::Axis
         } else {
             Limit::Side
+        }
+    }
+}
+
+/// A jump that somebody has planned, to write down and to follow.
+#[derive(Clone, Debug)]
+pub struct Planned<S: Scalar, const N: usize> {
+    /// Where the robot is before each step, and after the last one.
+    pub states: Vec<State<S, N>>,
+    /// What its motors do in each step, in N m.
+    pub torques: Vec<SVector<S, N>>,
+    /// In which step its feet leave the ground, and in which they are back.
+    pub air: [usize; 2],
+}
+
+impl<const N: usize> Planned<f64, N> {
+    /// What a planner has found.
+    pub fn new<
+        const F: usize,
+        const R: usize,
+        const D: usize,
+        const C: usize,
+        const H: usize,
+    >(
+        planner: &Ilqr<f64, Jump<N, F, R>, D, N, H, C>,
+    ) -> Self {
+        let plan = planner.plan();
+        let jump = planner.task();
+        let at = |x: &SVector<f64, D>| Moving::<f64, N, R>::at(x).0;
+        let before = plan.states().column_iter().map(|x| at(&x.into_owned()));
+        Self {
+            states: before.chain([at(plan.end())]).collect(),
+            torques: plan
+                .inputs()
+                .column_iter()
+                .map(|u| u.component_mul(&jump.strongest))
+                .collect(),
+            air: jump.air,
+        }
+    }
+
+    /// As lines of text: `name.states` with 13 + 2 `N` numbers for each, `name.torques` and `name.air`.
+    pub fn write(&self, name: &str) -> String {
+        let line = |part: &str, numbers: Vec<f64>| {
+            let numbers: Vec<String> = numbers.iter().map(|x| format!("{x:.9}")).collect();
+            format!("{name}.{part} = {}\n", numbers.join(" "))
+        };
+        let states = self.states.iter().flat_map(|state| {
+            let State {
+                pose,
+                positions,
+                speeds,
+            } = state;
+            let turn = pose.turn.coords;
+            let mut row: Vec<f64> = pose.place.iter().chain(turn.iter()).copied().collect();
+            row.extend(positions.iter());
+            row.extend(speeds.moving.iter().chain(speeds.turning.iter()));
+            row.extend(speeds.joints.iter());
+            row
+        });
+        let torques = self.torques.iter().flat_map(|x| x.iter().copied());
+        [
+            line("states", states.collect()),
+            line("torques", torques.collect()),
+            line("air", self.air.map(|k| k as f64).to_vec()),
+        ]
+        .concat()
+    }
+
+    /// What [`write`](Self::write) wrote. `None` if it is not there.
+    pub fn read(text: &str, name: &str) -> Option<Self> {
+        let numbers = |part: &str| -> Option<Vec<f64>> {
+            let start = format!("{name}.{part} = ");
+            let line = text.lines().find_map(|line| line.strip_prefix(&start))?;
+            line.split(' ').map(|x| x.parse().ok()).collect()
+        };
+        let states = numbers("states")?;
+        let states = states.chunks_exact(13 + 2 * N).map(|x| {
+            let turn = Quaternion::from(Vector4::from_column_slice(&x[3..7]));
+            State {
+                pose: Pose {
+                    place: Vector3::from_column_slice(&x[..3]),
+                    turn: UnitQuaternion::new_normalize(turn),
+                },
+                positions: SVector::from_column_slice(&x[7..7 + N]),
+                speeds: Whole {
+                    moving: Vector3::from_column_slice(&x[7 + N..10 + N]),
+                    turning: Vector3::from_column_slice(&x[10 + N..13 + N]),
+                    joints: SVector::from_column_slice(&x[13 + N..]),
+                },
+            }
+        });
+        let air = numbers("air")?;
+        Some(Self {
+            states: states.collect(),
+            torques: numbers("torques")?
+                .chunks_exact(N)
+                .map(SVector::from_column_slice)
+                .collect(),
+            air: [air[0] as usize, air[1] as usize],
+        })
+    }
+
+    /// The same for a controller with other numbers.
+    pub fn cast<S: Real>(&self) -> Planned<S, N> {
+        Planned {
+            states: self.states.iter().map(State::cast).collect(),
+            torques: self.torques.iter().map(|x| x.map(real)).collect(),
+            air: self.air,
+        }
+    }
+}
+
+impl<S: Real, const N: usize> Planned<S, N> {
+    /// How the robot should speed up at some time to stay on the plan: as planned, and springs and dampers pull it back. The aim is about its center of mass.
+    pub fn follow<const F: usize>(
+        &self,
+        robot: &Floating<S, N>,
+        feet: &[Foot<S>; F],
+        time: f64,
+        state: &State<S, N>,
+    ) -> Aim<S, N, F> {
+        let steps = self.torques.len();
+        let k = ((time / STEP) as usize).min(steps);
+        let from = &self.states[k];
+        // After the end, it stays there.
+        let to = &self.states[(k + 1).min(steps)];
+        let part: S = real(if k < steps { time / STEP - k as f64 } else { 0.0 });
+        let share: S = real(if k < steps { 1.0 / STEP } else { 0.0 });
+        let between = |a: Vector3<S>, b: Vector3<S>| a + (b - a) * part;
+        let moves = |state: &State<S, N>| robot.momentum(state)[0] / robot.total_mass();
+        let lands = |state: &State<S, N>| {
+            feet.map(|foot| robot.moving_point(state, foot.link, &foot.at))
+        };
+
+        let (spring, damper): (S, S) = (real(200.0), real(28.0));
+        let (first, last) = (moves(from), moves(to));
+        let center = between(robot.center_of_mass(from), robot.center_of_mass(to));
+        let moving = (last - first) * share
+            + (center - robot.center_of_mass(state)) * spring
+            + (between(first, last) - moves(state)) * damper;
+        let way = to.pose.minus(&from.pose).fixed_rows::<3>(3) * part;
+        let turn = from.pose.turn * UnitQuaternion::from_scaled_axis(way);
+        let off = Pose {
+            turn,
+            ..state.pose
+        }
+        .minus(&state.pose);
+        let (a, b) = (&from.speeds, &to.speeds);
+        let turning = (b.turning - a.turning) * share
+            + off.fixed_rows::<3>(3) * spring
+            + (between(a.turning, b.turning) - state.speeds.turning) * damper;
+        let joints = (b.joints - a.joints) * share
+            + (from.positions + (to.positions - from.positions) * part - state.positions) * spring
+            + (a.joints + (b.joints - a.joints) * part - state.speeds.joints) * damper;
+        let flies = self.air[0] <= k && k < self.air[1];
+        let (now, start, end) = (lands(state), lands(from), lands(to));
+        let feet = core::array::from_fn(|f| {
+            if !flies {
+                return Step::Stands(Vector3::z());
+            }
+            let speed = between(start[f].1, end[f].1);
+            Step::Swings(
+                (end[f].1 - start[f].1) * share
+                    + (between(start[f].0, end[f].0) - now[f].0) * spring
+                    + (speed - now[f].1) * damper,
+            )
+        });
+        Aim {
+            accelerations: Whole {
+                moving,
+                turning,
+                joints,
+            },
+            feet,
         }
     }
 }

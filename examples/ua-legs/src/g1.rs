@@ -8,17 +8,22 @@ use skeg::{
     real::{Real, real},
 };
 use skeg_body::{
-    Aim, Base, Effort, Floating, Foot, Gait, Inertial, Joint, Limb, Limbs, Link, Pose, Sense,
-    State, Touch, Walk, Weights, Whole, WholeBody, Wish,
+    Aim, Base, Effort, Floating, Foot, Found, Gait, Inertial, Joint, Limb, Limbs, Link, Pose,
+    Posture, Reach, Sense, State, Touch, Walk, Weights, Whole, WholeBody, Wish,
 };
 
 pub use crate::g1_links::PARTS;
-use crate::g1_links::{LIMBS, PAIRS, PELVIS, ROTOR};
+use crate::{
+    g1_links::{LIMBS, PAIRS, PELVIS, ROTOR},
+    jump::Jump,
+};
 
 /// 6 for each leg, 3 for the waist and 7 for each arm.
 pub const JOINTS: usize = 29;
 /// The four corners of each foot. A flat foot is no more than that.
 pub const CORNERS: usize = 8;
+/// How far the middle of a hand is from the last joint of its arm, in m.
+const HAND: f64 = 0.03;
 /// Where the gyroscope and the accelerometer are in its pelvis, in m.
 pub const SENSOR: [f64; 3] = [0.04525, 0.0, -0.08339];
 
@@ -194,5 +199,99 @@ pub fn stroll<S: Real>(time: S) -> Wish<S> {
     Wish {
         moving: Vector2::new(c(ahead), c(left)),
         turning: c(turning),
+    }
+}
+
+/// How it reaches for something with the middle of its left (0) or its right hand (1). It does not matter much how the hand is turned.
+pub fn hand<S: Real>(side: usize) -> Reach<S> {
+    Reach {
+        link: Some(21 + 7 * side),
+        at: Pose {
+            place: Vector3::new(real(HAND), S::zero(), S::zero()),
+            turn: UnitQuaternion::identity(),
+        },
+        weights: [real(5.0), S::zero()],
+    }
+}
+
+/// How it crouches, leans and stretches to put a hand somewhere, with its feet flat where they are, its limbs apart, and without falling over.
+///
+/// `start` is a posture to look from, such as [`standing`].
+pub fn reaching(
+    side: usize,
+    goal: Vector3<f64>,
+    start: &State<f64, JOINTS>,
+) -> Option<Found<f64, JOINTS>> {
+    let ends = [0, 1].map(|end| SVector::from_fn(|i, _| PARTS[i].ends[end]));
+    let posture = Posture::<f64, JOINTS, { JOINTS + 6 }>::new(robot(), standing())
+        .with_ends(ends[0], ends[1])
+        // Rather bend a bit more everywhere than one joint a lot.
+        .with_ease(0.01);
+    let soles = [5, 11].map(|link| Reach {
+        link: Some(link),
+        at: feet_middle(link),
+        weights: [10.0, 10.0],
+    });
+    let hand = Reach {
+        weights: [3.0, 0.0],
+        ..hand(side)
+    };
+    let goal = Pose {
+        place: goal,
+        turn: UnitQuaternion::identity(),
+    };
+    let stands = standing::<f64>();
+    let limbs = limbs::<f64>();
+    posture.find::<18, { CORNERS + NEAR }, { JOINTS + 6 + CORNERS + NEAR }>(
+        start,
+        |robot, state| {
+            let [left, right] =
+                soles.map(|sole| sole.steps(robot, state, &sole.pose(robot, &stands)));
+            let rows = [left, right, hand.steps(robot, state, &goal)];
+            let corners = feet(1.0).map(|foot| robot.point(&stands, foot.link, &foot.at));
+            let edges = robot.balance(state, &corners, 0.02);
+            let gaps: [_; NEAR] = limbs.gaps(robot, state);
+            (
+                core::array::from_fn(|i| rows[i / 6][i % 6]),
+                core::array::from_fn(|i| {
+                    if i < CORNERS {
+                        edges[i]
+                    } else {
+                        gaps[i - CORNERS]
+                    }
+                }),
+            )
+        },
+    )
+}
+
+/// The middle of a sole, on its link.
+fn feet_middle(link: usize) -> Pose<f64> {
+    let corners = feet::<f64>(1.0);
+    let its = corners.iter().filter(|foot| foot.link == Some(link));
+    Pose {
+        place: its.fold(Vector3::zeros(), |sum, foot| sum + foot.at) / 4.0,
+        turn: UnitQuaternion::identity(),
+    }
+}
+
+/// A jump over some distance, from standing to standing. It believes that the ground is as slippery as `friction` says.
+pub fn jump(ahead: f64, friction: f64) -> Jump<JOINTS, CORNERS, { 3 * CORNERS }> {
+    let start = standing::<f64>();
+    let mut goal = start;
+    goal.pose.place.x += ahead;
+    Jump {
+        robot: robot(),
+        // Together, that is 5 times its weight.
+        feet: feet(friction).map(|foot| Foot {
+            strongest: 200.0,
+            ..foot
+        }),
+        strongest: SVector::from_fn(|i, _| PARTS[i].strongest),
+        ends: [0, 1].map(|end| SVector::from_fn(|i, _| PARTS[i].ends[end])),
+        start,
+        goal,
+        air: [22, 34],
+        flight: 0.24,
     }
 }
