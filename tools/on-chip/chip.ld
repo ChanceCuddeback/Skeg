@@ -8,6 +8,7 @@ EXTERN(cone_rocket cone_portions cone_ilqr cone_tube cone_backup cone_backup_por
 EXTERN(tube_none tube_fixed tube_backup tube_growing tube_ilqr)
 EXTERN(cart_pole_ilqr cart_pole_mpc)
 EXTERN(safety_cart safety_drone)
+EXTERN(ur5e_torques ur5e_mass ur5e_accelerations ur5e_follow ur5e_slopes ur5e_guarded)
 SECTIONS
 {
   .text 0x08000000 : { KEEP(*(.text.scene*)) *(.text .text.*) *(.rodata .rodata.*) }

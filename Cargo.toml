@@ -12,6 +12,8 @@ repository = "https://github.com/ChanceCuddeback/Skeg"
 [workspace.dependencies]
 # Internal crates
 skeg = { path = "crates/skeg" }
+skeg-body = { path = "crates/skeg-body" }
+skeg-ur = { path = "crates/skeg-ur" }
 skeg-lab = { path = "crates/skeg-lab" }
 skeg-lab-core = { path = "crates/skeg-lab-core" }
 skeg-lab-decomp = { path = "crates/skeg-lab-decomp" }

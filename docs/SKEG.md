@@ -12,10 +12,12 @@ on a small chip without being written again.
 |---|---|---|
 | `skeg-lab` | finds and designs: data, decompositions, identification, plots | `faer`, any size, `f64`, heap |
 | `skeg` | runs: controllers, estimators, filters | `nalgebra`, fixed sizes, `f32`, no heap |
+| `skeg-body` | knows how robots with joints move, for the controllers in `skeg` | as `skeg` |
+| `skeg-ur` | turns that into what one maker's arms expect | as `skeg` |
 | Surf | moves data: sensors, timestamps, waves, recording, shutdown | Embassy |
 
-Models of real things and code for their sensors belong into none of the three. They start in the demo, the board
-or the project that needs them. See "What belongs in here" in the README of `skeg`.
+Models of real things and code for their sensors belong into none of them. They start in the demo, the board
+or the project that needs them. `skeg-ur` is an exception, because many people have such an arm, and it shows how to write a wrapper for another one. See "What belongs in here" in the README of `skeg`.
 
 `skeg` knows nothing about the other two. Surf depends on it, and `skeg-lab` does as well, to hand
 designs over.
@@ -52,7 +54,7 @@ designs over.
   themselves. Nothing without a clock could use it. The same goes for smoothing by timestamp
   (`LowPass`, rolling windows), and for the checks that watch riders.
 - **The filter for orientation and the motion sensor code moved out.** Their math was sound, but they were about
-  one kind of sensor. Now they are in Surf's `demo/motion`, until there is a library for such models. [A plan for one](MULTIBODY.md) exists.
+  one kind of sensor. Now they are in Surf's `demo/motion`, until there is a library for such models. [`skeg-body`](MULTIBODY.md) is one for robots with joints, but still without orientations as a state.
 - **A state only has to know small steps.** `Kalman`, `Ukf` and `StateFeedback` need no more than moving a state by a
   step and finding the step between two states. So they take any type that can do both (`Manifold`), and Skeg still has no
   orientations of its own. Uncertainties and gains are about steps, which are vectors. See

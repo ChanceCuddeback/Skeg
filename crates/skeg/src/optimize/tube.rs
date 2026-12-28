@@ -454,9 +454,9 @@ pub struct TubeMpcState<S, P, I, const N: usize, const M: usize> {
 /// `P` is the planner and `U` the set of allowed inputs.
 ///
 /// Step it at the rate of the planner. The time beyond that of the planner is one product of a small matrix. A
-/// [backup](Self::with_backup) needs about as much as half a round of a `LinearMpc`: 0.1 ms on a Cortex-M4F at 168 MHz for a
+/// [backup](Self::with_backup) needs about as much as half a round of a `LinearMpc`: 0.13 ms on a Cortex-M4F at 168 MHz for a
 /// rocket with 6 states, 3 inputs and 20 steps. That is in the last portion of a step. If the plan is bad, it takes longer: the
-/// longest last portion there took 0.45 ms instead of 0.21 ms.
+/// longest last portion there took 0.63 ms instead of 0.37 ms.
 ///
 /// # What it promises
 ///

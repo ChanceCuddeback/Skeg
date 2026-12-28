@@ -1,0 +1,163 @@
+//! Where things are.
+
+use skeg::{
+    nalgebra::{Matrix3, Rotation3, SMatrix, SVector, Vector3},
+    optimize::Number,
+    real::{Real, real},
+};
+
+use crate::{
+    Joint, Tree,
+    small::{out, product},
+};
+
+/// Where a link is, in the axes of the base.
+#[derive(Clone, Copy)]
+struct Pose<T> {
+    turn: Matrix3<T>,
+    place: Vector3<T>,
+}
+
+impl<S: Real, const N: usize> Tree<S, N> {
+    /// Where all links are.
+    fn poses<T: Number<S>>(&self, positions: &SVector<T, N>) -> [Pose<T>; N] {
+        let mut poses = [Pose {
+            turn: Matrix3::zeros(),
+            place: Vector3::zeros(),
+        }; N];
+        for (i, link) in self.links.iter().enumerate() {
+            let frame = link.frame(positions[i]);
+            poses[i] = link.parent.map_or(
+                Pose {
+                    turn: frame.turn,
+                    place: frame.place,
+                },
+                |parent| {
+                    let Pose { turn, place } = &poses[parent];
+                    Pose {
+                        turn: product(turn, &frame.turn),
+                        place: out(turn, &frame.place) + place,
+                    }
+                },
+            );
+        }
+        poses
+    }
+
+    /// A link and all that hold it, one after the other down to the base.
+    fn down_from(&self, link: usize) -> impl Iterator<Item = usize> + '_ {
+        core::iter::successors(Some(link), |link| self.links[*link].parent)
+    }
+
+    /// Where a point of a link is, in the axes of the base. `at` is where it is on the link: from its joint, in the axes of the link.
+    ///
+    /// # Panics
+    ///
+    /// If there is no such link.
+    pub fn point<T: Number<S>>(
+        &self,
+        positions: &SVector<T, N>,
+        link: usize,
+        at: &Vector3<S>,
+    ) -> Vector3<T> {
+        self.down_from(link).fold(at.map(Into::into), |point, i| {
+            let frame = self.links[i].frame(positions[i]);
+            out(&frame.turn, &point) + frame.place
+        })
+    }
+
+    /// The same, and how fast it moves, both in the axes of the base.
+    ///
+    /// # Panics
+    ///
+    /// If there is no such link.
+    pub fn moving_point<T: Number<S>>(
+        &self,
+        positions: &SVector<T, N>,
+        speeds: &SVector<T, N>,
+        link: usize,
+        at: &Vector3<S>,
+    ) -> (Vector3<T>, Vector3<T>) {
+        let start = (at.map(Into::into), Vector3::zeros());
+        self.down_from(link).fold(start, |(point, speed), i| {
+            let link = &self.links[i];
+            let frame = link.frame(positions[i]);
+            let [x, y, _]: [T; 3] = point.into();
+            let own = match link.joint {
+                Joint::Hinge => Vector3::new(-y * speeds[i], x * speeds[i], T::zero()),
+                Joint::Slider => Vector3::new(T::zero(), T::zero(), speeds[i]),
+            };
+            (
+                out(&frame.turn, &point) + frame.place,
+                out(&frame.turn, &(speed + own)),
+            )
+        })
+    }
+
+    /// How a link is turned: from its own axes to those of the base.
+    ///
+    /// # Panics
+    ///
+    /// If there is no such link.
+    pub fn turn(&self, positions: &SVector<S, N>, link: usize) -> Rotation3<S> {
+        let turn = self.down_from(link).fold(Matrix3::identity(), |turn, i| {
+            self.links[i].frame::<S>(positions[i]).turn * turn
+        });
+        Rotation3::from_matrix_unchecked(turn)
+    }
+
+    /// Times the speeds of the joints, this is how fast a point of a link moves (the first 3 rows), and how fast the link turns (the
+    /// last 3), both in the axes of the base.
+    ///
+    /// The other way round, its transpose times a force at that point and a moment is what they cost the joints.
+    ///
+    /// # Panics
+    ///
+    /// If there is no such link.
+    pub fn jacobian(
+        &self,
+        positions: &SVector<S, N>,
+        link: usize,
+        at: &Vector3<S>,
+    ) -> SMatrix<S, 6, N> {
+        let poses = self.poses::<S>(positions);
+        let point = poses[link].turn * at + poses[link].place;
+        let mut jacobian = SMatrix::<S, 6, N>::zeros();
+        for i in self.down_from(link) {
+            let axis = poses[i].turn.column(2).into_owned();
+            let (moving, turning) = match self.links[i].joint {
+                Joint::Hinge => (axis.cross(&(point - poses[i].place)), axis),
+                Joint::Slider => (axis, Vector3::zeros()),
+            };
+            jacobian.fixed_view_mut::<3, 1>(0, i).copy_from(&moving);
+            jacobian.fixed_view_mut::<3, 1>(3, i).copy_from(&turning);
+        }
+        jacobian
+    }
+
+    /// The center of mass of the whole robot, in the axes of the base. Not finite if it has no mass.
+    pub fn center_of_mass<T: Number<S>>(&self, positions: &SVector<T, N>) -> Vector3<T> {
+        let (mut sum, mut mass) = (Vector3::<T>::zeros(), S::zero());
+        for (link, pose) in self.links.iter().zip(self.poses(positions)) {
+            let center = out(&pose.turn, &link.center.map(Into::into)) + pose.place;
+            sum += center.map(|x| x * link.mass);
+            mass += link.mass;
+        }
+        sum.map(|x| x / mass)
+    }
+
+    /// The energy of its motion, with that of the rotors, and that of its height, in J. The latter is 0 if the center of mass is where the base is.
+    pub fn energy(&self, positions: &SVector<S, N>, speeds: &SVector<S, N>) -> [S; 2] {
+        let mass = self
+            .links
+            .iter()
+            .fold(S::zero(), |sum, link| sum + link.mass);
+        let height = if mass > S::zero() {
+            -self.center_of_mass::<S>(positions).dot(&self.gravity)
+        } else {
+            S::zero()
+        };
+        let moving = speeds.dot(&(self.mass::<S>(positions) * speeds)) * real(0.5);
+        [moving, mass * height]
+    }
+}

@@ -1,7 +1,7 @@
-# The next step: a library for robots with many joints
+# A library for robots with many joints
 
-December 2026. A plan, not code yet. What it is for, what we measured, and what to build first. The robot to build it with is a UR5e, and the steps
-of the first part are in [a plan of their own](plans/2026-12-27-skeg-body-arms.md).
+December 2026. What it is for, what we measured, and in which order to build it. Part 1, arms, is done: [`skeg-body`](../crates/skeg-body), with a UR5e in
+[`skeg-ur`](../crates/skeg-ur), after [this plan](plans/2026-12-27-skeg-body-arms.md). The rest is still a plan.
 
 ## The goal
 
@@ -42,7 +42,7 @@ A prototype of about 100 lines, for trees of hinges. (It is not in the repositor
 |---|---|---|---|---|
 | 6, an arm | 0.030 ms | 0.042 ms | 0.079 ms | 0.9 ms |
 | 12, a trunk with three legs | 0.059 ms | 0.096 ms | 0.219 ms | 3.9 ms |
-| 18, as many as a body with four legs | 0.088 ms | 0.164 ms | 0.401 ms | 7.6 ms |
+| 18, as many as a body with four legs | 0.089 ms | 0.178 ms | 0.430 ms | 9.2 ms |
 
 The emulator counts cycles, but no waiting for the flash memory, so a real chip is somewhat slower. "Forward dynamics" is the mass matrix, the inverse dynamics and a
 Cholesky factorization. The slopes are those along all positions and speeds, from numbers that carry them along.
@@ -50,13 +50,13 @@ Cholesky factorization. The slopes are those along all positions and speeds, fro
 What follows from that:
 
 - **An arm can use its full model a thousand times per second,** with most of the time left.
-- **The model is not what limits whole-body control.** For four legs, it needs about 0.25 ms. What the optimization on top takes is open.
-- **Slopes from numbers are enough for an arm, but not for four legs.** A plan with 20 steps would need at least 150 ms for the slopes of a single pass. The
+- **The model is not what limits whole-body control.** For four legs, it needs about 0.27 ms. What the optimization on top takes is open.
+- **Slopes from numbers are enough for an arm, but not for four legs.** A plan with 20 steps would need at least 180 ms for the slopes of a single pass. The
   known closed formulas (Carpentier and Mansard, 2018) should be several times faster. We have to write and measure them to know.
 
 ## Decisions
 
-These are proposals until the first part is built.
+The first part was built like that.
 
 - **A crate of its own, `skeg-body`,** in this workspace, and like `skeg` without `std` and without a heap. `skeg` has no models and no
   orientations [on purpose](SKEG.md#decisions). It depends on `skeg` for numbers and slopes, and `skeg` knows nothing about it.
@@ -89,18 +89,23 @@ Each one is useful alone, and gets its own pull request.
 
 Parts 4 and 5 do not depend on each other. Closed loops of links and inverse kinematics can come after part 3.
 
-## What to do first
+## What part 1 came to
 
-Part 1, and nothing else. [The plan](plans/2026-12-27-skeg-body-arms.md) has the files, the names, the tests and the numbers of the robot. It is done when:
+- 100 random trees with up to 12 joints agree with Drake to 1e-9 in everything, and so does a UR5e, also with a load and on a ceiling. In `f32`, its torques are off by 3e-5 N m of 100.
+- Nothing in `skeg-body` is there only because of one robot. A UR5e that holds itself against gravity stays within 2e-4 rad of its path through its wrapper, and gets 0.12 rad off without it.
+- For a UR5e, torques take 0.031 ms on the chip, the mass matrix 0.045 ms and accelerations 0.079 ms, as in the prototype. A step of `Follow` with the wrapper takes 0.067 ms of the
+  2 ms that the robot gives.
+- With the whole model, its hand draws a circle to 0.05 mm in a simulation, instead of 75 mm with springs alone. An unknown load of 3 kg makes that 46 mm.
+- A `SafetyFilter` keeps the hand off a table and all joints below their speed. It takes up to 1.2 ms. That was 2.7 ms until the arm was worked out only once per step, which is
+  what `Tree::response` is for.
 
-- 100 random trees with up to 12 joints agree with Drake to 1e-9 in everything above, and so does a UR5e, also with a load and on a ceiling.
-- The acrobot and the cart-pole, built from links, do the same as those in `skeg-lab-optimal`.
-- An arm that swings freely keeps its energy, up to the error of the simulation.
-- Nothing in `skeg-body` is there only because of one robot. A UR5e that holds itself against gravity stays on its path through its wrapper, and not without it.
-- `Tree::new` refuses what cannot be: a parent that comes later, a negative mass, or an inertia that no body has.
-- The times above are measured again for the real code, and are not more than 20 % longer.
-- There are two examples: a UR5e that draws a circle with the model and without it, and one that stays off the table with a
-  [`SafetyFilter`](../crates/skeg/src/safety.rs).
+One thing went wrong on the way: the tool that counts cycles missed all code that had run before a step began. So all times that we wrote down before were too low, for the cone solver
+by a third. It is fixed, and checked against a count of single instructions. The times here are new.
+
+## What to do next
+
+Part 2, if something is to walk or fly. If a real arm comes first: friction and the inertia of the motors, from measurements. `skeg-lab-optimal` can already
+[fit](../crates/skeg-lab-optimal/src/identify.rs) such numbers for two links.
 
 ## Why a UR5e
 

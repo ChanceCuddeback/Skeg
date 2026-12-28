@@ -1,0 +1,19 @@
+[package]
+name = "skeg-ur"
+description = "What is special about the arms of Universal Robots, for skeg-body: their numbers, and what they expect. No std, no heap."
+version.workspace = true
+edition.workspace = true
+# As for `skeg`.
+rust-version = "1.89"
+license.workspace = true
+repository.workspace = true
+keywords = ["robotics", "universal-robots", "ur5e", "control"]
+categories = ["embedded", "no-std", "no-std::no-alloc", "science::robotics"]
+
+[dependencies]
+num-traits.workspace = true
+skeg.workspace = true
+skeg-body.workspace = true
+
+[lints]
+workspace = true

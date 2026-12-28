@@ -92,6 +92,9 @@ const HARD: f64 = 1e2;
 /// `N` is the size of the state, `M` the number of inputs, and `C` the number of limits.
 pub trait Barriers<S: Real, const N: usize, const M: usize, const C: usize> {
     /// Where the system is after one step with this input. [`rk4`](crate::sim::rk4) helps if you know how fast it changes.
+    ///
+    /// A [`SafetyFilter`] only asks for slopes along the input, so the state is a plain number here in disguise. If that saves a lot, work with its
+    /// [`value`](Number::value).
     fn next<T: Number<S>>(&self, state: &SVector<T, N>, input: &SVector<T, M>) -> SVector<T, N>;
 
     /// How much room is left to each limit: 0 right at it, and negative beyond it. It has to be smooth.
@@ -157,7 +160,7 @@ pub struct Checked<S, const M: usize, const C: usize> {
 /// If the command is fine, a step costs one [`next`](Barriers::next) and two [`room`](Barriers::room). If not, up to 6 rounds of about
 /// three times that come on top: the model with slopes for each input, a small problem with `M` unknowns, and a look at what comes of it.
 ///
-/// On a Cortex-M4F at 168 MHz, a drone with drag, 6 states, 3 inputs and 4 obstacles takes 0.04 ms if nothing is in the way, and 0.26 ms at
+/// On a Cortex-M4F at 168 MHz, a drone with drag, 6 states, 3 inputs and 4 obstacles takes 0.14 ms if nothing is in the way, and 0.27 ms at
 /// most.
 #[derive(Clone, Copy, Debug)]
 #[doc(alias = "control barrier function")]
