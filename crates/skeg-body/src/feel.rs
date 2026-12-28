@@ -136,7 +136,7 @@ struct Sole<S: Real> {
     /// How fast it should be if the ground pushed as it should, and how much faster it is, as a mean over a short time.
     should: Vector3<S>,
     faster: Vector3<S>,
-    /// How much deeper it is than when it came down, and the deepest that it was, in m.
+    /// How much deeper this point is than when the foot came down, and the deepest that it was, in m. Each point has its own.
     deep: [S; 2],
 }
 
@@ -309,6 +309,10 @@ impl<S: Real, const N: usize, const F: usize> Controller for Feel<S, N, F> {
                     self.feet[*g].link == self.feet[f].link && planned[*g] && touching[*g]
                 })
             };
+            let deep = |soles: &[Sole<S>; F]| {
+                let all = on().map(|g| soles[g].deep[1]);
+                all.fold(<S as FloatCore>::infinity(), FloatCore::min)
+            };
             let sole = &mut memory.soles[f];
             if !planned[f] {
                 sole.since = None;
@@ -327,16 +331,20 @@ impl<S: Real, const N: usize, const F: usize> Controller for Feel<S, N, F> {
                 ));
                 (sole.wants, sole.gets) = (Vector3::zeros(), [S::zero(); 2]);
                 sole.faster = Vector3::zeros();
-                sole.deep = [S::zero(); 2];
+                for g in on() {
+                    memory.soles[g].deep = [S::zero(); 2];
+                }
             }
-            let Some(plane) = sole.plane.as_mut() else {
-                continue;
-            };
+            let sole = &mut memory.soles[f];
             let before = sole.since.unwrap_or_else(S::zero);
             sole.since = Some(before + dt);
 
             // How the ground lies below its points. In snow, a foot tilts, and all of its points are too deep or too high together. So they do not count more than one.
-            let sink = FloatCore::max(memory.footing.sink, sole.deep[1]);
+            let sink = FloatCore::max(memory.footing.sink, deep(&memory.soles));
+            let sole = &mut memory.soles[f];
+            let Some(plane) = sole.plane.as_mut() else {
+                continue;
+            };
             let many = real::<S>(count as f64);
             let sure = S::one() / (guess.noise * guess.noise + sink * sink * many);
             let (mut all, mut sum) = (Matrix3::zeros(), Vector3::zeros());
@@ -355,7 +363,6 @@ impl<S: Real, const N: usize, const F: usize> Controller for Feel<S, N, F> {
                 .map_or_else(Vector3::z, |spot| spot.up);
 
             // How the middle of its points moves. That does not move along the ground if it tips, and it is on the ground, so it does not if it rolls.
-            let sole = &mut memory.soles[f];
             let link = self.feet[f].link;
             let turn = link.map_or(state.pose.turn, |link| {
                 let own = self.robot.tree().turn(&state.positions, link);
@@ -364,17 +371,23 @@ impl<S: Real, const N: usize, const F: usize> Controller for Feel<S, N, F> {
             let at = on().fold(Vector3::zeros(), |sum, g| sum + self.feet[g].at) / many
                 - turn.inverse() * up * self.radius;
             let (_, speed) = self.robot.moving_point(state, link, &at);
-            let sinks = speed.dot(&up);
-            sole.deep[0] -= sinks * dt;
-            sole.deep[1] = FloatCore::max(sole.deep[1], sole.deep[0]);
+            // How deep each point is. If a foot comes down on its heel and then turns until it is flat, that point does not sink in, and only this one counts.
+            for g in on() {
+                let deep = &mut memory.soles[g].deep;
+                deep[0] -= points[g].1.dot(&up) * dt;
+                deep[1] = FloatCore::max(deep[1], deep[0]);
+            }
             if before < real(SUNK) && before + dt >= real(SUNK) {
-                let off = sole.deep[1] - memory.footing.sink;
-                memory.footing.sink += off * real(LEARN);
-                let spread = memory.footing.uneven * memory.footing.uneven;
-                memory.footing.uneven =
+                let deepest = deep(&memory.soles);
+                let footing = &mut memory.footing;
+                let off = deepest - footing.sink;
+                footing.sink += off * real(LEARN);
+                let spread = footing.uneven * footing.uneven;
+                footing.uneven =
                     ComplexField::sqrt((spread + off * off * real(LEARN)) * real(1.0 - LEARN));
             }
 
+            let sole = &mut memory.soles[f];
             // How it should move if the ground did what it should, and how the ground pushes it.
             if before == S::zero() {
                 sole.should = speed;
