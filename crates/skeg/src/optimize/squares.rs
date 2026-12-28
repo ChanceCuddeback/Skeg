@@ -41,6 +41,12 @@
 //!
 //! So it is fast if only a few limits matter. If some of them are only about the last unknowns, it settles those first, and that takes much less time. So
 //! put the unknowns last that meet the most limits.
+//!
+//! # What does not work
+//!
+//! - **More limits than unknowns that all meet in one point, in `f32`.** About one in 1000 of these is [`Stuck`](Status::Stuck) because of rounding, although there is
+//!   an answer. In `f64`, that did not happen in 60 000 of them.
+//! - **Large problems.** Everything is on the stack, and the work grows with the cube of the number of unknowns.
 
 use nalgebra::{ComplexField, SMatrix, SVector};
 use num_traits::float::FloatCore;

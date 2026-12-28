@@ -149,4 +149,4 @@ written by hand.
 
 For `WholeBody`, `MuJoCo` provides the numbers of 50 random robots on up to four feet, and Clarabel solves the usual quadratic program with them. It finds nothing better: costs agree to
 1e-9, and pushes to 0.001 N. And it steers a robot with four legs in `MuJoCo`, with friction, round feet and shoves that it does not know about
-(`py/mujoco_legs.py`). What the ground really does to each foot is never more than 3 N off what it wanted.
+(`py/mujoco_legs.py`). What the ground really does to each foot is never more than 4 N off what it wanted, once it stands.

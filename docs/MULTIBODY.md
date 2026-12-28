@@ -123,7 +123,7 @@ Two things went wrong on the way. A base without mass gave accelerations of 1e17
   a new one, [`Squares`](../crates/skeg/src/optimize/squares.rs): least squares with limits, for small problems that change every time. With 24 unknowns, it takes 1.3 ms if the robot stands, and up
   to 3.8 ms if something hit it, at 168 MHz. The goal was 1 ms, so we missed that. It is enough for 500 steps per second while it stands, but not after a hard bump.
 - **In MuJoCo, it stands.** The robot sways, lifts a leg, and takes shoves of 50 to 80 N for 0.1 s, with a controller in `f32` that runs 500 times per second. What the ground
-  does to each foot is within 3 N of what the controller wanted.
+  does to each foot is within 4 N of what the controller wanted.
 - **Friction is not a detail.** The same controller slides 11 cm if it believes in 0.5 where 0.6 is true. If it ignores friction, it falls. If it believes in 0.3, nothing slides.
 
 MuJoCo found a mistake that no other test had shown. Feet can push against each other without moving anything, and nearly nothing said how much. In `f32`, rounding decided that, and pushes
