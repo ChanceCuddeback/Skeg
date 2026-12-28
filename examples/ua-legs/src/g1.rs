@@ -8,8 +8,8 @@ use skeg::{
     real::{Real, real},
 };
 use skeg_body::{
-    Aim, Base, Effort, Floating, Foot, Gait, Inertial, Joint, Limb, Limbs, Link, Pose, Sense,
-    State, Touch, Walk, Weights, Whole, WholeBody, Wish,
+    Aim, Base, Effort, Feel, Floating, Foot, Gait, Guess, Inertial, Joint, Limb, Limbs, Link, Pose,
+    Sense, State, Touch, Walk, Weights, Whole, WholeBody, Wish,
 };
 
 pub use crate::g1_links::PARTS;
@@ -164,6 +164,18 @@ pub fn touch<S: Real>() -> Touch<S, JOINTS, CORNERS, 24> {
         turn: UnitQuaternion::identity(),
     };
     Touch::new(robot().cast(), feet(1.0), sensor, real(40.0), real(0.008))
+}
+
+/// How it feels what the ground is like. At first, it believes that it is as slippery as that, and it never believes in more.
+pub fn feel<S: Real>(friction: f64) -> Feel<S, JOINTS, CORNERS> {
+    let guess = Guess {
+        friction: real(friction),
+        slip: real(0.1),
+        noise: real(3e-3),
+        steep: real(0.2),
+        bends: real(0.1),
+    };
+    Feel::new(robot().cast(), feet(1.0), guess)
 }
 
 /// How it takes steps.

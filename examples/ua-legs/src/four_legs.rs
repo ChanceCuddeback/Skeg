@@ -6,8 +6,8 @@ use skeg::{
     real::{Real, real},
 };
 use skeg_body::{
-    Aim, Base, Floating, Foot, Gait, Inertial, Joint, Link, Pose, Sense, State, Step, Touch, Walk,
-    Weights, Whole, WholeBody, Wish,
+    Aim, Base, Feel, Floating, Foot, Gait, Guess, Inertial, Joint, Link, Pose, Sense, State, Step,
+    Touch, Walk, Weights, Whole, WholeBody, Wish,
 };
 
 /// Three for each leg.
@@ -229,6 +229,18 @@ pub fn touch<S: Real>() -> Touch<S, JOINTS, FEET, 12> {
         turn: UnitQuaternion::identity(),
     };
     Touch::new(robot().cast(), feet(1.0), sensor, real(8.0), real(0.005))
+}
+
+/// How it feels what the ground is like. At first, it believes that it is as slippery as that, and it never believes in more.
+pub fn feel<S: Real>(friction: f64) -> Feel<S, JOINTS, FEET> {
+    let guess = Guess {
+        friction: real(friction),
+        slip: real(0.1),
+        noise: real(3e-3),
+        steep: real(0.2),
+        bends: real(0.1),
+    };
+    Feel::new(robot().cast(), feet(1.0), guess)
 }
 
 /// How it takes steps: a trot, with 0.16 s for each step.

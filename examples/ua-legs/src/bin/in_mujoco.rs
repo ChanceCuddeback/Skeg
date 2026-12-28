@@ -6,7 +6,8 @@
 //!
 //! The first argument is what to do: `stand` or `trot` for the robot with four legs, and `walk` for the humanoid. The second one is the friction that it believes in. If there is a third one,
 //! `alone`, it does not look at where it is and how it moves, but works that out from its gyroscope, its accelerometer, its joints and its feet. With `numb`, it does not even have switches in its
-//! feet, and works out which of them stand from what its motors have to do.
+//! feet, and works out which of them stand from what its motors have to do. With `feels`, it is `alone`, but it feels with its feet how steep and how slippery the ground is. Then, the friction is
+//! only what it believes at first. At the end of each answer, it also says what it feels.
 
 use std::io::{BufRead, Write, stdin, stdout};
 
@@ -16,8 +17,8 @@ use skeg::{
     nalgebra::{Quaternion, SVector, UnitQuaternion, Vector3},
 };
 use skeg_body::{
-    Aim, Effort, Felt, Floating, Foot, Joints, Pose, Seen, Sense, State, Step, Strained, Touch,
-    Touched, Walk, Whole, Wish,
+    Aim, Effort, Feel, Felt, Floating, Foot, Footing, Joints, Pose, Seen, Sense, State, Step,
+    Strained, Terrain, Touch, Touched, Trodden, Walk, Whole, WholeBody, Wish,
 };
 use ua_legs::{four_legs, g1};
 
@@ -89,12 +90,20 @@ impl<const N: usize, const F: usize> Machine<N, F> {
         &self,
         mut sense: Option<Sense<f32, N, F>>,
         mut touch: Option<Touch<f32, N, F, U>>,
-        mut aim: impl FnMut(f32, State<f32, N>, [bool; F], Elapsed<f32>) -> Option<Aim<f32, N, F>>,
-        effort: impl Fn(&State<f32, N>, &Aim<f32, N, F>) -> Option<Effort<f32, N, F>>,
+        mut feel: Option<Feel<f32, N, F>>,
+        mut aim: impl FnMut(
+            f32,
+            State<f32, N>,
+            [bool; F],
+            Option<&Feel<f32, N, F>>,
+            Elapsed<f32>,
+        ) -> Option<Aim<f32, N, F>>,
+        effort: impl Fn(&State<f32, N>, &Aim<f32, N, F>, Option<f32>) -> Option<Effort<f32, N, F>>,
     ) -> anyhow::Result<()> {
         self.describe();
         let mut last = None;
         let (mut torques, mut planned) = (SVector::zeros(), [true; F]);
+        let mut wanted = ([Vector3::zeros(); F], Whole::zeros());
         for line in stdin().lock().lines() {
             let numbers: Result<Vec<f32>, _> = line?.split_whitespace().map(str::parse).collect();
             let x = numbers.context("a number is not a number")?;
@@ -141,8 +150,23 @@ impl<const N: usize, const F: usize> Machine<N, F> {
                 }
                 state = sense.step(&felt, time).context("it feels nonsense")?;
             }
-            let aim = aim(x[0], state, touching, time).context("it makes no sense")?;
-            let effort = effort(&state, &aim).context("a state that makes no sense")?;
+            // What the ground did when it wanted to push like in the last step.
+            let mut footing = None;
+            if let Some(feel) = feel.as_mut() {
+                let trodden = Trodden {
+                    state,
+                    touching,
+                    planned,
+                    pushes: wanted.0,
+                    speeding: wanted.1,
+                };
+                footing = Some(feel.step(&trodden, time).context("it feels nonsense")?);
+            }
+            let friction = footing.map(|footing| footing.friction);
+            let aim =
+                aim(x[0], state, touching, feel.as_ref(), time).context("it makes no sense")?;
+            let effort = effort(&state, &aim, friction).context("a state that makes no sense")?;
+            wanted = (effort.pushes, effort.accelerations);
             torques = effort.torques;
             planned = aim.feet.map(|step| matches!(step, Step::Stands(_)));
             let pushes = effort.pushes.iter().flat_map(|push| push.iter().copied());
@@ -157,7 +181,18 @@ impl<const N: usize, const F: usize> Machine<N, F> {
                 .chain([turn.w, turn.i, turn.j, turn.k])
                 .chain(state.speeds.moving.iter().copied())
                 .chain(touching.map(|touches| if touches { 1.0 } else { 0.0 }));
-            write("do", answer.map(f64::from));
+            // Nobody has to read these: how slippery and how soft the ground is, and which way it pushes where the robot is.
+            let feels = feel.iter().zip(footing).flat_map(|(feel, footing)| {
+                let spot = feel.spot(&state.pose.place.xy());
+                let up = spot.map_or_else(Vector3::zeros, |spot| spot.up);
+                let Footing {
+                    friction,
+                    sink,
+                    uneven,
+                } = footing;
+                [friction, sink, uneven, up.x, up.y, up.z]
+            });
+            write("do", answer.chain(feels).map(f64::from));
             stdout().flush()?;
         }
         Ok(())
@@ -168,15 +203,36 @@ impl<const N: usize, const F: usize> Machine<N, F> {
 fn walks<const N: usize, const F: usize>(
     mut walk: Walk<f32, N, F>,
     wish: impl Fn(f32) -> Wish<f32>,
-) -> impl FnMut(f32, State<f32, N>, [bool; F], Elapsed<f32>) -> Option<Aim<f32, N, F>> {
-    move |now, state, touching, time| {
+) -> impl FnMut(
+    f32,
+    State<f32, N>,
+    [bool; F],
+    Option<&Feel<f32, N, F>>,
+    Elapsed<f32>,
+) -> Option<Aim<f32, N, F>> {
+    move |now, state, touching, feel, time| {
         let seen = Seen {
             state,
             touching,
             wish: wish(now),
         };
-        walk.step(&seen, time)
+        match feel {
+            Some(feel) => walk.step_on(&seen, feel, time),
+            None => walk.step(&seen, time),
+        }
     }
+}
+
+/// The same controller on ground that is as slippery as that, if somebody knows.
+fn believing<const N: usize, const F: usize, const U: usize, const K: usize, const C: usize>(
+    control: &WholeBody<f32, N, F, U, K, C>,
+    friction: Option<f32>,
+) -> WholeBody<f32, N, F, U, K, C> {
+    let mut control = *control;
+    if let Some(friction) = friction {
+        control.believe(&[friction; F]);
+    }
+    control
 }
 
 fn main() -> anyhow::Result<()> {
@@ -187,7 +243,8 @@ fn main() -> anyhow::Result<()> {
     // It does not care whether its limbs hit each other.
     let is_careless = arguments.next().is_some_and(|how| how == "careless");
     // Without switches in its feet, it also has to work out which of them stand.
-    let (is_alone, is_numb) = (how == "alone" || how == "numb", how == "numb");
+    let (is_numb, feels) = (how == "numb", how == "feels");
+    let is_alone = how == "alone" || is_numb || feels;
     if what == "walk" {
         let robot = Machine {
             robot: g1::robot(),
@@ -202,8 +259,10 @@ fn main() -> anyhow::Result<()> {
         return robot.run(
             is_alone.then(g1::sense),
             is_numb.then(g1::touch),
+            feels.then(|| g1::feel(friction)),
             walks(g1::walk(), g1::stroll),
-            |state, aim| {
+            |state, aim, friction| {
+                let control = believing(&control, friction);
                 if is_careless {
                     control.step(state, aim)
                 } else {
@@ -222,7 +281,8 @@ fn main() -> anyhow::Result<()> {
         sticky: 0.0,
     };
     let control = four_legs::control::<f32>(friction);
-    let effort = |state: &_, aim: &_| control.step(state, aim);
+    let effort = |state: &_, aim: &_, friction| believing(&control, friction).step(state, aim);
+    let feel = feels.then(|| four_legs::feel(friction));
     let (sense, touch) = (
         is_alone.then(four_legs::sense),
         is_numb.then(four_legs::touch),
@@ -231,11 +291,12 @@ fn main() -> anyhow::Result<()> {
         robot.run(
             sense,
             touch,
+            feel,
             walks(four_legs::walk(), four_legs::stroll),
             effort,
         )
     } else {
-        let story = |now, state, _, _| Some(four_legs::story(now, &state));
-        robot.run(sense, touch, story, effort)
+        let story = |now, state, _, _: Option<&_>, _| Some(four_legs::story(now, &state));
+        robot.run(sense, touch, feel, story, effort)
     }
 }
