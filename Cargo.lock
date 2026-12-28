@@ -8720,6 +8720,7 @@ dependencies = [
  "anyhow",
  "rand 0.10.5",
  "skeg",
+ "skeg-body",
  "skeg-lab-core",
  "skeg-lab-examples",
  "skeg-lab-optimal",

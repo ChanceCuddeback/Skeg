@@ -758,55 +758,15 @@ extern "C" fn ur5e_guarded(steps: u32, _: u32) {
     }
 }
 
-/// A robot of 12 kg with four legs, each with a hip that moves sideways, a hip that swings, and a knee. The numbers are made up.
-fn on_legs() -> Option<Floating<f32, 12>> {
-    let box_of = |x: f64, y: f64, z: f64| Matrix3::from_diagonal(&Vector3::new(x, y, z));
-    let base = Base {
-        mass: 6.0,
-        center: Vector3::new(0.01, 0.0, 0.0),
-        inertia: box_of(0.02, 0.06, 0.07),
-    };
-    let quarter = core::f64::consts::FRAC_PI_2;
-    let links = core::array::from_fn(|i| {
-        let (leg, part) = (i / 3, i % 3);
-        let front = if leg < 2 { 1.0 } else { -1.0 };
-        let left = if leg % 2 == 0 { 1.0 } else { -1.0 };
-        // The z axis of the first joint points forwards, and those of the others sideways.
-        let (place, turn, mass, center) = match part {
-            0 => (
-                Vector3::new(0.19 * front, 0.05 * left, 0.0),
-                [0.0, quarter, 0.0],
-                0.6,
-                0.01,
-            ),
-            1 => (
-                Vector3::new(0.0, 0.08 * left, 0.0),
-                [quarter, 0.0, 0.0],
-                0.8,
-                0.03,
-            ),
-            _ => (Vector3::new(0.21, 0.0, 0.0), [0.0; 3], 0.1, 0.1),
-        };
-        Link {
-            parent: (part > 0).then(|| i - 1),
-            joint: Joint::Hinge,
-            place,
-            turn: Rotation3::from_euler_angles(turn[0], turn[1], turn[2]),
-            mass,
-            center: Vector3::new(center, 0.0, 0.0),
-            inertia: box_of(4e-4, 6e-4, 7e-4) * mass,
-            rotor: 0.01,
-        }
-    });
-    Some(Floating::new(base, links).ok()?.cast())
-}
+#[path = "../../../examples/ua-legs/src/four_legs.rs"]
+mod four_legs;
 
 /// Asks it something in random states.
 fn ask_on_legs(
     steps: u32,
     mut question: impl FnMut(&Floating<f32, 12>, &State<f32, 12>, &Whole<f32, 12>) -> Whole<f32, 12>,
 ) {
-    let Some(robot) = on_legs() else { failed() };
+    let robot = four_legs::robot().cast::<f32>();
     let mut random = Random(6);
     for _ in 0..steps {
         let mut whole = |most: f64| {
@@ -869,4 +829,40 @@ extern "C" fn legs_torques(steps: u32, _: u32) {
             joints,
         }
     });
+}
+
+/// It stands, and is a bit off: up to about so many m and rad, and five times that per second.
+fn stand(steps: u32, off: f64) {
+    let control = four_legs::control::<f32>(0.6);
+    let home = four_legs::standing::<f32>();
+    let mut random = Random(7);
+    for _ in 0..steps {
+        let mut some = |most: f64| Vector3::from_fn(|_, _| (most * random.next()) as f32);
+        let mut state = home;
+        state.pose = state.pose.moved(&some(off), &some(off), 1.0);
+        state.speeds.moving = some(5.0 * off);
+        state.speeds.turning = some(5.0 * off);
+        let aim = four_legs::aim(&state, &home);
+        start();
+        let effort = black_box(&control).step(black_box(&state), &aim);
+        let Some(effort) = black_box(effort) else {
+            failed()
+        };
+        stop(
+            1 + effort.rounds,
+            u32::from(!effort.is_best),
+            effort.torques[0].to_bits(),
+        );
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn legs_stand(steps: u32, _: u32) {
+    stand(steps, 0.01);
+}
+
+/// Something hit it hard. What it wants is too much for friction, so many numbers are at a limit.
+#[unsafe(no_mangle)]
+extern "C" fn legs_bumped(steps: u32, _: u32) {
+    stand(steps, 0.2);
 }

@@ -467,13 +467,27 @@ impl<S: Real, const N: usize> Floating<S, N> {
         at: &Vector3<S>,
         force: &Vector3<S>,
     ) -> Whole<S, N> {
-        let (base, joints) = self.jacobian(state, link, at);
-        let base = base.fixed_rows::<3>(0).tr_mul(force);
+        let (base, joints) = self.reach(state, link, at);
         Whole {
-            moving: first(&base),
-            turning: last(&base),
-            joints: joints.fixed_rows::<3>(0).tr_mul(force),
+            moving: *force,
+            turning: base.tr_mul(force),
+            joints: joints.tr_mul(force),
         }
+    }
+
+    /// How fast a point of a link moves in the room for each way in which the base turns, and for each joint. (If the base moves, it does the same.)
+    pub(crate) fn reach(
+        &self,
+        state: &State<S, N>,
+        link: Option<usize>,
+        at: &Vector3<S>,
+    ) -> (Matrix3<S>, SMatrix<S, 3, N>) {
+        let turn = state.pose.matrix();
+        let (point, joints) = link.map_or_else(
+            || (*at, SMatrix::zeros()),
+            |link| self.tree.reach(&state.positions, link, at),
+        );
+        (turn * -point.cross_matrix(), turn * joints)
     }
 
     /// How fast a point of a link moves (rows 0 to 2) and how fast that link turns (3 to 5), both in the axes of the room, for each way in
@@ -615,16 +629,23 @@ pub struct FloatingResponse<S, const N: usize> {
 impl<S: Real, const N: usize> FloatingResponse<S, N> {
     /// The same as [`Floating::accelerations`], also for forces that carry slopes.
     pub fn accelerations<T: Number<S>>(&self, forces: &Whole<T, N>) -> Whole<T, N> {
-        let joints = forces
-            .joints
-            .zip_map(&self.rest.joints, |force, rest| force - rest);
+        let less = |force: T, rest: S| force - rest;
+        self.more(&Whole {
+            moving: forces.moving.zip_map(&self.rest.moving, less),
+            turning: forces.turning.zip_map(&self.rest.turning, less),
+            joints: forces.joints.zip_map(&self.rest.joints, less),
+        })
+    }
+
+    /// How much more it speeds up with these forces on top of others.
+    pub fn more<T: Number<S>>(&self, forces: &Whole<T, N>) -> Whole<T, N> {
         // The joints alone, as if the base were held.
-        let alone = self.joints.solve(&joints);
+        let alone = self.joints.solve(&forces.joints);
         let base = SVector::<T, 6>::from_fn(|i, _| {
             let left = if i < 3 {
-                forces.moving[i] - self.rest.moving[i]
+                forces.moving[i]
             } else {
-                forces.turning[i - 3] - self.rest.turning[i - 3]
+                forces.turning[i - 3]
             };
             (0..N).fold(left, |left, j| left - alone[j] * self.coupling[(i, j)])
         });
@@ -639,14 +660,14 @@ impl<S: Real, const N: usize> FloatingResponse<S, N> {
     }
 }
 
-fn joined<S: Real>(first: &Vector3<S>, last: &Vector3<S>) -> SVector<S, 6> {
+pub(crate) fn joined<S: Real>(first: &Vector3<S>, last: &Vector3<S>) -> SVector<S, 6> {
     SVector::from_fn(|i, _| if i < 3 { first[i] } else { last[i - 3] })
 }
 
-fn first<S: Real>(x: &SVector<S, 6>) -> Vector3<S> {
+pub(crate) fn first<S: Real>(x: &SVector<S, 6>) -> Vector3<S> {
     x.fixed_rows::<3>(0).into_owned()
 }
 
-fn last<S: Real>(x: &SVector<S, 6>) -> Vector3<S> {
+pub(crate) fn last<S: Real>(x: &SVector<S, 6>) -> Vector3<S> {
     x.fixed_rows::<3>(3).into_owned()
 }

@@ -162,6 +162,34 @@ impl<S: Real, const N: usize> Tree<S, N> {
         jacobian
     }
 
+    /// Where a point of a link is, and how fast it moves for each joint, in the axes of the base. It only looks at the joints that hold the link.
+    pub(crate) fn reach(
+        &self,
+        positions: &SVector<S, N>,
+        link: usize,
+        at: &Vector3<S>,
+    ) -> (Vector3<S>, SMatrix<S, 3, N>) {
+        let (mut point, mut moving) = (*at, SMatrix::<S, 3, N>::zeros());
+        for i in self.down_from(link) {
+            let own = match self.links[i].joint {
+                Joint::Hinge => Vector3::new(-point.y, point.x, S::zero()),
+                Joint::Slider => Vector3::z(),
+            };
+            moving.set_column(i, &own);
+            let frame = self.links[i].frame::<S>(positions[i]);
+            point = frame.turn * point + frame.place;
+            // Those that came before are in these axes now, too.
+            for j in self.down_from(link) {
+                let turned = frame.turn * moving.column(j);
+                moving.set_column(j, &turned);
+                if j == i {
+                    break;
+                }
+            }
+        }
+        (point, moving)
+    }
+
     /// The center of mass of the whole robot, in the axes of the base. Not finite if it has no mass.
     pub fn center_of_mass<T: Number<S>>(&self, positions: &SVector<T, N>) -> Vector3<T> {
         let (sum, mass) = self.weighted_center(positions);

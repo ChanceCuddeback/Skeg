@@ -271,21 +271,24 @@ pub(crate) fn solve<T: Real, const K: usize, const M: usize>(
             away[j] = T::zero();
         }
     }
-    let (above, right) = triangle(&effect, missing, &away, &SVector::repeat(tiny));
-    solve_triangle(&above, &right)
+    let (mut above, mut rest) = (SMatrix::from_diagonal_element(tiny), *missing);
+    triangle(&mut effect, &mut rest, &mut above, &mut away);
+    solve_triangle(&above, &mut away, 0);
+    away
 }
 
-/// Turns the squares `|effect * x - demand|² + |pull ∘ x - away|²` into `|above * x - right|²` with a triangle. (What is left over does not depend on `x`.)
+/// Turns the squares `|effect * x - demand|² + |above * x - right|²` into `|above * x - right|²`, for a triangle `above`. (What is left in the demand does
+/// not depend on `x`.) Everything stays where it is, because copies of matrices take time.
 pub(crate) fn triangle<T: Real, const K: usize, const M: usize>(
-    effect: &SMatrix<T, K, M>,
-    demand: &SVector<T, K>,
-    away: &SVector<T, M>,
-    pull: &SVector<T, M>,
-) -> (SMatrix<T, M, M>, SVector<T, M>) {
-    let mut above = SMatrix::<T, M, M>::from_diagonal(pull);
-    let (mut left, mut right, mut rest) = (*effect, *away, *demand);
+    effect: &mut SMatrix<T, K, M>,
+    demand: &mut SVector<T, K>,
+    above: &mut SMatrix<T, M, M>,
+    right: &mut SVector<T, M>,
+) {
     for j in 0..M {
-        let square = left.column(j).norm_squared();
+        let (before, after) = effect.as_mut_slice().split_at_mut((j + 1) * K);
+        let mirror = &before[j * K..];
+        let square = dot(mirror, mirror);
         if square <= T::zero() {
             continue;
         }
@@ -293,31 +296,59 @@ pub(crate) fn triangle<T: Real, const K: usize, const M: usize>(
         let size = -ComplexField::sqrt(above[(j, j)] * above[(j, j)] + square);
         let first = above[(j, j)] - size;
         let scale = T::one() / (size * first);
-        let mirror = left.column(j).into_owned();
         above[(j, j)] = size;
-        for k in j + 1..M {
-            let along = (first * above[(j, k)] + mirror.dot(&left.column(k))) * scale;
+        for (k, other) in after.chunks_exact_mut(K).enumerate() {
+            let k = j + 1 + k;
+            let along = (first * above[(j, k)] + dot(mirror, other)) * scale;
             above[(j, k)] += first * along;
-            left.column_mut(k).axpy(along, &mirror, T::one());
+            add(other, along, mirror);
         }
-        let along = (first * right[j] + mirror.dot(&rest)) * scale;
+        let demand = demand.as_mut_slice();
+        let along = (first * right[j] + dot(mirror, demand)) * scale;
         right[j] += first * along;
-        rest += mirror * along;
+        add(demand, along, mirror);
     }
-    (above, right)
 }
 
-/// The `x` with `above * x = right`.
+/// Turns `right` into the `x` with `above * x = right`, but only its numbers from `first` on.
 pub(crate) fn solve_triangle<T: Real, const M: usize>(
     above: &SMatrix<T, M, M>,
-    right: &SVector<T, M>,
-) -> SVector<T, M> {
-    let mut x = *right;
-    for j in (0..M).rev() {
-        let now = x[j] / above[(j, j)];
-        x[j] = now;
-        x.rows_mut(0, j)
-            .axpy(-now, &above.column(j).rows(0, j), T::one());
+    right: &mut SVector<T, M>,
+    first: usize,
+) {
+    for j in (first..M).rev() {
+        let now = right[j] / above[(j, j)];
+        right[j] = now;
+        add(
+            &mut right.as_mut_slice()[first..j],
+            -now,
+            &above.as_slice()[j * M + first..j * M + j],
+        );
     }
-    x
+}
+
+/// The sum of all `a * b`. Four at a time, because compilers for small chips do not do that by themselves.
+pub(crate) fn dot<T: Real>(a: &[T], b: &[T]) -> T {
+    let ((a, a_rest), (b, b_rest)) = (a.as_chunks::<4>(), b.as_chunks::<4>());
+    let sum = a.iter().zip(b).fold(T::zero(), |sum, (a, b)| {
+        sum + a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
+    });
+    a_rest
+        .iter()
+        .zip(b_rest)
+        .fold(sum, |sum, (a, b)| sum + *a * *b)
+}
+
+/// Adds `part * b` to `a`, also four at a time.
+pub(crate) fn add<T: Real>(a: &mut [T], part: T, b: &[T]) {
+    let ((a, a_rest), (b, b_rest)) = (a.as_chunks_mut::<4>(), b.as_chunks::<4>());
+    for (a, b) in a.iter_mut().zip(b) {
+        a[0] += part * b[0];
+        a[1] += part * b[1];
+        a[2] += part * b[2];
+        a[3] += part * b[3];
+    }
+    for (a, b) in a_rest.iter_mut().zip(b_rest) {
+        *a += part * *b;
+    }
 }

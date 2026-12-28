@@ -15,7 +15,7 @@ fn check<const M: usize, const K: usize, const C: usize>(
     x: &SVector<f64, M>,
     pushes: &SVector<f64, C>,
 ) -> (usize, f64) {
-    let now = problem.limited * x;
+    let now = problem.limited.tr_mul(x);
     let mut off = 0.0_f64;
     for i in 0..C {
         off = off
@@ -29,7 +29,7 @@ fn check<const M: usize, const K: usize, const C: usize>(
     }
     let left = problem.effect * x - problem.demand;
     let away = (x - problem.preferred).component_mul(&problem.pull.component_mul(&problem.pull));
-    let force = problem.effect.transpose() * left + away + problem.limited.transpose() * pushes;
+    let force = problem.effect.transpose() * left + away + problem.limited * pushes;
     assert!(force.iter().all(|x| x.is_finite()));
     (
         pushes.iter().filter(|x| **x != 0.0).count(),
@@ -42,7 +42,7 @@ fn random<const M: usize, const K: usize, const C: usize>(seed: u64) -> (f64, f6
     let mut noise = Rng(seed);
     let (mut fine, mut rough, mut most, mut rounds) = (0.0_f64, 0.0_f64, 0, 0);
     for case in 0..300 {
-        let mut limited = SMatrix::<f64, C, M>::from_fn(|_, _| noise.normal());
+        let mut limited = SMatrix::<f64, M, C>::from_fn(|_, _| noise.normal());
         // Something that keeps all limits, so that there is an answer.
         let inside = SVector::<f64, M>::from_fn(|_, _| noise.normal());
         let mut room = SVector::<f64, C>::from_fn(|_, _| noise.normal().abs() * 0.3);
@@ -51,14 +51,17 @@ fn random<const M: usize, const K: usize, const C: usize>(seed: u64) -> (f64, f6
             1 => room.fill(0.0),
             // The same limit twice, and one that depends on two others.
             2 => {
-                let (a, b) = (limited.row(0).into_owned(), limited.row(1).into_owned());
-                limited.set_row(2, &a);
-                limited.set_row(3, &(a + b));
+                let (a, b) = (
+                    limited.column(0).into_owned(),
+                    limited.column(1).into_owned(),
+                );
+                limited.set_column(2, &a);
+                limited.set_column(3, &(a + b));
                 (room[2], room[3]) = (room[0], room[0] + room[1]);
             }
             _ => {}
         }
-        let middle = limited * inside;
+        let middle = limited.tr_mul(&inside);
         let mut problem = Squares {
             effect: SMatrix::<f64, K, M>::from_fn(|_, _| noise.normal()),
             demand: SVector::<f64, K>::from_fn(|_, _| 5.0 * noise.normal()),
@@ -95,9 +98,9 @@ fn random<const M: usize, const K: usize, const C: usize>(seed: u64) -> (f64, f6
         assert_eq!(small.status, Status::Solved, "case {case} in f32");
         // Some of these are so close to impossible that other numbers do as well. So see whether they keep the limits, and what they cost.
         let x = small.x.cast::<f64>();
-        let now = problem.limited * x;
+        let now = problem.limited.tr_mul(&x);
         for i in 0..C {
-            let size = problem.limited.row(i).norm() * x.norm();
+            let size = problem.limited.column(i).norm() * x.norm();
             let beyond = (now[i] - problem.high[i]).max(problem.low[i] - now[i]);
             rough = rough.max(beyond / size);
         }
@@ -157,7 +160,7 @@ fn numbers_that_make_no_sense_give_none() {
         demand: Vector1::new(1.0),
         pull: Vector2::repeat(0.1),
         preferred: Vector2::zeros(),
-        limited: RowVector2::new(1.0, 0.0),
+        limited: Vector2::new(1.0, 0.0),
         low: Vector1::new(-1.0),
         high: Vector1::new(0.1),
     };
