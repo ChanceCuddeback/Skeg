@@ -18,7 +18,7 @@ use crate::{
     dynamics::{Body, Load, Motion},
     link::is_of_a_body,
     places::carried,
-    pose::{after, whole_turn},
+    pose::{after, turned, whole_turn},
     small::{Factors, back, cross, out},
 };
 
@@ -240,6 +240,31 @@ impl<S: Real, const N: usize, const D: usize> Space<S, D> for State<S, N> {
 }
 
 impl<T: Scalar + Copy, const N: usize> State<T, N> {
+    /// Where it is after some seconds if it speeds up like this: first the speeds change, and then everything moves on with the new ones. (The semi-implicit Euler method.)
+    ///
+    /// One step is not as exact as [`Floating::step`], but takes a quarter of the time, and it keeps the promise of a speed: if [`Floating::held`] says that a foot stops by the end of
+    /// the step, it does not move in it. So it is good for plans with contact.
+    #[must_use]
+    pub fn coast<S: Real>(&self, accelerations: &Whole<T, N>, seconds: S) -> Self
+    where
+        T: Number<S>,
+    {
+        let speeds = self.speeds.plus(accelerations, seconds);
+        let add = |x: T, speed: T| x + speed * seconds;
+        let turning = speeds.turning.map(|x| x * seconds);
+        Self {
+            pose: Pose {
+                place: self.pose.place.zip_map(&speeds.moving, add),
+                turn: whole_turn::<S, T>(&after::<S, T>(
+                    &self.pose.turn,
+                    &turned::<S, T>(&turning),
+                )),
+            },
+            positions: self.positions.zip_map(&speeds.joints, add),
+            speeds,
+        }
+    }
+
     /// Without slopes.
     fn value<S: Real>(&self) -> State<S, N>
     where
@@ -464,8 +489,8 @@ impl<S: Real, const N: usize> Floating<S, N> {
     ///
     /// `U` is `3 * F`. All others that are not held can move freely, and `None` is one that may as well not be there. Gravity counts by itself, and `forces` are all others.
     ///
-    /// Several points of one link are fine, such as the corners of a flat foot. Among all pushes that do the same, it takes the smallest ones. If the points cannot all do what they should, they get
-    /// as close as they can, and the pushes get very large.
+    /// Several points of one link are fine, such as the corners of a flat foot. Among all pushes that do the same, it takes the smallest ones. If the points cannot all do what they should, the
+    /// pushes get very large, unless they [give](Hold::give).
     ///
     /// It does not know that the ground cannot pull, or that a foot can slide. Look at the pushes. ([`WholeBody`](crate::WholeBody) does, but it cannot tell slopes.)
     ///
@@ -510,12 +535,10 @@ impl<S: Real, const N: usize> Floating<S, N> {
         let tiny = soft.trace() / real((3 * count) as f64)
             * ComplexField::sqrt(<S as FloatCore>::epsilon())
             * real(0.1);
+        let gives: [S; F] =
+            core::array::from_fn(|f| holds[f].map_or_else(S::one, |hold| hold.give + tiny));
         for i in 0..U {
-            soft[(i, i)] += if reaches[i / 3].is_some() {
-                tiny
-            } else {
-                S::one()
-            };
+            soft[(i, i)] += gives[i / 3];
         }
         let factors = Factors::of::<S>(&soft);
 
@@ -541,7 +564,7 @@ impl<S: Real, const N: usize> Floating<S, N> {
                     let gets = follow(reach, &more);
                     for i in 0..3 {
                         missing[3 * f + i] =
-                            hold.speeding[i] - now[i] - gets[i] - held.pushes[f][i] * tiny;
+                            hold.speeding[i] - now[i] - gets[i] - held.pushes[f][i] * gives[f];
                     }
                 }
             }
@@ -1002,6 +1025,11 @@ pub struct Hold<S, T> {
     ///
     /// If it still moves at `v`, and a step of a simulation takes `dt`, then `-v / dt` stops it within that step. So a foot can also land like that.
     pub speeding: Vector3<T>,
+    /// How much less it speeds up for each N that pushes it, in m/s² per N. With 0, it does exactly what it should.
+    ///
+    /// Give several points of one link a bit of that, such as 0.001, if they may not all fit together, as when a flat foot lands that is not quite level. Otherwise, the pushes against each other get
+    /// as large as it takes.
+    pub give: S,
 }
 
 /// What [`Floating::held`] finds.

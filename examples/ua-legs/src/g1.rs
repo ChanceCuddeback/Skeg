@@ -123,7 +123,7 @@ pub fn effort<S: Real>(
 pub fn standing<S: Real>() -> State<S, JOINTS> {
     let leg = [-0.33, 0.0, 0.0, 0.66, -0.33, 0.0];
     let arm = |side: f64| [0.2, 0.25 * side, 0.0, 1.28, 0.0, 0.0, 0.0];
-    let positions = SVector::from_fn(|i, _| {
+    let positions = SVector::<S, JOINTS>::from_fn(|i, _| {
         real(match i {
             0..12 => leg[i % 6],
             12..15 => 0.0,

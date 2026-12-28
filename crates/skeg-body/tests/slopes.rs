@@ -128,12 +128,14 @@ fn held_points_do_what_they_should() {
                 link: Some(2),
                 at: POINT,
                 speeding: wanted,
+                give: 0.0,
             }),
             None,
             Some(Hold {
                 link: None,
                 at: -POINT,
                 speeding: Vector3::zeros(),
+                give: 0.0,
             }),
         ];
         let held = robot.held::<f64, 3, 9>(state, &forces, &holds);
@@ -160,6 +162,7 @@ fn held_points_do_what_they_should() {
                 link: hold.link,
                 at: hold.at,
                 speeding: hold.speeding.map(Into::into),
+                give: 0.0,
             })
         });
         let slopes = robot.held::<Slope<f64, 18>, 3, 9>(&there, &vary(&forces), &varied);
@@ -188,6 +191,7 @@ fn more_points_than_needed_are_fine() {
                 link: Some(2),
                 at,
                 speeding: robot.speeding_point(state, &case.accelerations, Some(2), &at),
+                give: 0.0,
             })
         });
         let held = robot.held::<f64, 4, 12>(state, &Whole::zeros(), &holds);
@@ -332,6 +336,7 @@ fn slopes_of_slopes_are_right_as_well() {
                 link: Some(2),
                 at: POINT,
                 speeding,
+                give: 0.0,
             })]
         };
         let twice = robot.accelerations(&there, &Whole::<Twice, 3>::zeros());
@@ -345,6 +350,7 @@ fn slopes_of_slopes_are_right_as_well() {
                     link: Some(2),
                     at: POINT,
                     speeding: Vector3::zeros(),
+                    give: 0.0,
                 })],
             );
             let mut all = row(&robot.accelerations(&state, &Whole::zeros()));
