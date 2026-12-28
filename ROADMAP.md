@@ -53,11 +53,46 @@ little to be safe.
   `ExtremumSeeker::new`, `Health::new` and `Mpc::new` do, as documented. That is fine for constants, but not for a
   gain that arrives over a cable. Some newer constructors return an error already, such as those of `LinearMpc`,
   `ExactMpc` and `Tube`.
+- **One absurd reading throws a `LinearMpc` off for seconds.** It starts each plan from the last one and its prices,
+  and a reading that is finite but far beyond the limits makes the prices huge. A cart that has to stay within 1 m
+  got one reading of 1000 m and then right ones. For 42 to 60 steps of 0.1 s the plans were not solved, and the cart
+  went to between 3.0 and 5.3 m. The status was `OutOfTime` all along, so it did not lie, but the commands were of
+  no use. An `ExactMpc` was back at its usual plan one step later.
+- **A `LinearMpc` cannot say that something is impossible.** From a state that no input can save, it says
+  `OutOfTime`, where an `ExactMpc` says `Stuck`. So nobody can tell "give it more time" from "there is no way".
+- **A `SafetyFilter` does not know how much time has passed.** Its model has one fixed step, and `Guarded::step`
+  gives the time to the controller only. If a step comes late, more room is gone than the filter counted with.
+- **A `SafetyFilter` lets a command through if the room is NaN now.** `check` promises `None` if a number is not
+  finite, also one from your model. It looks at the room after the step and at its slopes, but not at the room in
+  the present state. With NaN only there, it returned the wanted command with the verdict `Changed`.
+- **A sensor that freezes makes a `NoiseLearner` sure of something wrong.** A value that never changes looks like a
+  sensor without noise. With two thermometers that scatter by 0.2 and 5 degrees, the better one froze. Its learned
+  noise and that of the motion went to 0, the filter claimed an uncertainty of 0, and the estimate stayed at the
+  frozen value: up to 7 degrees off after 10 minutes, and 17 after 45. A gate does not help, and nothing keeps a
+  scale from falling without end. No test freezes a sensor.
+- **Without a gate, a few glitches spoil what a `NoiseLearner` learns.** The docs say that a reading that is far off
+  counts less, and the example has no gate. With one reading in 200 off by 50 degrees, the squared error was 70
+  times what the filter claimed. With a gate of 4, it was as claimed.
+- **An `Allocator` gives up on a demand that only nearly equal actuators can meet.** The part that prefers commands
+  in the middle is small compared to each demand, but not compared to the difference between two actuators. If
+  they differ by 1 %, it reaches 96 % of a demand that it could meet in full, and with 0.1 %, 56 %. `reached` says
+  so, but `is_best` is true.
 
 **What we add**
 
+- A lowest noise for each source of a `NoiseLearner`, and a way to notice a reading that does not change at all.
+  The docs and the example use a gate, or it weighs far readings so that it does not need one.
+- An `Allocator` whose preference for the middle is small compared to what the actuators can really do together,
+  or docs that say when a demand is not met.
+
 - A check of both matrices in `lqr` and `steady_kalman`, with a tolerance for rounding, and in
   `skeg_lab_optimal::lqr` as well.
+- A `LinearMpc` that forgets its prices when they can no longer be right: after a reading that breaks the limits by
+  far more than any plan could mend, or after some steps without a solved plan. And `Stuck` when no plan can keep
+  the limits, as an `ExactMpc` says.
+- The time that has passed as an input of the `SafetyFilter`, or a refusal if it is not the step of its model, and
+  the same in `Guarded`.
+- `None` from `SafetyFilter::check` if the room in the present state is not finite.
 - Limits for the integral of a `Pid`, a way to tell it the command that was applied, so that it takes over without
   a jump (tracking, or bumpless transfer), and a feedforward input.
 - A `try_` variant that returns an error for each of these constructors and setters. The ones that panic stay, and
@@ -71,6 +106,16 @@ little to be safe.
 - After ten seconds of manual control, the first command of the `Pid` differs from the last manual one by no more
   than what the present error calls for.
 - Every `try_` variant has a test with NaN, infinity and numbers out of range, and none panics.
+- After one reading of 1000 m, a `LinearMpc` gives the same command as one that never saw it within a stated number
+  of steps, and the cart stays within its limits. The same test runs for every planner.
+- For states that no input can save, `LinearMpc` and `ExactMpc` give the same status.
+- A step that comes twice as late as the model of a `SafetyFilter` says is refused or counted, and a test shows the
+  room that is left.
+- A room that is NaN in the present state gives `None`.
+- With a sensor that freezes, the error of the estimate stays within what the filter claims, in 20 of 20 runs.
+- With one reading in 200 far off, the squared error is at most twice what the filter claims, as the example is
+  written.
+- For two actuators that differ by 0.1 %, a demand that can be met is met to 1 %, or `is_best` is false.
 
 ## Step 2: evidence without hardware
 
