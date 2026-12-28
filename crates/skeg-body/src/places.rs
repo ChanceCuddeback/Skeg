@@ -147,6 +147,29 @@ impl<S: Real, const N: usize> Tree<S, N> {
         })
     }
 
+    /// How fast a link turns compared to the base, and how that changes, both in the axes of the base.
+    pub(crate) fn turning(
+        &self,
+        positions: &SVector<S, N>,
+        speeds: &SVector<S, N>,
+        accelerations: &SVector<S, N>,
+        link: usize,
+    ) -> [Vector3<S>; 2] {
+        let start = [Vector3::zeros(), Vector3::zeros()];
+        self.down_from(link).fold(start, |[turning, change], i| {
+            let link = &self.links[i];
+            let turn = link.frame::<S>(positions[i]).turn;
+            let (own, its) = match link.joint {
+                Joint::Hinge => (speeds[i], accelerations[i]),
+                Joint::Slider => (S::zero(), S::zero()),
+            };
+            let along = |x: S| Vector3::new(S::zero(), S::zero(), x);
+            // What turns on something that turns gets carried round.
+            let change = change + along(its) + along(own).cross(&turning);
+            [turn * (turning + along(own)), turn * change]
+        })
+    }
+
     /// How a link is turned: from its own axes to those of the base.
     ///
     /// # Panics
@@ -196,16 +219,27 @@ impl<S: Real, const N: usize> Tree<S, N> {
         at: &Vector3<S>,
         force: &Vector3<T>,
     ) -> (SVector<T, N>, Load<T>) {
-        // First, how the link sees the force.
+        self.loaded(positions, link, |turn| {
+            let force = back(turn, force);
+            Load {
+                force,
+                moment: cross(&at.map(Into::into), &force),
+            }
+        })
+    }
+
+    /// The same for any load on a link. `load` gets how the link is turned, and says it in the axes of the link, about its joint.
+    pub(crate) fn loaded<T: Number<S>>(
+        &self,
+        positions: &SVector<T, N>,
+        link: usize,
+        load: impl FnOnce(&Matrix3<T>) -> Load<T>,
+    ) -> (SVector<T, N>, Load<T>) {
         let mut turn = Matrix3::<T>::identity();
         for i in self.down_from(link) {
             turn = product(&self.links[i].frame(positions[i]).turn, &turn);
         }
-        let force = back(&turn, force);
-        let mut load = Load {
-            force,
-            moment: cross(&at.map(Into::into), &force),
-        };
+        let mut load = load(&turn);
         // Then each joint takes its part, down to the base.
         let mut joints = SVector::zeros();
         for i in self.down_from(link) {

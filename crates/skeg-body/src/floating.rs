@@ -14,7 +14,7 @@ use skeg::{
 };
 
 use crate::{
-    BadTree, Link, Pose, Tree,
+    BadTree, Bound, Link, Pose, Tree,
     dynamics::{Body, Load, Motion},
     link::is_of_a_body,
     places::carried,
@@ -326,7 +326,7 @@ impl<S: Real, const N: usize> Floating<S, N> {
         let is_fine = all_finite(&base.center)
             && all_finite(&base.inertia)
             && base.mass > S::zero()
-            && num_traits::float::FloatCore::is_finite(base.mass)
+            && FloatCore::is_finite(base.mass)
             && is_of_a_body(&base.inertia)
             // Something has to resist about each axis, or there is no answer to how fast it turns.
             && base.inertia.symmetric_eigenvalues().min() > base.inertia.amax() * real(1e-6);
@@ -337,6 +337,11 @@ impl<S: Real, const N: usize> Floating<S, N> {
             base,
             tree: Tree::new(links)?,
         })
+    }
+
+    /// Without looking whether that can be, for a base that never moves.
+    pub(crate) const fn on(base: Base<S>, tree: Tree<S, N>) -> Self {
+        Self { base, tree }
     }
 
     /// Where things fall, in the axes of the room, in m/s². 0 in space.
@@ -702,6 +707,128 @@ impl<S: Real, const N: usize> Floating<S, N> {
             turning,
             joints,
         }
+    }
+
+    /// What a moment on a link does to the whole robot, such as from somebody who twists its hand. The moment is in the axes of the room, in N m.
+    ///
+    /// The other way round, each number says how fast the link turns about that axis for each way to move.
+    ///
+    /// # Panics
+    ///
+    /// If there is no such link.
+    pub fn twist<T: Number<S>>(
+        &self,
+        state: &State<T, N>,
+        link: Option<usize>,
+        moment: &Vector3<T>,
+    ) -> Whole<T, N> {
+        let own = back(&state.pose.matrix::<S>(), moment);
+        let joints = link.map_or_else(SVector::zeros, |link| {
+            let load = |turn: &Matrix3<T>| Load {
+                force: Vector3::zeros(),
+                moment: back(turn, &own),
+            };
+            self.tree.loaded(&state.positions, link, load).0
+        });
+        Whole {
+            moving: Vector3::zeros(),
+            turning: own,
+            joints,
+        }
+    }
+
+    /// How a link is turned: from its own axes to those of the room. `None` is the base.
+    ///
+    /// # Panics
+    ///
+    /// If there is no such link.
+    pub fn turn(&self, state: &State<S, N>, link: Option<usize>) -> UnitQuaternion<S> {
+        link.map_or(state.pose.turn, |link| {
+            let turn = self.tree.turn(&state.positions, link);
+            state.pose.turn * UnitQuaternion::from_rotation_matrix(&turn)
+        })
+    }
+
+    /// How fast a link turns, and how that changes if the robot speeds up like this, both in the axes of the room.
+    ///
+    /// # Panics
+    ///
+    /// If there is no such link.
+    pub fn turning(
+        &self,
+        state: &State<S, N>,
+        accelerations: &Whole<S, N>,
+        link: Option<usize>,
+    ) -> [Vector3<S>; 2] {
+        let speeds = &state.speeds;
+        let [turning, change] = link.map_or_else(
+            || [Vector3::zeros(); 2],
+            |link| {
+                let (q, v, a) = (&state.positions, &speeds.joints, &accelerations.joints);
+                self.tree.turning(q, v, a, link)
+            },
+        );
+        let change = accelerations.turning + change + speeds.turning.cross(&turning);
+        [speeds.turning + turning, change].map(|x| state.pose.turn * x)
+    }
+
+    /// How the center of mass moves along each axis of the room for each way in which the robot can move.
+    pub fn center_moves(&self, state: &State<S, N>) -> [Whole<S, N>; 3] {
+        let mass = self.mass(state);
+        let share = S::one() / mass.base[(0, 0)];
+        core::array::from_fn(|axis| Whole {
+            moving: Vector3::ith(axis, S::one()),
+            turning: Vector3::from_fn(|i, _| mass.base[(axis, 3 + i)] * share),
+            joints: mass.coupling.row(axis).transpose() * share,
+        })
+    }
+
+    /// Keeps a [`Posture`](crate::Posture) from falling over: its center of mass stays above the area between some places on the ground, and away from the edge of that by `margin`, in m.
+    ///
+    /// The places are in the axes of the room, in any order, such as where the corners of its feet stand. z is up. There is one bound for each edge, and `None` for those that are inside.
+    pub fn balance<const F: usize>(
+        &self,
+        state: &State<S, N>,
+        places: &[Vector3<S>; F],
+        margin: S,
+    ) -> [Option<Bound<S, N>>; F] {
+        let center = self.center_of_mass(state);
+        let [ahead, aside, _] = self.center_moves(state);
+        core::array::from_fn(|i| {
+            let from = &places[i];
+            // The next corner is the one with all others to the left of the way there. (Jarvis' march.)
+            let mut way = None::<Vector3<S>>;
+            for (j, to) in places.iter().enumerate() {
+                let its = Vector3::new(to.x - from.x, to.y - from.y, S::zero());
+                if its.norm_squared() == S::zero() {
+                    if j < i {
+                        // It is the same place as one before, which has the edge.
+                        return None;
+                    }
+                    continue;
+                }
+                way = Some(way.map_or(its, |way| {
+                    let left = way.x * its.y - way.y * its.x;
+                    let is_further = left == S::zero()
+                        && way.dot(&its) > S::zero()
+                        && its.norm_squared() > way.norm_squared();
+                    if left < S::zero() || is_further { its } else { way }
+                }));
+            }
+            let way = way?;
+            let is_edge = places.iter().all(|to| {
+                let its = to - from;
+                let left = way.x * its.y - way.y * its.x;
+                left > S::zero() || left == S::zero() && way.x * its.x + way.y * its.y >= S::zero()
+            });
+            let inside = Vector3::new(-way.y, way.x, S::zero()).normalize();
+            is_edge.then(|| Bound {
+                along: Whole::zeros()
+                    .plus(&ahead, inside.x)
+                    .plus(&aside, inside.y),
+                least: margin - inside.dot(&(center - from)),
+            })
+        })
     }
 
     /// How fast a point of a link moves in the room for each way in which the base turns, and for each joint. (If the base moves, it does the same.)
