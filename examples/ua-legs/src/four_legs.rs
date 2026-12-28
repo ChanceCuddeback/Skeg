@@ -23,8 +23,11 @@ const HEIGHT: f64 = 2.0 * THIGH * 0.764_842_187_284_488_4;
 /// The most that each motor can do, in N m.
 const STRONGEST: f64 = 24.0;
 
+/// How far each joint of a leg can turn, in rad. A knee cannot become straight.
+pub const ENDS: [[f64; 2]; 3] = [[-0.9, 0.9], [-1.0, 2.8], [-2.7, -0.5]];
+
 /// Its controller.
-pub type Control<S> = WholeBody<S, JOINTS, FEET, 24, 18, 32>;
+pub type Control<S> = WholeBody<S, JOINTS, FEET, 24, 18, 44>;
 
 /// Each leg has a hip that moves sideways, a hip that swings, and a knee. First the two in front, and first the left ones.
 ///
@@ -84,6 +87,10 @@ pub fn control<S: Real>(friction: f64) -> Control<S> {
         robot().cast(),
         feet(friction),
         SVector::repeat(real(STRONGEST)),
+    )
+    .with_ends(
+        SVector::from_fn(|i, _| real(ENDS[i % 3][0])),
+        SVector::from_fn(|i, _| real(ENDS[i % 3][1])),
     )
     .with_weights(Weights {
         // Rather drift to the side than fall down.

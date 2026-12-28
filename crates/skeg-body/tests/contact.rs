@@ -60,8 +60,9 @@ fn balanced<const N: usize, const U: usize, const K: usize, const C: usize>() ->
             joints: 0.1,
             feet: 5.0,
         };
-        let control =
-            WholeBody::<f64, N, 4, U, K, C>::new(case.robot, feet, motors).with_weights(weights);
+        let control = WholeBody::<f64, N, 4, U, K, C>::new(case.robot, feet, motors)
+            .with_weights(weights)
+            .with_ends(vector(&right("low")), vector(&right("high")));
         let mut state = case.state;
         state.speeds = Whole {
             moving: state.speeds.moving * 0.3,
@@ -135,6 +136,14 @@ fn balanced<const N: usize, const U: usize, const K: usize, const C: usize>() ->
             cost += (3.0 * 0.05 / mass * push).norm_squared();
             worst[3] = worst[3].max((push - row("pushes", f)).largest());
         }
+        for i in 0..N {
+            // An end of a joint may give way, for a price.
+            let brake =
+                |end: f64| -100.0 * state.speeds.joints[i] + 2500.0 * (end - state.positions[i]);
+            let now = effort.accelerations.joints[i];
+            let beyond = (now - brake(right("high")[i])).max(brake(right("low")[i]) - now);
+            cost += 2.0 * 25.0 * beyond.max(0.0);
+        }
         let right = right("cost")[0];
         worst[1] = worst[1].max((cost - right).abs() / right);
     });
@@ -143,7 +152,7 @@ fn balanced<const N: usize, const U: usize, const K: usize, const C: usize>() ->
 
 #[test]
 fn no_solver_finds_a_better_way_to_stand() {
-    let worst = [balanced::<3, 15, 18, 23>(), balanced::<12, 24, 18, 32>()];
+    let worst = [balanced::<3, 15, 18, 26>(), balanced::<12, 24, 18, 44>()];
     println!("accelerations, costs, laws of motion and pushes are off by {worst:?}");
     assert!(worst.iter().flatten().all(|off| *off < 1e-3), "{worst:?}");
 }

@@ -49,6 +49,10 @@ fn describe() {
         [link, foot.at.x, foot.at.y, foot.at.z]
     });
     write("feet", feet);
+    write(
+        "ends",
+        (0..four_legs::JOINTS).flat_map(|i| four_legs::ENDS[i % 3]),
+    );
     let start = four_legs::standing::<f64>();
     write(
         "start",

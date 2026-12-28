@@ -64,8 +64,9 @@ def cone(up, friction):
     return np.array([up + ahead, up + aside, up - ahead, up - aside]).T
 
 
-def closest(cost, demand, equal, right, rows, limits, scale):
-    """min |cost x - demand|^2 with equal x = right and rows x <= limits. `scale` says how large each number usually is."""
+def closest(cost, demand, equal, right, rows, limits, scale, soft):
+    """min |cost x - demand|^2 with equal x = right and rows x <= limits. `scale` says how large each number usually is.
+    The last `soft[0]` limits may give way, and each bit of that costs `2 soft[1]`."""
     cost, equal, rows = cost * scale, equal * scale, rows * scale
     settings = clarabel.DefaultSettings()
     settings.verbose = False
@@ -73,10 +74,14 @@ def closest(cost, demand, equal, right, rows, limits, scale):
     settings.tol_ktratio = 1e-9
     # What is left of each demand is an unknown, too. Squaring the cost would lose half of the digits.
     k, n = cost.shape
-    all_rows = np.block([[cost, -np.eye(k)], [equal, np.zeros((len(equal), k))], [rows, np.zeros((len(rows), k))]])
+    (more, price), hard = soft, len(rows) - soft[0]
+    given = np.vstack([np.zeros((hard, more)), -np.eye(more)])
+    all_rows = np.block([[cost, -np.eye(k), np.zeros((k, more))], [equal, np.zeros((len(equal), k + more))],
+                         [rows, np.zeros((len(rows), k)), given], [np.zeros((more, n + k)), -np.eye(more)]])
     solution = clarabel.DefaultSolver(
-        sparse.diags(np.r_[np.zeros(n), np.ones(k)]).tocsc(), np.zeros(n + k), sparse.csc_matrix(all_rows), np.r_[demand, right, limits],
-        [clarabel.ZeroConeT(k + len(right)), clarabel.NonnegativeConeT(len(limits))], settings).solve()
+        sparse.diags(np.r_[np.zeros(n), np.ones(k), np.zeros(more)]).tocsc(), np.r_[np.zeros(n + k), np.full(more, price)], sparse.csc_matrix(all_rows),
+        np.r_[demand, right, limits, np.zeros(more)],
+        [clarabel.ZeroConeT(k + len(right)), clarabel.NonnegativeConeT(len(limits) + more)], settings).solve()
     assert str(solution.status) == "Solved", solution.status
     return np.array(solution.x)[:n] * scale
 
@@ -131,11 +136,16 @@ for n in (3, 12):
         rows = np.vstack([np.eye(unknown)[size:size + n], -np.eye(unknown)[size:size + n], -np.eye(unknown)[size + n:],
                           np.pad(np.kron(np.eye(FEET), np.ones(4)), ((0, 0), (size + n, 0)))])
         limits = np.r_[motors, motors, np.zeros(4 * FEET), most]
+        # Every joint has ends, and some are beyond them. A spring and a damper that end there say how fast it may speed up.
+        q, speeds = get("q"), data.qvel[order[6:]]
+        ends_low, ends_high = q - rng.uniform(-0.01, 0.3, size=n), q + rng.uniform(0.011, 0.3, size=n)
+        rows = np.vstack([rows, np.eye(unknown)[6:size], -np.eye(unknown)[6:size]])
+        limits = np.r_[limits, -100 * speeds + 2500 * (ends_high - q), 100 * speeds - 2500 * (ends_low - q)]
         x = closest(np.vstack(tasks), np.hstack(demands), laws, -rest, rows, limits,
-                    np.r_[np.ones(size), np.full(n + 4 * FEET, mass[0, 0])])
-        at_limit = (limits - rows @ x < 1e-6)[np.r_[np.full(2 * n, True), np.repeat(stands, 4), stands]]
-        for name, value in dict(link=links, at=at, up=ups, friction=friction, strongest=strongest, motors=motors, stands=stands, wanted=wanted, swings=swings,
-                                a=x[:size], pushes=np.array([cone(ups[f], friction[f]) @ x[size + n + 4 * f:][:4] for f in range(FEET)]), cost=np.sum((np.vstack(tasks) @ x - np.hstack(demands)) ** 2), at_limit=at_limit.sum()).items():
+                    np.r_[np.ones(size), np.full(n + 4 * FEET, mass[0, 0])], (2 * n, WEIGHTS["feet"] ** 2))
+        at_limit = (limits - rows @ x < 1e-6)[np.r_[np.full(2 * n, True), np.repeat(stands, 4), stands, np.full(2 * n, True)]]
+        for name, value in dict(link=links, at=at, up=ups, friction=friction, strongest=strongest, motors=motors, low=ends_low, high=ends_high, stands=stands, wanted=wanted, swings=swings,
+                                a=x[:size], pushes=np.array([cone(ups[f], friction[f]) @ x[size + n + 4 * f:][:4] for f in range(FEET)]), cost=np.sum((np.vstack(tasks) @ x - np.hstack(demands)) ** 2) + 2 * WEIGHTS["feet"] ** 2 * np.maximum(rows @ x - limits, 0)[-2 * n:].sum(), at_limit=at_limit.sum()).items():
             kept.setdefault(name, []).append(np.ravel(np.asarray(value, dtype=float)))
     balance.update({f"{n}.{name}": np.array(value) for name, value in kept.items()})
     print(f"with {n} joints, up to {int(np.max(kept['at_limit']))} numbers are at a limit, {np.mean(kept['at_limit']):.1f} on average")

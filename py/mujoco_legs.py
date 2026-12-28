@@ -30,7 +30,7 @@ SHOVES = [(6.8, 0.1, (0, 50, 0)), (8.0, 0.1, (80, 0, 0)), (9.2, 0.1, (-40, -40, 
 class Controller:
     def __init__(self, friction, what="stand"):
         self.program = subprocess.Popen([ROOT / "target/release/in_mujoco", what, str(friction)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        self.links, self.base, self.feet, self.start = (self.read(name) for name in ("links", "base", "feet", "start"))
+        self.links, self.base, self.feet, self.ends, self.start = (self.read(name) for name in ("links", "base", "feet", "ends", "start"))
         self.feet = self.feet.reshape(-1, 4)
 
     def read(self, name):
@@ -70,7 +70,7 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, n
             place = np.array([x - 9.5, y - 13.5]) * 0.1
             if high > 1e-4 and np.abs(place).max() > 0.35:
                 world += f'<geom type="box" size="0.05 0.05 {high}" pos="{place[0]} {place[1]} {high}" {ground}/>'
-    robot = Robot(control.links, control.base, [0, 0, -9.81], extra=shapes, world=world,
+    robot = Robot(control.links, control.base, [0, 0, -9.81], extra=shapes, world=world, ends=control.ends.reshape(-1, 2),
                   options=f'timestep="{STEP}" cone="elliptic" impratio="10" integrator="implicitfast"')
     model, data = robot.model, robot.data
     robot.put(control.start[:3] + [0, 0, RADIUS], [1, 0, 0, 0], control.start[3:], np.zeros(18))
