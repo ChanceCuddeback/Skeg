@@ -101,3 +101,15 @@ fn feet_tell_once_and_only_if_they_stand_firmly() {
         assert!(height.is_none_or(|(_, sigma)| later.unwrap().1 >= sigma));
     }
 }
+
+#[test]
+fn heights_are_less_sure_far_away() {
+    let [lidar, camera] = g1::eyes().map(|eye| eye.cast());
+    // Straight down, only the distance matters: 2 cm for the lidar, and 0.5 % for each m, squared, for the camera.
+    let down = Vector3::new(0.0, 0.0, -2.0);
+    assert!((lidar.doubt(&down) - 0.02).abs() < 1e-6);
+    assert!((camera.doubt(&down) - 0.02).abs() < 1e-6);
+    // 3 m ahead and 4 m down, a part of that is not up or down, and 0.01 rad make 3 cm.
+    let away = Vector3::new(3.0, 0.0, -4.0);
+    assert!((camera.doubt(&away) - 0.1_f32.hypot(0.03)).abs() < 1e-6);
+}

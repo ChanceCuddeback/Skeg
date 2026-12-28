@@ -461,3 +461,34 @@ fn a_foot_smaller_than_a_cell_makes_no_sense() {
 fn sizes_have_to_be_above_0() {
     let _ = HeightMap::<f64, 16>::new(Look { rough: 0.0, ..LOOK });
 }
+
+#[test]
+fn it_says_nothing_about_ground_that_it_hardly_knows() {
+    // It saw only what is behind a line. How much of the circle of a foot is that?
+    let share = |line: f64| {
+        let mut map = HeightMap::<f64, 16>::new(LOOK);
+        let (mut all, mut known) = (0.0, 0.0);
+        for k in 0..256 {
+            let [x, y] = [k / 16, k % 16].map(|i| (f64::from(i) - 7.5) * 0.04);
+            let is_below = x.hypot(y) <= 0.1;
+            all += f64::from(u8::from(is_below));
+            if x < line {
+                known += f64::from(u8::from(is_below));
+                for _ in 0..2 {
+                    assert!(map.see(&Vector3::new(x, y, 0.0), 0.01));
+                }
+            }
+        }
+        (
+            known / all,
+            map.spot(&ORIGIN).is_some(),
+            map.is_good(&ORIGIN),
+        )
+    };
+    // 13 of 16 cells are not enough to stand on, but enough to say how high it is, and 8 of 16 are not.
+    for (line, knows, is_good) in [(0.0, false, false), (0.05, true, false), (0.2, true, true)] {
+        let (share, spot, good) = share(line);
+        assert_eq!((spot, good), (knows, is_good), "{share} is known");
+        assert_eq!(share >= 0.75, knows);
+    }
+}
