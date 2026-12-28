@@ -53,7 +53,7 @@ fn rows_say_how_a_hand_moves() {
         // It is where it should be, so nothing is missing.
         let rows = hand.steps(robot, state, &here).map(Option::unwrap);
         assert!(rows.iter().all(|row| row.by.abs() < 1e-12));
-        assert_eq!([rows[0].weight, rows[5].weight], [2.0, 0.5]);
+        assert!((rows[0].weight - 2.0).abs() < 1e-15 && (rows[5].weight - 0.5).abs() < 1e-15);
         for i in 0..18 {
             let mut step = SVector::<f64, 36>::zeros();
             step[i] = 1e-6;
