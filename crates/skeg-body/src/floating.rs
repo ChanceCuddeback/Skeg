@@ -1,5 +1,7 @@
 //! Robots whose base is free: what walks, flies, swims or falls.
 
+use core::ops::Add;
+
 use skeg::{
     manifold::Manifold,
     nalgebra::{
@@ -14,6 +16,7 @@ use crate::{
     BadTree, Link, Pose, Tree,
     dynamics::{Body, Load, Motion},
     link::is_of_a_body,
+    places::carried,
     small::Factors,
 };
 
@@ -70,6 +73,15 @@ impl<S: Real, const N: usize> Whole<S, N> {
             turning: self.turning + other.turning * factor,
             joints: self.joints + other.joints * factor,
         }
+    }
+}
+
+impl<S: Real, const N: usize> Add for Whole<S, N> {
+    type Output = Self;
+
+    /// For two motions at once, or for several forces that push together.
+    fn add(self, other: Self) -> Self {
+        self.plus(&other, S::one())
     }
 }
 
@@ -415,6 +427,53 @@ impl<S: Real, const N: usize> Floating<S, N> {
             pose.place + pose.turn * point,
             speeds.moving + pose.turn * speed,
         )
+    }
+
+    /// How a point of a link speeds up in the axes of the room, if the robot speeds up like this.
+    ///
+    /// # Panics
+    ///
+    /// If there is no such link.
+    pub fn speeding_point(
+        &self,
+        state: &State<S, N>,
+        accelerations: &Whole<S, N>,
+        link: Option<usize>,
+        at: &Vector3<S>,
+    ) -> Vector3<S> {
+        let speeds = &state.speeds;
+        let point = link.map_or_else(
+            || [*at, Vector3::zeros(), Vector3::zeros()],
+            |link| {
+                let (q, v, a) = (&state.positions, &speeds.joints, &accelerations.joints);
+                self.tree.speeding_point(q, v, a, link, at)
+            },
+        );
+        let [_, _, change] = carried(&point, &speeds.turning, &accelerations.turning);
+        accelerations.moving + state.pose.turn * change
+    }
+
+    /// What a force at a point of a link does to the whole robot, such as the ground below a foot. The force is in the axes of the room, in N.
+    ///
+    /// Add it to the other [forces](Self::accelerations).
+    ///
+    /// # Panics
+    ///
+    /// If there is no such link.
+    pub fn push(
+        &self,
+        state: &State<S, N>,
+        link: Option<usize>,
+        at: &Vector3<S>,
+        force: &Vector3<S>,
+    ) -> Whole<S, N> {
+        let (base, joints) = self.jacobian(state, link, at);
+        let base = base.fixed_rows::<3>(0).tr_mul(force);
+        Whole {
+            moving: first(&base),
+            turning: last(&base),
+            joints: joints.fixed_rows::<3>(0).tr_mul(force),
+        }
     }
 
     /// How fast a point of a link moves (rows 0 to 2) and how fast that link turns (3 to 5), both in the axes of the room, for each way in

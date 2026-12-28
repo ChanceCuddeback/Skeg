@@ -94,6 +94,33 @@ impl<S: Real, const N: usize> Tree<S, N> {
         })
     }
 
+    /// Where a point of a link is, how fast it moves, and how that changes, all in the axes of the base.
+    pub(crate) fn speeding_point(
+        &self,
+        positions: &SVector<S, N>,
+        speeds: &SVector<S, N>,
+        accelerations: &SVector<S, N>,
+        link: usize,
+        at: &Vector3<S>,
+    ) -> [Vector3<S>; 3] {
+        let start = [*at, Vector3::zeros(), Vector3::zeros()];
+        self.down_from(link).fold(start, |point, i| {
+            let link = &self.links[i];
+            let frame = link.frame::<S>(positions[i]);
+            let along = |x: S| Vector3::new(S::zero(), S::zero(), x);
+            let (speed, change) = (along(speeds[i]), along(accelerations[i]));
+            let [place, speed, change] = match link.joint {
+                Joint::Hinge => carried(&point, &speed, &change),
+                Joint::Slider => [point[0], point[1] + speed, point[2] + change],
+            };
+            [
+                frame.turn * place + frame.place,
+                frame.turn * speed,
+                frame.turn * change,
+            ]
+        })
+    }
+
     /// How a link is turned: from its own axes to those of the base.
     ///
     /// # Panics
@@ -169,4 +196,20 @@ impl<S: Real, const N: usize> Tree<S, N> {
         let moving = speeds.dot(&(self.mass::<S>(positions) * speeds)) * real(0.5);
         [moving, mass * height]
     }
+}
+
+/// Where a point is, how it moves and how that changes, if all of that happens on something that turns at this speed, which changes like that.
+pub(crate) fn carried<S: Real>(
+    [place, speed, acceleration]: &[Vector3<S>; 3],
+    turning: &Vector3<S>,
+    change: &Vector3<S>,
+) -> [Vector3<S>; 3] {
+    let around = turning.cross(place);
+    // What moves outwards on something that turns gets faster twice: it comes to where all is faster, and its direction turns.
+    let sideways = turning.cross(&(speed + speed + around));
+    [
+        *place,
+        speed + around,
+        acceleration + change.cross(place) + sideways,
+    ]
 }
