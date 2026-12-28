@@ -124,19 +124,36 @@ Two things went wrong on the way. A base without mass gave accelerations of 1e17
   to 3.8 ms if something hit it, at 168 MHz. The goal was 1 ms, so we missed that. It is enough for 500 steps per second while it stands, but not after a hard bump.
 - **In MuJoCo, it stands.** The robot sways, lifts a leg, and takes shoves of 50 to 80 N for 0.1 s, with a controller in `f32` that runs 500 times per second. What the ground
   does to each foot is within 4 N of what the controller wanted.
-- **Friction is not a detail.** The same controller slides 11 cm if it believes in 0.5 where 0.6 is true. If it ignores friction, it falls. If it believes in 0.3, nothing slides.
+- **Friction is not a detail.** The same controller slides 12 cm if it believes in 0.5 where 0.6 is true. If it ignores friction, it falls. If it believes in 0.3, nothing slides.
 
 MuJoCo found a mistake that no other test had shown. Feet can push against each other without moving anything, and nearly nothing said how much. In `f32`, rounding decided that, and pushes
 jumped by up to 34 N from step to step. All accelerations were right, so the comparison with Clarabel was fine. Now small pushes count a bit more, there is a test for it, and
 pushes in `f32` are off by 0.04 N.
 
-What is still missing is a plan. The robot cannot take a step to catch itself, so a harder shove throws it over. And it is told when a foot touches the ground.
+## What came after part 3: steps
+
+- `Walk` decides when and where to step, from the point where the robot would come to rest. On an ideal stick that falls over, one step catches a shove, and it walks at exactly the speed that
+  you want. In MuJoCo, a robot with four legs trots ahead, to the side and round curves, and is as fast as it should within a few percent on flat ground.
+- **It survives twice as much.** Without steps, all shoves of up to 90 N, and none of 150 N. With steps, all of up to 210 N if it stands, and of up to 150 N if it trots. With noise, a delay, an
+  unknown load and rough ground, 179 of 180 with up to 150 N. (`python py/mujoco_legs.py --table`)
+- **250 steps per second are enough.** It survives as much as with 500. With 166, it does not. On the chip with 168 MHz, a step takes 2.0 ms typically and
+  4.0 ms at most. So usually that is enough, but the worst case leaves nothing to spare, and a real chip is a bit slower. For a robot, take a faster one.
+- `Squares` has limits with a price now, so that they give way if nobody can keep them. That is exact, too. `WholeBody` needs it for the ends of joints.
+
+Each fall in MuJoCo showed something, and most of that was not about steps:
+
+- The robot dropped although two feet stood, because height counted no more than the way to the side. Weights are per direction now.
+- A knee became straight and bent the wrong way, so joints have ends now.
+- A weak shove was worse than a strong one, because one foot landed on another. Feet keep apart now.
+- A foot slid off an edge and pushed against the air. It looks for the ground now.
+- Long steps are worse than short ones: the body hangs so far from its feet that friction cannot hold it.
 
 ## What to do next
 
-- **Taking steps:** where to put the feet, and when. `skeg-lab-optimal` already has the [simple model](../crates/skeg-lab-optimal/src/zmp.rs) for that, where the robot is a point at a constant
-  height. Together with `WholeBody`, that makes it trot, and catch itself.
-- **Part 4,** fast slopes. Plans for the whole robot need them.
+- **Part 4,** fast slopes. Plans for the whole robot need them, such as for a jump or a climb.
+- **Rougher ground:** where to step if some places are not possible, and slopes. So far, `Walk` expects the ground where the other feet are.
+- **What the robot knows about itself:** in all these runs, it knows its place and speed, up to some noise. A real one has to work that out from its gyroscope and its legs. `skeg::kalman` can do
+  that, and `Pose` and `State` already fit.
 
 If a real arm comes first: friction and the inertia of the motors, from measurements. `skeg-lab-optimal` can already
 [fit](../crates/skeg-lab-optimal/src/identify.rs) such numbers for two links.

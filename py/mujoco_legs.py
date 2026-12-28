@@ -116,22 +116,26 @@ HARD_SHOVES = [(1.0, 0.1, (0, 150, 0)), (5.0, 0.1, (-150, 0, 0)), (9.5, 0.1, (11
 
 
 def survives(job):
-    what, moment, force = job
-    run = simulate(0.3, 0.6, what, [(moment, 0.1, force)], moment + 2.5)
+    what, moment, force, more = job
+    run = simulate(0.3, 0.6, what, [(moment, 0.1, force)], moment + 2.5, **more)
     return run[-1, 0] > moment + 2.4 and run[-1, 3] > 0.27
 
 
 def table():
-    """How many of 15 shoves it survives: in five directions, at three moments."""
+    """How many shoves it survives: 15 each in five directions and at three moments, and 60 each in six directions while everything is hard."""
     from multiprocessing import Pool
     ways = [(1, 0), (-1, 0), (0, 1), (0, -1), (0.7071, 0.7071)]
     forces = range(60, 301, 30)
     with Pool() as pool:
         for name, what, moments in (("stands and may not step", "stand", (6.8, 6.9, 7.0)), ("stands and may step", "trot", (1.0, 1.1, 1.2)),
                                     ("trots", "trot", (4.0, 4.05, 4.1))):
-            jobs = [(what, moment, (force * x, force * y, 0)) for force in forces for moment in moments for x, y in ways]
+            jobs = [(what, moment, (force * x, force * y, 0), {}) for force in forces for moment in moments for x, y in ways]
             counts = np.array(pool.map(survives, jobs)).reshape(len(forces), -1).sum(axis=1)
             print(f"{name}: " + ", ".join(f"{force} N: {count}" for force, count in zip(forces, counts)))
+        ways = [(np.cos(a), np.sin(a)) for a in 0.3 + np.arange(6) * np.pi / 3]
+        for force in (90, 120, 150, 180):
+            jobs = [("trot", moment, (force * x, force * y, 0), HARD) for moment in np.linspace(1, 11.5, 10) for x, y in ways]
+            print(f"trots, and everything is hard: {force} N: {sum(pool.map(survives, jobs))} of {len(jobs)}")
 
 
 def record(answers, name, run, parts):
