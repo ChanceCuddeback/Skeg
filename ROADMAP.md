@@ -77,9 +77,28 @@ little to be safe.
   in the middle is small compared to each demand, but not compared to the difference between two actuators. If
   they differ by 1 %, it reaches 96 % of a demand that it could meet in full, and with 0.1 %, 56 %. `reached` says
   so, but `is_best` is true.
+- **One wrong reading sends a balanced pendulum once around, with an `Mpc` or an `Ilqr`.** It stood upright, and one
+  reading said 5 rad/s. The command for that reading hardly moved it. But the next plans started from the one for
+  the wrong state, and with right readings again, the pendulum fell, went around once, and stood after 41 to 48
+  steps of 0.05 s. With 100 rad/s, it took up to 74 steps and three turns. One that never got the reading did not
+  move. The docs say that a plan stays close to the last one, and name `suggest`, but nothing notices the case.
+- **A first plan can go the long way.** A pendulum that starts 0.3 rad from upright, with a motor that could push
+  it straight back, falls and comes up on the other side, with an `Mpc` and with an `Ilqr`. The first plan starts
+  from inputs of 0.
+- **A `Tree` takes a link that nothing resists, and then answers NaN.** A last link without mass, inertia and rotor,
+  such as a flange or the frame of a sensor, passes `Tree::new`. The mass matrix has no inverse then, and
+  `accelerations` is NaN for every joint.
+- **A `Region` takes any shape.** `Region::new` checks nothing. With a shape that is negative in some direction,
+  states that are as far away as you like count as inside.
 
 **What we add**
 
+- A planner that does not let one reading replace a good plan. For example, it also tries the plan from before
+  the last reading, or one that you name, and keeps the cheaper one, for the price of one more pass. And how far a
+  state is from where the last plan expected it, in the answer, so that the caller can refuse a reading.
+- A first plan that can come from a `Policy`, such as the LQR that holds the target.
+- `Tree::new` refuses a joint that moves nothing with any mass, or the docs say to join such a link to its parent.
+- `Region::new` refuses a shape that is not symmetric or is negative in some direction.
 - A lowest noise for each source of a `NoiseLearner`, and a way to notice a reading that does not change at all.
   The docs and the example use a gate, or it weighs far readings so that it does not need one.
 - An `Allocator` whose preference for the middle is small compared to what the actuators can really do together,
@@ -116,6 +135,10 @@ little to be safe.
 - With one reading in 200 far off, the squared error is at most twice what the filter claims, as the example is
   written.
 - For two actuators that differ by 0.1 %, a demand that can be met is met to 1 %, or `is_best` is false.
+- After one reading of 5 rad/s, a pendulum that stood upright stays within 0.05 rad, with an `Mpc` and an `Ilqr`.
+- From 0.3 rad, it comes back the short way.
+- A tree with a last link without mass is refused, or its accelerations are finite.
+- A region with a shape that is negative in some direction is refused.
 
 ## Step 2: evidence without hardware
 
