@@ -1,5 +1,7 @@
 # skeg-body, part 1: arms — implementation plan
 
+**Done.** What came of it is in [`docs/MULTIBODY.md`](../MULTIBODY.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** a crate that takes a list of links and joints and says how any robot arm moves, small and fast enough for a chip, and a thin wrapper around it for a UR5e, the robot that proves it.

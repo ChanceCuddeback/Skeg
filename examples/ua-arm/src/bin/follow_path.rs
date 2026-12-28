@@ -33,13 +33,12 @@ type Six = SVector<f64, 6>;
 const STEP: f64 = 0.002;
 const STIFFNESS: f64 = 400.0;
 
-/// The controllers, in the order of the list above.
+/// What a controller knows of the robot. If it knows the arm, that can also be the wrong one.
 #[derive(Clone, Copy, PartialEq)]
 enum Knows {
     Nothing,
     Gravity,
     Arm,
-    ArmWithLoad,
 }
 
 /// Joint positions for which the hand is at a place, starting from others that are close. Only the first three joints move. (Newton's method.)
@@ -105,7 +104,7 @@ fn draw(
         .map(|wanted| {
             let hand = robot.point::<f64>(&q, 5, &Vector3::zeros());
             let torques: Six = match knows {
-                Knows::Arm | Knows::ArmWithLoad => {
+                Knows::Arm => {
                     let joints = Joints {
                         positions: q.cast(),
                         speeds: v.cast(),
@@ -167,12 +166,7 @@ fn main() -> anyhow::Result<()> {
         ("springs, and gravity", &arm, &arm, Knows::Gravity),
         ("whole model", &arm, &arm, Knows::Arm),
         ("whole model, unknown load", &loaded, &arm, Knows::Arm),
-        (
-            "whole model, known load",
-            &loaded,
-            &loaded,
-            Knows::ArmWithLoad,
-        ),
+        ("whole model, known load", &loaded, &loaded, Knows::Arm),
     ];
     let gray = RGBColor(170, 170, 170);
     let side =
@@ -191,7 +185,8 @@ fn main() -> anyhow::Result<()> {
         .title("How far it is off")
         .x_label("time / s")
         .y_label("distance / mm")
-        .log_y(true);
+        .log_y(true)
+        .y_range(1e-3, 1e4);
     println!("The hand is off by at most:");
     for (i, (name, robot, believed, knows)) in runs.into_iter().enumerate() {
         let hands = draw(robot, believed, knows, &path);

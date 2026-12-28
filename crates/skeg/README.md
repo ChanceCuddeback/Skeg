@@ -28,7 +28,7 @@ Math for control and estimation that fits any system. Nothing in here is about o
 - **No sensors.** Not their drivers, units or calibration, and no filter that only works with one kind.
 - **No clock and no data flow.** That is what a middleware is for.
 
-A model starts in the project that needs it. If a second one wants it as well, it is time for a library of models.
+A model starts in the project that needs it. If a second one wants it as well, it is time for a library of models. For robots with joints, there is [`skeg-body`](../skeg-body).
 
 ## What is in it
 
