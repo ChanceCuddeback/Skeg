@@ -301,6 +301,7 @@ const TERRAINS: [(&str, Ground, f64); 7] = [
             friction: 0.2,
             sink: 0.01,
             slope: 3.0,
+            ..FIRM
         },
         0.14,
     ),

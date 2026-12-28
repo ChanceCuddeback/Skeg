@@ -29,6 +29,11 @@ const TRIM: f64 = 0.3;
 /// An error of the speed that is larger than this counts only like this, in m/s.
 const UNUSUAL: f64 = 0.1;
 
+/// At how many places it looks at the ground between a foot and its goal, minus 1.
+const LOOKS: usize = 8;
+/// Less than that above a straight line is not an edge, but a slope that somebody does not know exactly, in m.
+const BUMP: f64 = 0.01;
+
 /// How a robot walks.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Gait<S, const F: usize> {
@@ -287,7 +292,13 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
     }
 
     /// The next steps.
-    fn ahead(&self, now: &Now<S, F>, groups: &Groups<S, F>, group: usize, left: S) -> Option<Planned<S>> {
+    fn ahead(
+        &self,
+        now: &Now<S, F>,
+        groups: &Groups<S, F>,
+        group: usize,
+        left: S,
+    ) -> Option<Planned<S>> {
         Situation {
             center: now.center.xy(),
             rest: now.rest.xy(),
@@ -341,24 +352,22 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
         sum / (S::one() - share)
     }
 
-    /// Where the feet of a group should land, and how far that is from where they would have to, in m. 0 if they can get there.
-    fn landing(&self, now: &Now<S, F>, group: usize, left: S) -> ([Vector3<S>; F], S) {
+    /// Where the feet of a group should land.
+    fn landing(&self, now: &Now<S, F>, group: usize, left: S) -> Landing<S, F> {
         if let Some(groups) = &self.plan
             && let Some(planned) = self.ahead(now, groups, group, left)
         {
             let support = middle(&now.places, |f| self.gait.groups[f] != group);
-            let middle = groups.homes[group];
-            let goals = self.homes.map(|home| {
-                let place = planned.places[0] + (now.turned * level(&(home - Vector3::new(middle.x, middle.y, S::zero())))).xy();
-                Vector3::new(place.x, place.y, support.z)
-            });
-            let miss = match knob("MISS", 0.0) as u32 { 0 => planned.off, 1 => planned.effort, 2 => {
-                let next = self.next(group);
-                let growth = now.fall.growth(self.gait.seconds);
-                let rest = support + (now.rest - support) * now.fall.growth(left);
-                let goal = rest - now.fall.short(&now.moving, self.gait.seconds) - now.turned * self.sway(next, growth);
-                (goal.xy() - planned.places[0]).norm() }, _ => S::zero() };
-            return (goals, miss);
+            let place = planned.places[0].push(support.z);
+            let its = middle(&self.homes, |f| self.gait.groups[f] == group);
+            return Landing {
+                goals: self
+                    .homes
+                    .map(|home| place + now.turned * level(&(home - its))),
+                // What is left after all steps, not after the first one: often, the next ones can still do what this one cannot.
+                miss: planned.off,
+                effort: planned.effort,
+            };
         }
         let Now {
             fall,
@@ -410,7 +419,11 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
                 }
             }
         }
-        (goals, miss)
+        Landing {
+            goals,
+            miss,
+            effort: miss,
+        }
     }
 
     /// Whether two points are on the same foot.
@@ -422,6 +435,25 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
     fn foot(&self, places: &[Vector3<S>; F], point: usize) -> Vector3<S> {
         middle(places, |f| self.is_together(point, f))
     }
+}
+
+/// Where feet should land.
+struct Landing<S, const F: usize> {
+    /// For each one, if it is one of those that step.
+    goals: [Vector3<S>; F],
+    /// How far that is from where they would have to, in m. 0 if they can get there.
+    miss: S,
+    /// How bad it is to begin with these feet, in m.
+    effort: S,
+}
+
+/// Something between a foot and its goal that is higher than both, or than a slope between them, such as the edge of a stair.
+#[derive(Clone, Copy)]
+struct Edge<S> {
+    /// How high it is, in the axes of the room.
+    height: S,
+    /// How far the foot can go before it is there, in m.
+    room: S,
 }
 
 /// Where a robot is and how it falls, seen from above.
@@ -586,12 +618,12 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
             } else {
                 // From rest, any group may go first.
                 let mut group = next;
-                let mut miss = self.landing(&now, next, seconds).1;
+                let mut effort = self.landing(&now, next, seconds).effort;
                 if memory.since.is_none() {
                     for other in 0..self.count() {
-                        let its = self.landing(&now, other, seconds).1;
-                        if its < miss - self.gait.calm {
-                            (group, miss) = (other, its);
+                        let its = self.landing(&now, other, seconds).effort;
+                        if its < effort - self.gait.calm {
+                            (group, effort) = (other, its);
                         }
                     }
                 }
@@ -651,7 +683,7 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
                         memory.group,
                         left(&memory, since),
                     )
-                    .1
+                    .miss
                     > self.gait.calm
             {
                 memory.seconds -= seconds * part;
@@ -661,16 +693,22 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
         let now = now(&memory, left);
         let support = middle(&places, |f| carries(&memory, f));
         if let Some(since) = memory.since {
-            let (mut goals, _) = self.landing(&now, memory.group, left);
+            let mut goals = self.landing(&now, memory.group, left).goals;
+            // If somebody knows a better place close to a goal, all points of that foot should move there together, and that belongs here. The heights come after that.
             let off = offset(ground, &places, |f| carries(&memory, f));
-            for goal in &mut goals {
-                goal.z = ground
-                    .spot(&goal.xy())
-                    .map_or(goal.z, |spot| spot.height + off);
-            }
+            let height = |place: &Vector3<S>| Some(ground.spot(&place.xy())?.height + off);
+            goals = self.laid(&goals, ground, height);
             for (f, step) in steps.iter_mut().enumerate() {
                 if !memory.landed[f] {
-                    *step = Step::Swings(self.swing(&feet[f], &goals[f], since, memory.seconds));
+                    let edge = (0..F)
+                        .filter(|other| self.is_together(f, *other))
+                        .filter_map(|other| edge(height, &places[other], &goals[other]))
+                        .reduce(|a, b| Edge {
+                            height: FloatCore::max(a.height, b.height),
+                            room: FloatCore::min(a.room, b.room),
+                        });
+                    *step =
+                        Step::Swings(self.swing(&feet[f], &goals[f], edge, since, memory.seconds));
                 }
             }
             // When this step began, this is where the point of rest should have been, and so it should be here now.
@@ -766,6 +804,30 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
         slope
     }
 
+    /// Lays each foot onto the ground, where somebody knows it. A flat foot turns with the ground in its middle, and rests on what is highest below it. So it stays flat on the edge of a stair.
+    fn laid(
+        &self,
+        goals: &[Vector3<S>; F],
+        ground: &impl Terrain<S>,
+        height: impl Fn(&Vector3<S>) -> Option<S>,
+    ) -> [Vector3<S>; F] {
+        core::array::from_fn(|f| {
+            let middle = self.foot(goals, f);
+            let up = ground
+                .spot(&middle.xy())
+                .map_or_else(Vector3::z, |spot| spot.up);
+            // How high each point is above the middle, if the foot lies on the ground.
+            let above = |point: &Vector3<S>| -level(&(point - middle)).dot(&up) / up.z;
+            let highest = (0..F)
+                .filter(|other| self.is_together(f, *other))
+                .filter_map(|other| Some(height(&goals[other])? - above(&goals[other])))
+                .reduce(FloatCore::max);
+            let mut goal = goals[f];
+            goal.z = highest.map_or(goal.z, |highest| highest + above(&goal));
+            goal
+        })
+    }
+
     /// How a foot speeds up on its way to a goal on the ground.
     ///
     /// In each direction, that is what brings it there in time and at rest with the least effort, from wherever it is. So it needs no path that it has to stay on, and
@@ -774,6 +836,7 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
         &self,
         (place, speed): &(Vector3<S>, Vector3<S>),
         goal: &Vector3<S>,
+        edge: Option<Edge<S>>,
         since: S,
         seconds: S,
     ) -> Vector3<S> {
@@ -784,8 +847,21 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
         };
         let left = seconds - since;
         let half = seconds * real(0.5);
+        let (mut goal, mut top) = (*goal, goal.z + self.gait.lift);
+        if let Some(edge) = edge {
+            top = FloatCore::max(top, edge.height + self.gait.lift);
+            if place.z < edge.height {
+                // First up, and then over it.
+                let way = level(&(goal - place));
+                let there = place + no_longer(&way, FloatCore::max(edge.room, S::zero()));
+                (goal.x, goal.y) = (there.x, there.y);
+            }
+        }
         let up = if since < half {
-            gentle(goal.z + self.gait.lift, place.z, speed.z, left - half)
+            gentle(top, place.z, speed.z, left - half)
+        } else if edge.is_some() && left > least {
+            // It is still not beyond it.
+            gentle(top, place.z, speed.z, left)
         } else if left > S::zero() {
             gentle(goal.z, place.z, speed.z, left)
         } else {
@@ -811,6 +887,33 @@ fn middle<S: Real, const F: usize>(
         count += S::one();
     }
     sum / count
+}
+
+/// What is in the way of a foot, if somebody knows.
+fn edge<S: Real>(
+    height: impl Fn(&Vector3<S>) -> Option<S>,
+    from: &Vector3<S>,
+    to: &Vector3<S>,
+) -> Option<Edge<S>> {
+    let way = level(&(to - from));
+    let begins = height(from)?;
+    let mut found: Option<Edge<S>> = None;
+    for i in 1..LOOKS {
+        let part = real::<S>(i as f64 / LOOKS as f64);
+        let Some(its) = height(&(from + way * part)) else {
+            continue;
+        };
+        let line = begins + (to.z - begins) * part;
+        if its > line + real(BUMP) && found.is_none_or(|edge| its > edge.height) {
+            // It is somewhere after the last place that it looked at.
+            let before = way.norm() * (part - real(1.0 / LOOKS as f64));
+            found = Some(Edge {
+                height: its,
+                room: before,
+            });
+        }
+    }
+    found
 }
 
 /// How much higher the feet that stand are than somebody says. What nobody knows does not count.
@@ -978,6 +1081,3 @@ mod tests {
         assert!(((after - before) - wish).norm() < 1e-4, "{before} {after}");
     }
 }
-
-extern crate std;
-pub fn knob(name: &str, or: f64) -> f64 { std::env::var(name).map_or(or, |x| x.parse().unwrap()) }

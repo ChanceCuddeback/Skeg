@@ -16,7 +16,7 @@ fn var(name: &str, or: f64) -> f64 {
 fn why() {
     let ground = Ground {
         slope: var("SLOPE", 10.0),
-        friction: var("FRICTION", 0.6),
+        friction: var("FRICTION", 0.6), stairs: [var("RISE", 0.0), var("DEEP", 10.0)],
         ..FIRM
     };
     let believes = var("BELIEVES", 0.4);
@@ -28,12 +28,21 @@ fn why() {
     let (control, limbs) = (g1::control::<f32>(believes), g1::limbs::<f32>());
     let mut start: State<f64, 29> = g1::standing();
     let mut walk: Walk<f32, 29, 8> = g1::walk();
-    if var("PLAN", 0.0) > 0.0 { walk = walk.with_plan(); }
+    if var("PLAN", 0.0) > 0.0 {
+        walk = walk.with_plan();
+    }
     let control = if var("ANKLE", 0.0) > 0.0 {
         let mut ends = g1::PARTS.map(|part| part.ends);
-        for i in [5, 11] { ends[i] = [-var("ANKLE", 0.0), var("ANKLE", 0.0)]; }
-        control.with_ends(skeg::nalgebra::SVector::from_fn(|i, _| ends[i][0] as f32), skeg::nalgebra::SVector::from_fn(|i, _| ends[i][1] as f32))
-    } else { control };
+        for i in [5, 11] {
+            ends[i] = [-var("ANKLE", 0.0), var("ANKLE", 0.0)];
+        }
+        control.with_ends(
+            skeg::nalgebra::SVector::from_fn(|i, _| ends[i][0] as f32),
+            skeg::nalgebra::SVector::from_fn(|i, _| ends[i][1] as f32),
+        )
+    } else {
+        control
+    };
     let (push, way, from) = (var("PUSH", 0.0), var("WAY", 0.0), var("FROM", 5.0));
     // Somewhere on the slope if it starts there.
     let heading = var("HEADING", 0.0);
@@ -143,7 +152,14 @@ fn why() {
         }
         let _ = matches!(aim.feet[0], Step::Stands(_));
         let is_pushed = time >= from && time < from + 0.1;
-        world.step(&effort.torques, &if is_pushed { Vector3::new(way.cos(), way.sin(), 0.0) * push } else { Vector3::zeros() });
+        world.step(
+            &effort.torques,
+            &if is_pushed {
+                Vector3::new(way.cos(), way.sin(), 0.0) * push
+            } else {
+                Vector3::zeros()
+            },
+        );
         let pose = &world.state.pose;
         if pose.place.z - ground.height(pose.place.x) < 0.75 * g1::standing::<f64>().pose.place.z
             || (pose.turn * Vector3::z()).z < 0.8

@@ -2,7 +2,7 @@
 
 use num_traits::float::FloatCore;
 use skeg::{
-    nalgebra::{ComplexField, RealField, Rotation2, SMatrix, SVector, Vector2, Vector3},
+    nalgebra::{ComplexField, Rotation2, SMatrix, SVector, Vector2, Vector3},
     optimize::squares::Squares,
     real::{Real, real},
 };
@@ -172,9 +172,7 @@ impl<S: Real, const F: usize> Situation<'_, S, F> {
         let calms = calms.and(-S::one(), carrier);
         let half = real::<S>(0.5);
         [
-            carrier
-                .and(half * growth, &away)
-                .and(half / growth, &calms),
+            carrier.and(half * growth, &away).and(half / growth, &calms),
             carrier.and(growth, &away),
         ]
     }
@@ -389,7 +387,11 @@ mod tests {
             .unwrap();
             let mut check = |x: S, expected: S| {
                 let off = nalgebra_f64(x - expected).abs();
-                worst = if off.is_nan() { f64::NAN } else { worst.max(off) };
+                worst = if off.is_nan() {
+                    f64::NAN
+                } else {
+                    worst.max(off)
+                };
             };
             for (i, place) in planned.places.iter().enumerate() {
                 let expected = two("steps", i) - origin;
