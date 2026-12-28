@@ -6,8 +6,8 @@ use core::f64::consts::PI;
 
 use floor::{FIRM, Ground, STEP, World};
 use skeg::{
-    Elapsed,
-    nalgebra::{Vector2, Vector3},
+    Controller, Elapsed,
+    nalgebra::{UnitQuaternion, Vector2, Vector3},
 };
 use skeg_body::{Aim, Effort, Floating, Foot, Seen, Spot, State, Terrain, Walk, Wish};
 use ua_legs::{four_legs, g1};
@@ -203,4 +203,78 @@ fn a_humanoid_that_plans_catches_itself() {
         good += u32::from(place.is_ok());
     }
     assert!(good >= 12, "{good} of 16");
+}
+
+/// Ground that rises by so much for each m along both axes of the room.
+struct Plane(Vector2<f64>);
+
+impl Terrain<f64> for Plane {
+    fn spot(&self, place: &Vector2<f64>) -> Option<Spot<f64>> {
+        Some(Spot {
+            height: self.0.dot(place),
+            up: Vector3::new(-self.0.x, -self.0.y, 1.0).normalize(),
+        })
+    }
+}
+
+/// It stands with its feet a bit behind it. Its height is just right for a slope of some steepness, so it should not go up or down there, but only along the slope.
+#[test]
+fn a_body_moves_along_the_slope() {
+    let robot = four_legs::robot();
+    let home = four_legs::standing::<f64>();
+    let mut state = home;
+    for leg in 0..4 {
+        state.positions[3 * leg + 1] -= 0.15;
+        state.positions[3 * leg + 2] += 0.2;
+    }
+    state.pose.turn = UnitQuaternion::from_scaled_axis(Vector3::z() * 0.5);
+    let feet = four_legs::feet::<f64>(1.0);
+    let support = |state: &State<f64, 12>| {
+        let places = feet.map(|foot| robot.point(state, foot.link, &foot.at));
+        places.iter().sum::<Vector3<f64>>() / 4.0
+    };
+    let center = robot.center_of_mass(&state);
+    let usual = robot.center_of_mass(&home) - support(&home);
+    let off = center - support(&state);
+    let ahead = state.pose.turn * Vector3::x();
+    let turned = state.pose.turn * usual;
+    // Legs that reach far to one side would have to be longer, so it goes down a bit, as on an arc.
+    let height = home.pose.place.z - support(&home).z;
+    let arc = (off - turned).xy().norm_squared() / (2.0 * height);
+    let base = state.pose.place - support(&state);
+    let steep = (base.z - height + arc) / base.dot(&ahead);
+    assert!(steep.abs() > 0.1, "{steep}");
+    let across = Vector3::new(-ahead.y, ahead.x, 0.0) * 0.05;
+    let slope = (ahead * steep + across).xy();
+
+    let mut aim = |speed: f64| {
+        state.speeds.moving = ahead * speed;
+        state.speeds.moving.z = slope.dot(&state.speeds.moving.xy());
+        let seen = Seen {
+            state,
+            touching: [true; 4],
+            wish: Wish {
+                moving: Vector2::zeros(),
+                turning: 0.0,
+            },
+        };
+        let mut walk = four_legs::walk::<f64>();
+        let aim = walk
+            .step_on(&seen, &Plane(slope), Elapsed::seconds(0.002))
+            .unwrap();
+        assert!(walk.state().since.is_none(), "it stands");
+        aim.accelerations.moving
+    };
+    for speed in [0.0, 0.03, -0.03] {
+        let moving = aim(speed);
+        println!("{moving}");
+        assert!(moving.xy().norm() > 0.1);
+        assert!((moving.z - slope.dot(&moving.xy())).abs() < 1e-9);
+    }
+    // How hard it gets pulled back says how fast it thinks that it falls, and so how high it thinks that it is above the slope.
+    let stiffness = f64::from(four_legs::walk::<f32>().gait().stiffness);
+    let rate = aim(0.0).xy().norm() / (off.xy().norm() * stiffness.sqrt());
+    let above = off.z - slope.dot(&off.xy());
+    println!("{} m above the slope, {} m above its feet", above, off.z);
+    assert!((9.81 / (rate * rate) - above).abs() < 1e-9);
 }

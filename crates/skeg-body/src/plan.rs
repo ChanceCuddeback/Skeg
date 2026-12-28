@@ -98,8 +98,6 @@ pub struct Planned<S> {
     pub places: [Vector2<S>; STEPS],
     /// How far it is from where it should be after that, in m, so that it could go on forever.
     pub off: S,
-    /// How far all of it is from what it usually does, in m.
-    pub effort: S,
 }
 
 /// Some fixed place and a part of each step: a number in proportion to the unknowns, for both axes.
@@ -274,14 +272,9 @@ impl<S: Real, const F: usize> Situation<'_, S, F> {
             }
         }
         let x = problem.solve_in_place()?.x;
-        let effort = wanted
-            .iter()
-            .map(|(sum, weight)| (sum.value(&x) * *weight).norm_squared())
-            .fold(S::zero(), |sum, x| sum + x);
         Some(Planned {
             places: core::array::from_fn(|i| Vector2::new(x[2 * i], x[2 * i + 1])),
             off: off.value(&x).norm(),
-            effort: ComplexField::sqrt(effort),
         })
     }
 }
@@ -327,7 +320,7 @@ mod tests {
 
     const CASES: usize = 60;
 
-    /// The largest error of where to step, of what is off at the end and of the effort, compared to `py/steps_reference.py`: `SciPy` and Clarabel.
+    /// The largest error of where to step and of what is off at the end, compared to `py/steps_reference.py`: `SciPy` and Clarabel.
     fn largest_error<S: Real>() -> f64 {
         let text = include_str!("../tests/reference/steps.txt");
         let lines = text.lines().filter(|line| !line.starts_with('#'));
@@ -400,7 +393,6 @@ mod tests {
                 check(place.y, expected.y);
             }
             check(planned.off, one("off"));
-            check(planned.effort, one("effort"));
         }
         worst
     }

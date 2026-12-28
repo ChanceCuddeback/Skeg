@@ -129,12 +129,15 @@ pub struct WalkState<S, const F: usize> {
 /// - To go somewhere, it steps a bit short of that point, so that it goes on falling just as fast as you want.
 /// - If its legs are side by side, it steps a bit to the outside of that point, so that it falls back to the other foot. How far follows from where the feet of all groups are, so
 ///   that works for any [`Gait`], whether it is a trot, a pace, or two legs.
+/// - With [`with_plan`](Self::with_plan), it looks for the best next three steps together instead (model predictive control). As long as nothing is in the way, that is almost the same.
+///   But if a leg cannot reach far enough, or would hit the other one, the steps after that make up for it.
 /// - It pushes with the part of its feet that is closest to where it would like to push. A flat foot can shift that a bit, and the tip of a leg cannot.
 ///
 /// # What it cannot do
 ///
-/// - **Rough ground.** It expects the ground at the height of the feet that stand. A few cm more or less are fine, because a foot waits until it touches the
-///   ground.
+/// - **Ground that nobody told it about.** Then, it expects the ground at the height of the feet that stand. A few cm more or less are fine, because a foot waits until it touches the
+///   ground. If a [`Terrain`] knows more, use [`step_on`](Self::step_on): the body goes along the slope, and feet turn with the ground and go over edges.
+/// - **Choosing good places.** It steps onto the edge of a stair or into a hole if that is where it has to step.
 /// - **Running.** Some feet are always on the ground.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Walk<S: Scalar, const N: usize, const F: usize> {
@@ -232,7 +235,7 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
         }
     }
 
-    /// It plans its next three steps together, instead of only the next one.
+    /// It plans its next three steps together, instead of only the next one. That helps a humanoid after hard shoves, and takes about twice as long.
     #[must_use]
     pub fn with_plan(mut self) -> Self {
         let groups = &self.gait.groups;
@@ -366,7 +369,6 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
                     .map(|home| place + now.turned * level(&(home - its))),
                 // What is left after all steps, not after the first one: often, the next ones can still do what this one cannot.
                 miss: planned.off,
-                effort: planned.effort,
             };
         }
         let Now {
@@ -419,11 +421,7 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
                 }
             }
         }
-        Landing {
-            goals,
-            miss,
-            effort: miss,
-        }
+        Landing { goals, miss }
     }
 
     /// Whether two points are on the same foot.
@@ -443,17 +441,6 @@ struct Landing<S, const F: usize> {
     goals: [Vector3<S>; F],
     /// How far that is from where they would have to, in m. 0 if they can get there.
     miss: S,
-    /// How bad it is to begin with these feet, in m.
-    effort: S,
-}
-
-/// Something between a foot and its goal that is higher than both, or than a slope between them, such as the edge of a stair.
-#[derive(Clone, Copy)]
-struct Edge<S> {
-    /// How high it is, in the axes of the room.
-    height: S,
-    /// How far the foot can go before it is there, in m.
-    room: S,
 }
 
 /// Where a robot is and how it falls, seen from above.
@@ -618,12 +605,12 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
             } else {
                 // From rest, any group may go first.
                 let mut group = next;
-                let mut effort = self.landing(&now, next, seconds).effort;
+                let mut miss = self.landing(&now, next, seconds).miss;
                 if memory.since.is_none() {
                     for other in 0..self.count() {
-                        let its = self.landing(&now, other, seconds).effort;
-                        if its < effort - self.gait.calm {
-                            (group, effort) = (other, its);
+                        let its = self.landing(&now, other, seconds).miss;
+                        if its < miss - self.gait.calm {
+                            (group, miss) = (other, its);
                         }
                     }
                 }
@@ -699,12 +686,14 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
                     let edge = (0..F)
                         .filter(|other| self.is_together(f, *other))
                         .filter_map(|other| edge(height, &places[other], &goals[other]))
-                        .reduce(|a, b| Edge {
-                            height: FloatCore::max(a.height, b.height),
-                            room: FloatCore::min(a.room, b.room),
-                        });
-                    *step =
-                        Step::Swings(self.swing(&feet[f], &goals[f], edge, since, memory.seconds));
+                        .reduce(FloatCore::max);
+                    *step = Step::Swings(swing(
+                        &feet[f],
+                        &goals[f],
+                        edge,
+                        self.gait.lift,
+                        [since, memory.seconds],
+                    ));
                 }
             }
             // When this step began, this is where the point of rest should have been, and so it should be here now.
@@ -823,53 +812,43 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
             goal
         })
     }
+}
 
-    /// How a foot speeds up on its way to a goal on the ground.
-    ///
-    /// In each direction, that is what brings it there in time and at rest with the least effort, from wherever it is. So it needs no path that it has to stay on, and
-    /// the goal may move.
-    fn swing(
-        &self,
-        (place, speed): &(Vector3<S>, Vector3<S>),
-        goal: &Vector3<S>,
-        edge: Option<Edge<S>>,
-        since: S,
-        seconds: S,
-    ) -> Vector3<S> {
-        let least = real(LEAST);
-        let gentle = |goal: S, place: S, speed: S, left: S| {
-            let left = FloatCore::max(left, least);
-            ((goal - place) * real(6.0) / left - speed * real(4.0)) / left
-        };
-        let left = seconds - since;
-        let half = seconds * real(0.5);
-        let (mut goal, mut top) = (*goal, goal.z + self.gait.lift);
-        if let Some(edge) = edge {
-            top = FloatCore::max(top, edge.height + self.gait.lift);
-            if place.z < edge.height {
-                // First up, and then over it.
-                let way = level(&(goal - place));
-                let there = place + no_longer(&way, FloatCore::max(edge.room, S::zero()));
-                (goal.x, goal.y) = (there.x, there.y);
-            }
-        }
-        let up = if since < half {
-            gentle(top, place.z, speed.z, left - half)
-        } else if edge.is_some() && left > least {
-            // It is still not beyond it.
-            gentle(top, place.z, speed.z, left)
-        } else if left > S::zero() {
-            gentle(goal.z, place.z, speed.z, left)
-        } else {
-            // There should be some ground here. If there is, it presses harder and harder, until somebody notices.
-            (-real::<S>(SEEK) * (S::one() - left / least) - speed.z) / least
-        };
-        Vector3::new(
-            gentle(goal.x, place.x, speed.x, left),
-            gentle(goal.y, place.y, speed.y, left),
-            up,
-        )
-    }
+/// How a foot speeds up on its way to a goal on the ground.
+///
+/// In each direction, that is what brings it there in time and at rest with the least effort, from wherever it is. So it needs no path that it has to stay on, and
+/// the goal may move.
+fn swing<S: Real>(
+    (place, speed): &(Vector3<S>, Vector3<S>),
+    goal: &Vector3<S>,
+    edge: Option<S>,
+    lift: S,
+    [since, seconds]: [S; 2],
+) -> Vector3<S> {
+    let least = real(LEAST);
+    let gentle = |goal: S, place: S, speed: S, left: S| {
+        let left = FloatCore::max(left, least);
+        ((goal - place) * real(6.0) / left - speed * real(4.0)) / left
+    };
+    let left = seconds - since;
+    let half = seconds * real(0.5);
+    // Over what is in its way, and not down before it is beyond that.
+    let top = FloatCore::max(goal.z, edge.unwrap_or(goal.z)) + lift;
+    let up = if since < half {
+        gentle(top, place.z, speed.z, left - half)
+    } else if edge.is_some() && left > least {
+        gentle(top, place.z, speed.z, left)
+    } else if left > S::zero() {
+        gentle(goal.z, place.z, speed.z, left)
+    } else {
+        // There should be some ground here. If there is, it presses harder and harder, until somebody notices.
+        (-real::<S>(SEEK) * (S::one() - left / least) - speed.z) / least
+    };
+    Vector3::new(
+        gentle(goal.x, place.x, speed.x, left),
+        gentle(goal.y, place.y, speed.y, left),
+        up,
+    )
 }
 
 /// The middle of some of them.
@@ -885,31 +864,20 @@ fn middle<S: Real, const F: usize>(
     sum / count
 }
 
-/// What is in the way of a foot, if somebody knows.
+/// How high the ground is where it is in the way of a foot, if somebody knows: between the foot and its goal, and higher than a slope from one to the other, such as the edge of a stair.
 fn edge<S: Real>(
     height: impl Fn(&Vector3<S>) -> Option<S>,
     from: &Vector3<S>,
     to: &Vector3<S>,
-) -> Option<Edge<S>> {
-    let way = level(&(to - from));
+) -> Option<S> {
     let begins = height(from)?;
-    let mut found: Option<Edge<S>> = None;
-    for i in 1..LOOKS {
-        let part = real::<S>(i as f64 / LOOKS as f64);
-        let Some(its) = height(&(from + way * part)) else {
-            continue;
-        };
-        let line = begins + (to.z - begins) * part;
-        if its > line + real(BUMP) && found.is_none_or(|edge| its > edge.height) {
-            // It is somewhere after the last place that it looked at.
-            let before = way.norm() * (part - real(1.0 / LOOKS as f64));
-            found = Some(Edge {
-                height: its,
-                room: before,
-            });
-        }
-    }
-    found
+    (1..LOOKS)
+        .filter_map(|i| {
+            let part = real::<S>(i as f64 / LOOKS as f64);
+            let its = height(&(from + (to - from) * part))?;
+            (its > begins + (to.z - begins) * part + real(BUMP)).then_some(its)
+        })
+        .reduce(FloatCore::max)
 }
 
 /// How much higher the feet that stand are than somebody says. What nobody knows does not count.
@@ -1007,6 +975,40 @@ mod tests {
             away -= goal;
         }
         (away, speed, went)
+    }
+
+    /// Lets a foot go by 0.3 m in 0.3 s over some ground, with 5 cm to spare. Says how close to the ground it came on the way, from 2 cm after the start to 2 cm before the end, and where it ended.
+    fn swung(height: impl Fn(f64) -> f64) -> (f64, Vector3<f64>) {
+        let goal = Vector3::new(0.3, 0.0, height(0.3));
+        let (mut place, mut speed) = (Vector3::new(0.0, 0.0, height(0.0)), Vector3::zeros());
+        let (dt, mut least) = (0.001, f64::INFINITY);
+        for i in 0..300 {
+            let edge = edge(|place| Some(height(place.x)), &place, &goal);
+            let time = f64::from(i) * dt;
+            speed += swing(&(place, speed), &goal, edge, 0.05, [time, 0.3]) * dt;
+            place += speed * dt;
+            if place.x > 0.02 && place.x < 0.28 {
+                least = least.min(place.z - height(place.x));
+            }
+        }
+        (least, place)
+    }
+
+    #[test]
+    fn a_foot_clears_edges() {
+        // Level ground, slopes, and stairs up and down with their edges somewhere on the way.
+        for steep in [0.0, 0.2, -0.2] {
+            let (least, end) = swung(|x| x * steep);
+            assert!(least > 0.0 && (end.z - 0.3 * steep).abs() < 0.005, "{end}");
+        }
+        for (rise, at) in [(0.1, 0.15), (0.1, 0.2), (-0.1, 0.1), (-0.1, 0.2)] {
+            let (least, end) = swung(|x| if x > at { rise } else { 0.0 });
+            assert!(least > 0.0, "{rise} m at {at} m: {least} m");
+            assert!(
+                (end.x - 0.3).abs() < 0.005 && (end.z - rise).abs() < 0.02,
+                "{end}"
+            );
+        }
     }
 
     #[test]

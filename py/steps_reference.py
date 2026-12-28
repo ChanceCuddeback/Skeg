@@ -82,7 +82,7 @@ def best(case):
     assert str(solution.status) == "Solved", solution.status
     x = np.array(solution.x)[:size]
     shape, end, limits = at(x)
-    return x, np.linalg.norm(end), np.linalg.norm(np.r_[shape, LAST * end]), limits
+    return x, np.linalg.norm(end), limits
 
 
 answers, kept, held, beyond = Answers("steps", __file__, crate="skeg-body"), {}, 0, 0
@@ -103,9 +103,9 @@ for number in range(CASES):
         center=center, rest=center + rng.normal(size=2) * trouble, rate=rng.uniform(3, 6), group=int(rng.integers(count)), left=rng.uniform(0, 1) * seconds, seconds=seconds, count=count,
         sizes=rng.integers(1, 5, size=GROUPS), homes=homes, places=center + homes + rng.normal(size=homes.shape) * trouble / 2, heading=rng.uniform(-3, 3), turning=rng.uniform(-1, 1),
         moving=rng.normal(size=2) * 0.3, reach=rng.uniform(0.1, 0.4, size=2), pairs=pairs)
-    x, off, effort, limits = best(case)
+    x, off, limits = best(case)
     held, beyond = held + np.sum(np.abs(limits) < 1e-6), beyond + np.sum(limits < -1e-6)
-    for name, value in dict(case, steps=x, off=off, effort=effort).items():
+    for name, value in dict(case, steps=x, off=off).items():
         kept.setdefault(name, []).append(np.ravel(value))
 print(f"{held} limits hold a step back, and {beyond} give way")
 answers.update({name: np.array(value) for name, value in kept.items()})
