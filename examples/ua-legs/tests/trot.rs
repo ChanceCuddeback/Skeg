@@ -1,37 +1,14 @@
 //! The robot with four legs takes steps, on a simple floor of springs. (`MuJoCo` has a better one, but that does not run here.)
 
+mod floor;
+
+use floor::{STEP, World};
 use skeg::{
     Controller, Elapsed,
     nalgebra::{Quaternion, SVector, UnitQuaternion, Vector2, Vector3},
 };
-use skeg_body::{Effort, Felt, Joints, Seen, Sense, State, Step, Whole, Wish};
+use skeg_body::{Effort, Felt, Joints, Seen, Sense, State, Step, Wish};
 use ua_legs::four_legs::{control, feet, robot, sense, standing, walk};
-
-const STEP: f64 = 0.002;
-const PARTS: u32 = 4;
-
-/// What the floor does to a foot: a spring and a damper up, and friction that holds it where it came down as long as it can. `hold` is where that is.
-fn floor(
-    place: &Vector3<f64>,
-    speed: &Vector3<f64>,
-    hold: &mut Option<Vector3<f64>>,
-) -> Vector3<f64> {
-    if place.z >= 0.0 {
-        *hold = None;
-        return Vector3::zeros();
-    }
-    let up = (-place.z * 2e4 - speed.z * 200.0).max(0.0);
-    let from = hold.get_or_insert(*place);
-    let mut aside = (*from - place) * 2e4 - speed * 200.0;
-    aside.z = 0.0;
-    let most = 0.6 * up;
-    if aside.norm() > most {
-        // It slides, and holds from here.
-        aside *= most / aside.norm();
-        *from = place + (aside + speed * 200.0) / 2e4;
-    }
-    aside + Vector3::z() * up
-}
 
 struct Run {
     states: Vec<State<f64, 12>>,
@@ -126,13 +103,13 @@ fn run(seconds: f64, wish: impl Fn(f64) -> Wish<f64>, shove: (f64, Vector3<f64>)
 }
 
 fn run_from(
-    mut state: State<f64, 12>,
+    state: State<f64, 12>,
     seconds: f64,
     wish: impl Fn(f64) -> Wish<f64>,
     shove: (f64, Vector3<f64>),
     mut sensors: Option<Sensors>,
 ) -> Run {
-    let (robot, feet) = (robot(), feet::<f64>(1.0));
+    let mut world = World::new(robot(), feet(1.0), state);
     let (control, mut walk) = (control::<f32>(0.3), walk::<f32>());
     let mut all = Run {
         states: Vec::new(),
@@ -140,22 +117,16 @@ fn run_from(
         narrowest: f64::INFINITY,
         thought: Vec::new(),
     };
-    let mut holds = [None; 4];
     for k in 0..(seconds / STEP) as u32 {
         let time = f64::from(k) * STEP;
-        let mut pushes = |state: &State<f64, 12>| -> [Vector3<f64>; 4] {
-            core::array::from_fn(|f| {
-                let (place, speed) = robot.moving_point(state, feet[f].link, &feet[f].at);
-                floor(&place, &speed, &mut holds[f])
-            })
-        };
-        let touching = pushes(&state).map(|push| push.z > 1.0);
+        let touching = world.touching();
         all.in_air += usize::from(k > 50 && touching.contains(&false));
         let Wish { moving, turning } = wish(time);
         let seen = Seen {
-            state: sensors
-                .as_mut()
-                .map_or_else(|| state.cast(), |sensors| sensors.thinks(&state, touching)),
+            state: sensors.as_mut().map_or_else(
+                || world.state.cast(),
+                |sensors| sensors.thinks(&world.state, touching),
+            ),
             touching,
             wish: Wish {
                 moving: moving.cast(),
@@ -164,27 +135,18 @@ fn run_from(
         };
         let aim = walk.step(&seen, Elapsed::seconds(STEP as f32)).unwrap();
         let Effort { torques, .. } = control.step(&seen.state, &aim).unwrap();
-        for _ in 0..PARTS {
-            let mut forces = Whole {
-                joints: torques.cast::<f64>(),
-                ..Whole::zeros()
-            };
-            for (foot, push) in feet.iter().zip(pushes(&state)) {
-                forces = forces + robot.push(&state, foot.link, &foot.at, &push);
-            }
-            if time >= shove.0 && time < shove.0 + 0.1 {
-                forces.moving += shove.1;
-            }
-            state = robot.step(&state, &forces, STEP / f64::from(PARTS));
-        }
+        let is_shoved = time >= shove.0 && time < shove.0 + 0.1;
+        world.step(
+            &torques,
+            &if is_shoved { shove.1 } else { Vector3::zeros() },
+        );
+        let state = world.state;
         all.thought.push(seen.state.cast());
         all.states.push(state);
         // Left feet stay to the left of right ones.
-        let sides = feet.map(|foot| {
-            (state.pose.turn.inverse()
-                * (robot.point(&state, foot.link, &foot.at) - state.pose.place))
-                .y
-        });
+        let sides = world
+            .places()
+            .map(|place| (state.pose.turn.inverse() * (place - state.pose.place)).y);
         all.narrowest = all
             .narrowest
             .min(sides[0] - sides[1])
