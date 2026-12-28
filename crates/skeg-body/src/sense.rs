@@ -1,0 +1,405 @@
+//! How a robot knows where it is and how it moves, from what it carries itself.
+
+use num_traits::float::FloatCore;
+use skeg::{
+    Controller, Elapsed,
+    kalman::{Estimate, Offset, Prediction, RootEstimate, Step as Moved},
+    manifold::Manifold,
+    nalgebra::{Matrix3, SMatrix, SVector, UnitQuaternion, Vector3},
+    real::{Real, all_finite, real},
+};
+
+use crate::{Floating, Foot, Joints, Pose, State, Whole, places::carried};
+
+/// A gyroscope and an accelerometer in one place on the base (an IMU), and how good they are.
+///
+/// Data sheets have the first two noises as densities. Say a bit more, because a robot shakes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Inertial<S: Real> {
+    /// Where it is on the base, and how it is turned there: from its own axes to those of the base.
+    pub pose: Pose<S>,
+    /// The noise of the gyroscope, in rad/s per √Hz.
+    pub turning_noise: S,
+    /// The noise of the accelerometer, in m/s² per √Hz.
+    pub acceleration_noise: S,
+    /// What the gyroscope may say at most while nothing turns, in rad/s. (Its bias, as one sigma.)
+    pub offset: S,
+    /// How fast that changes, in rad/s per √s.
+    pub drift: S,
+}
+
+/// What a robot feels at one moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Felt<S, const N: usize, const F: usize> {
+    /// What the gyroscope says, in its own axes, in rad/s.
+    pub turning: Vector3<S>,
+    /// What the accelerometer says, in its own axes, in m/s². At rest, that is 9.81 upwards.
+    pub acceleration: Vector3<S>,
+    /// Where the joints are, and how fast they move.
+    pub joints: Joints<S, N>,
+    /// Which feet stand on the ground.
+    pub standing: [bool; F],
+}
+
+/// What the filter works out: how the sensor is turned in the room, how fast it moves, and what its gyroscope says at rest.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moving<S: Real> {
+    /// From the axes of the sensor to those of the room.
+    pub turn: UnitQuaternion<S>,
+    /// Of the sensor, in the axes of the room, in m/s.
+    pub speed: Vector3<S>,
+    /// What the gyroscope says while nothing turns, in rad/s.
+    pub offset: Vector3<S>,
+}
+
+/// A step has 9 numbers: how it turns about its own axes, and how the speed and the offset change.
+impl<S: Real> Manifold<S, 9> for Moving<S> {
+    fn plus(&self, step: &SVector<S, 9>) -> Self {
+        Self {
+            turn: self.turn
+                * UnitQuaternion::from_scaled_axis(step.fixed_rows::<3>(0).into_owned()),
+            speed: self.speed + step.fixed_rows::<3>(3),
+            offset: self.offset + step.fixed_rows::<3>(6),
+        }
+    }
+
+    fn minus(&self, from: &Self) -> SVector<S, 9> {
+        let mut step = SVector::<S, 9>::zeros();
+        let poses = [self.turn, from.turn].map(|turn| Pose {
+            place: Vector3::zeros(),
+            turn,
+        });
+        let turned: SVector<S, 6> = poses[0].minus(&poses[1]);
+        step.fixed_rows_mut::<3>(0)
+            .copy_from(&turned.fixed_rows::<3>(3));
+        step.fixed_rows_mut::<3>(3)
+            .copy_from(&(self.speed - from.speed));
+        step.fixed_rows_mut::<3>(6)
+            .copy_from(&(self.offset - from.offset));
+        step
+    }
+
+    fn transport(&self, step: &SVector<S, 9>) -> SMatrix<S, 9, 9> {
+        let mut matrix = SMatrix::<S, 9, 9>::identity();
+        let back = back(&step.fixed_rows::<3>(0).into_owned());
+        matrix.fixed_view_mut::<3, 3>(0, 0).copy_from(&back);
+        matrix
+    }
+}
+
+/// What a [`Sense`] remembers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SenseState<S: Real, const F: usize> {
+    /// What it knows about its motion. `None` before the first reading.
+    known: Option<RootEstimate<S, 9, Moving<S>>>,
+    /// Where the sensor is in the room.
+    place: Vector3<S>,
+    /// Where each foot stands, if it does.
+    holds: [Option<Vector3<S>>; F],
+}
+
+/// Works out the [`State`] of a robot with feet from what it feels itself: a gyroscope, an accelerometer, its joints, and which feet stand. (Leg odometry with an
+/// error-state Kalman filter, close to Bloesch and others, 2012.)
+///
+/// # How it works
+///
+/// The gyroscope and the accelerometer say how the motion goes on, but small errors add up. A foot that stands does not move, so the leg says how fast the body
+/// moves instead. The filter weighs both. That also shows which way is up: if it were wrong about that, gravity would look as if it made the robot faster to one side, and
+/// the feet would say that this is not so. With two feet or more, it also finds the offset of the gyroscope.
+///
+/// Where the robot is follows from where its feet stand.
+///
+/// # What it cannot know
+///
+/// - **Where it is in the room, and which way it looks.** It starts at 0 and counts from there, and small errors add up with each step. For the balance, that
+///   does not matter. If you need it, add a camera or a map.
+/// - **That a foot slides.** It ignores one that is much faster than the noise, but not one that slides slowly.
+/// - **How it moves in the air,** for long. It goes on with the accelerometer, and that is good for about a second.
+///
+/// Start it while the robot stands still.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sense<S: Real, const N: usize, const F: usize> {
+    robot: Floating<S, N>,
+    feet: [Foot<S>; F],
+    inertial: Inertial<S>,
+    slip: S,
+    memory: SenseState<S, F>,
+}
+
+/// A foot that seems to be faster than so many sigmas slides, or does not stand.
+const GATE: f64 = 4.0;
+/// How far off the first guess of what is up may be, in rad.
+const TILT: f64 = 0.05;
+/// How fast it may be at the start, in m/s.
+const START: f64 = 0.05;
+
+impl<S: Real, const N: usize, const F: usize> Sense<S, N, F> {
+    /// `slip` is how fast a foot that stands seems to be, in m/s: from noise in the speeds of the joints, from rolling, and from ground that gives way. Something like 0.05.
+    ///
+    /// # Panics
+    ///
+    /// If a noise is not finite, or negative, or if `slip` or the noises of the sensors are 0.
+    #[must_use]
+    pub fn new(robot: Floating<S, N>, feet: [Foot<S>; F], inertial: Inertial<S>, slip: S) -> Self {
+        let Inertial {
+            turning_noise,
+            acceleration_noise,
+            offset,
+            drift,
+            ..
+        } = inertial;
+        assert!(
+            [turning_noise, acceleration_noise, slip]
+                .iter()
+                .all(|x| FloatCore::is_finite(*x) && *x > S::zero())
+                && [offset, drift]
+                    .iter()
+                    .all(|x| FloatCore::is_finite(*x) && *x >= S::zero()),
+            "noises must be finite and above 0"
+        );
+        Self {
+            robot,
+            feet,
+            inertial,
+            slip,
+            memory: SenseState {
+                known: None,
+                place: Vector3::zeros(),
+                holds: [None; F],
+            },
+        }
+    }
+
+    /// What it knows about its motion, and how well. `None` before the first reading.
+    pub fn estimate(&self) -> Option<&Estimate<S, 9, Moving<S>>> {
+        self.memory.known.as_ref().map(RootEstimate::estimate)
+    }
+
+    /// At rest, the accelerometer shows what is up. It looks along the x axis of the room.
+    fn start(&self, felt: &Felt<S, N, F>) -> RootEstimate<S, 9, Moving<S>> {
+        let up = self.inertial.pose.turn * felt.acceleration;
+        let turn = UnitQuaternion::rotation_between(&up, &Vector3::z())
+            .unwrap_or_else(UnitQuaternion::identity);
+        let sigmas = [real::<S>(TILT), real(START), self.inertial.offset];
+        let mut covariance = SMatrix::zeros();
+        for i in 0..9 {
+            covariance[(i, i)] = sigmas[i / 3] * sigmas[i / 3];
+        }
+        let mean = Moving {
+            turn: turn * self.inertial.pose.turn,
+            speed: Vector3::zeros(),
+            offset: Vector3::zeros(),
+        };
+        RootEstimate::new(Estimate::new(mean, covariance))
+    }
+
+    /// How the motion goes on for so many seconds.
+    fn go_on(
+        &self,
+        motion: &Moving<S>,
+        felt: &Felt<S, N, F>,
+        seconds: S,
+    ) -> Moved<S, 9, Moving<S>> {
+        let turned = (felt.turning - motion.offset) * seconds;
+        // On average, it is turned as in the middle of the step.
+        let half = motion.turn * UnitQuaternion::from_scaled_axis(turned * real::<S>(0.5));
+        let faster = half * felt.acceleration + self.robot.tree().gravity();
+        let state = Moving {
+            turn: motion.turn * UnitQuaternion::from_scaled_axis(turned),
+            speed: motion.speed + faster * seconds,
+            offset: motion.offset,
+        };
+        let matrix = half.to_rotation_matrix().into_inner();
+        let mut transition = SMatrix::<S, 9, 9>::identity();
+        transition
+            .fixed_view_mut::<3, 3>(0, 0)
+            .copy_from(&back(&turned));
+        transition
+            .fixed_view_mut::<3, 3>(0, 6)
+            .copy_from(&Matrix3::from_diagonal_element(-seconds));
+        transition
+            .fixed_view_mut::<3, 3>(3, 0)
+            .copy_from(&(matrix * felt.acceleration.cross_matrix() * -seconds));
+        let Inertial {
+            turning_noise,
+            acceleration_noise,
+            drift,
+            ..
+        } = self.inertial;
+        let mut noise = SMatrix::<S, 9, 9>::zeros();
+        for (i, sigma) in [turning_noise, acceleration_noise, drift]
+            .into_iter()
+            .enumerate()
+        {
+            for j in 3 * i..3 * i + 3 {
+                noise[(j, j)] = sigma * sigma * seconds;
+            }
+        }
+        Moved {
+            state,
+            transition,
+            noise,
+        }
+    }
+
+    /// Where a foot is from the sensor, and how fast the joints move it, in the axes of the sensor.
+    fn leg(&self, foot: &Foot<S>, joints: &Joints<S, N>) -> [Vector3<S>; 2] {
+        let (place, speed) = foot.link.map_or_else(
+            || (foot.at, Vector3::zeros()),
+            |link| {
+                self.robot
+                    .tree()
+                    .moving_point(&joints.positions, &joints.speeds, link, &foot.at)
+            },
+        );
+        let back = self.inertial.pose.turn.inverse();
+        [back * (place - self.inertial.pose.place), back * speed]
+    }
+}
+
+impl<S: Real, const N: usize, const F: usize> Controller for Sense<S, N, F> {
+    type Scalar = S;
+    type Input = Felt<S, N, F>;
+    type Output = State<S, N>;
+    type State = SenseState<S, F>;
+
+    fn step(&mut self, felt: &Felt<S, N, F>, time: Elapsed<S>) -> Option<State<S, N>> {
+        let Joints { positions, speeds } = &felt.joints;
+        let is_fine = all_finite(&felt.turning)
+            && all_finite(&felt.acceleration)
+            && all_finite(positions)
+            && all_finite(speeds);
+        if !time.is_valid() || !is_fine {
+            return None;
+        }
+        let mut memory = self.memory;
+        let is_first = memory.known.is_none();
+        let mut known = memory.known.map_or_else(
+            || self.start(felt),
+            |known| known.moved(&self.go_on(&known.estimate().mean, felt, time.since_last)),
+        );
+        let legs = self.feet.map(|foot| self.leg(&foot, &felt.joints));
+        let mut stands = felt.standing;
+        for ([place, speed], stands) in legs.iter().zip(&mut stands).filter(|(_, stands)| **stands)
+        {
+            // A foot that stands does not move.
+            let Moving {
+                turn,
+                speed: moves,
+                offset,
+            } = known.estimate().mean;
+            let around = (felt.turning - offset).cross(place) + speed;
+            let matrix = turn.to_rotation_matrix().into_inner();
+            let mut slopes = SMatrix::<S, 3, 9>::zeros();
+            slopes
+                .fixed_view_mut::<3, 3>(0, 0)
+                .copy_from(&-(matrix * around.cross_matrix()));
+            slopes
+                .fixed_view_mut::<3, 3>(0, 3)
+                .copy_from(&Matrix3::identity());
+            slopes
+                .fixed_view_mut::<3, 3>(0, 6)
+                .copy_from(&(matrix * place.cross_matrix()));
+            let correction = Prediction::from_root(&known)
+                .with_gate(Some(real(GATE)))
+                .correct(
+                    -(moves + turn * around),
+                    slopes,
+                    Matrix3::from_diagonal_element(self.slip * self.slip),
+                    &mut Offset::default(),
+                );
+            *stands = correction.fused().verdict.accepted;
+            known = correction.known();
+        }
+
+        let Moving {
+            turn,
+            speed,
+            offset,
+        } = known.estimate().mean;
+        // Where it is, from the feet that stood before and still do.
+        let (mut sum, mut count) = (Vector3::zeros(), S::zero());
+        for ((hold, [place, _]), _) in memory
+            .holds
+            .iter()
+            .zip(&legs)
+            .zip(&stands)
+            .filter(|(_, stands)| **stands)
+        {
+            if let Some(hold) = hold {
+                sum += hold - turn * place;
+                count += S::one();
+            }
+        }
+        if count > S::zero() {
+            memory.place = sum / count;
+        } else if is_first {
+            // On the ground, which has a height of 0.
+            let lowest = legs
+                .iter()
+                .map(|[place, _]| (turn * place).z)
+                .fold(S::zero(), FloatCore::min);
+            // And the origin of the base is above that of the room.
+            let own = turn * (self.inertial.pose.turn.inverse() * self.inertial.pose.place);
+            memory.place = Vector3::new(own.x, own.y, -lowest);
+        } else {
+            memory.place += speed * time.since_last;
+        }
+        for ((hold, [place, _]), stands) in memory.holds.iter_mut().zip(&legs).zip(&stands) {
+            *hold = if *stands {
+                Some(hold.unwrap_or_else(|| memory.place + turn * place))
+            } else {
+                None
+            };
+        }
+
+        // From the sensor to the base.
+        let own = self.inertial.pose.turn;
+        let turn = turn * own.inverse();
+        let turning = own * (felt.turning - offset);
+        let [away, moves, _] = carried(
+            &[
+                -self.inertial.pose.place,
+                Vector3::zeros(),
+                Vector3::zeros(),
+            ],
+            &turning,
+            &Vector3::zeros(),
+        );
+        let state = State {
+            pose: Pose {
+                place: memory.place + turn * away,
+                turn,
+            },
+            positions: *positions,
+            speeds: Whole {
+                moving: speed + turn * moves,
+                turning,
+                joints: *speeds,
+            },
+        };
+        memory.known = Some(known);
+        let is_fine = all_finite(&state.pose.place)
+            && all_finite(&state.speeds.moving)
+            && all_finite(&turn.coords);
+        is_fine.then(|| {
+            self.memory = memory;
+            state
+        })
+    }
+
+    fn state(&self) -> SenseState<S, F> {
+        self.memory
+    }
+
+    fn restore(&mut self, state: SenseState<S, F>) {
+        self.memory = state;
+    }
+}
+
+/// How the axes look afterwards from before a turn.
+fn back<S: Real>(turned: &Vector3<S>) -> Matrix3<S> {
+    UnitQuaternion::from_scaled_axis(-turned)
+        .to_rotation_matrix()
+        .into_inner()
+}

@@ -6,8 +6,8 @@ use skeg::{
     real::{Real, real},
 };
 use skeg_body::{
-    Aim, Base, Floating, Foot, Gait, Joint, Link, Pose, State, Step, Walk, Weights, Whole,
-    WholeBody, Wish,
+    Aim, Base, Floating, Foot, Gait, Inertial, Joint, Link, Pose, Sense, State, Step, Walk,
+    Weights, Whole, WholeBody, Wish,
 };
 
 /// Three for each leg.
@@ -205,6 +205,21 @@ pub fn story<S: Real>(time: S, state: &State<S, JOINTS>) -> Aim<S, JOINTS, FEET>
         );
     }
     aim
+}
+
+/// How it knows how it moves: from cheap sensors in the middle of its body, that expect some shaking.
+pub fn sense<S: Real>() -> Sense<S, JOINTS, FEET> {
+    let inertial = Inertial {
+        pose: Pose {
+            place: Vector3::new(real(0.02), S::zero(), real(0.03)),
+            turn: UnitQuaternion::identity(),
+        },
+        turning_noise: real(2e-3),
+        acceleration_noise: real(2e-2),
+        offset: real(0.02),
+        drift: real(1e-4),
+    };
+    Sense::new(robot().cast(), feet(1.0), inertial, real(0.05))
 }
 
 /// How it takes steps: a trot, with 0.16 s for each step.
