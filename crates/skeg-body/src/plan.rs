@@ -164,19 +164,6 @@ impl<S: Real, const F: usize> Situation<'_, S, F> {
         sum.times(S::one() / count)
     }
 
-    /// How the center of mass and the point of rest move on in one step.
-    fn later(&self, [center, rest]: [Sum<S>; 2], carrier: &Sum<S>, growth: S) -> [Sum<S>; 2] {
-        // One part of the way to the feet grows, and the other one shrinks.
-        let away = rest.and(-S::one(), carrier);
-        let calms = center.times(real(2.0)).and(-S::one(), &rest);
-        let calms = calms.and(-S::one(), carrier);
-        let half = real::<S>(0.5);
-        [
-            carrier.and(half * growth, &away).and(half / growth, &calms),
-            carrier.and(growth, &away),
-        ]
-    }
-
     /// The best steps. `None` if a number makes no sense.
     pub fn solve(&self) -> Option<Planned<S>> {
         // How it is turned while each of the next feet stand.
@@ -198,14 +185,14 @@ impl<S: Real, const F: usize> Situation<'_, S, F> {
         let mut places = self.places.map(Sum::at);
         let mut group = self.group;
         let mut carrier = self.carrier(&places, group);
-        let mut body = self.later(
+        let mut body = later(
             [Sum::at(self.center), Sum::at(self.rest)],
             &carrier,
             self.fall.growth(self.left),
         );
         let growth = self.fall.growth(self.seconds);
         let mut wanted = [(Sum::at(Vector2::zeros()), one); STEPS + 1];
-        for i in 0..STEPS {
+        for (i, wanted) in wanted.iter_mut().take(STEPS).enumerate() {
             if i > 0 {
                 turned = more * turned;
             }
@@ -220,7 +207,7 @@ impl<S: Real, const F: usize> Situation<'_, S, F> {
             }
             let usual = turned
                 * (self.homes[group] - home / count + self.moving * (self.seconds * since / count));
-            wanted[i] = (lands.and(-one, &carrier).and(-one, &Sum::at(usual)), one);
+            wanted.0 = lands.and(-one, &carrier).and(-one, &Sum::at(usual));
 
             let mut limits = Limits {
                 problem: &mut problem,
@@ -255,7 +242,7 @@ impl<S: Real, const F: usize> Situation<'_, S, F> {
             group = next(group);
             carrier = self.carrier(&places, group);
             if i + 1 < STEPS {
-                body = self.later(body, &carrier, growth);
+                body = later(body, &carrier, growth);
             }
         }
 
@@ -297,6 +284,19 @@ impl<S: Real, const F: usize> Situation<'_, S, F> {
             effort: ComplexField::sqrt(effort),
         })
     }
+}
+
+/// How the center of mass and the point of rest move on in one step.
+fn later<S: Real>([center, rest]: [Sum<S>; 2], carrier: &Sum<S>, growth: S) -> [Sum<S>; 2] {
+    // One part of the way to the feet grows, and the other one shrinks.
+    let away = rest.and(-S::one(), carrier);
+    let calms = center.times(real(2.0)).and(-S::one(), &rest);
+    let calms = calms.and(-S::one(), carrier);
+    let half = real::<S>(0.5);
+    [
+        carrier.and(half * growth, &away).and(half / growth, &calms),
+        carrier.and(growth, &away),
+    ]
 }
 
 /// Writes one limit after the other.

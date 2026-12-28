@@ -9,7 +9,7 @@ use skeg::{
     Elapsed,
     nalgebra::{Vector2, Vector3},
 };
-use skeg_body::{Aim, Effort, Floating, Foot, Seen, State, Walk, Wish};
+use skeg_body::{Aim, Effort, Floating, Foot, Seen, Spot, State, Terrain, Walk, Wish};
 use ua_legs::{four_legs, g1};
 
 /// Where somebody wants it to go at a time, in s, and who pushes it with how many N then.
@@ -54,6 +54,19 @@ fn shoved(time: f64) -> (Wish<f32>, f64) {
     (ahead(time).0, push)
 }
 
+/// What the robot knows about the ground: all of it, but as a whole, it is 5 cm too high. Only differences should matter.
+struct Map(Ground);
+
+impl Terrain<f32> for Map {
+    fn spot(&self, place: &Vector2<f32>) -> Option<Spot<f32>> {
+        let Spot { height, up } = self.0.spot(place)?;
+        Some(Spot {
+            height: height + 0.05,
+            up,
+        })
+    }
+}
+
 /// Where it is after so many s, or when it fell. Somebody pushes it in the direction `towards`, in rad.
 fn goes<const N: usize, const F: usize>(
     (robot, feet, start): (Floating<f64, N>, [Foot<f64>; F], State<f64, N>),
@@ -74,7 +87,7 @@ fn goes<const N: usize, const F: usize>(
             wish,
         };
         let aim = walk
-            .step_on(&seen, &ground, Elapsed::seconds(STEP as f32))
+            .step_on(&seen, &Map(ground), Elapsed::seconds(STEP as f32))
             .unwrap();
         let effort = effort(&seen.state, &aim).unwrap();
         let push = Vector3::new(towards.cos(), towards.sin(), 0.0) * push;
