@@ -410,13 +410,11 @@ impl<S: Real, const N: usize, const F: usize> Controller for Walk<S, N, F> {
             let usual = turn
                 * (self.carrier(next) + self.sway(next, growth)
                     - level(&middle(&self.homes, |_| true)));
+            let is_between = (within(&places, &now.rest, |_| true) - now.rest).norm() < real(1e-3);
             let is_calm = is_close(now.rest - goal);
             let is_usual = is_close(now.rest - goal - usual);
             let can_wait = match memory.stance {
-                Stance::Settles => {
-                    let way = now.rest - goal;
-                    (within(&places, &way, |_| true) - way).norm() < real(1e-3)
-                }
+                Stance::Settles => is_between,
                 _ => false,
             };
             let stays =
@@ -441,7 +439,6 @@ impl<S: Real, const N: usize, const F: usize> Controller for Walk<S, N, F> {
                         }
                     }
                 }
-                let way = now.rest - goal;
                 if memory.stance == Stance::Leans {
                     group = memory.group;
                 }
@@ -453,7 +450,7 @@ impl<S: Real, const N: usize, const F: usize> Controller for Walk<S, N, F> {
                 let can_lean = memory.since.is_none()
                     && !is_close(sway)
                     && !is_close(now.rest - start)
-                    && (within(&places, &way, |_| true) - way).norm() < real(1e-3);
+                    && is_between;
                 if can_lean {
                     memory.group = group;
                     memory.stance = Stance::Leans;
@@ -521,7 +518,7 @@ impl<S: Real, const N: usize, const F: usize> Controller for Walk<S, N, F> {
             // The point of rest goes away from the feet anyway, as it should.
             push = (now.rest - goal) * (S::one() + quick / now.fall.rate);
         }
-        let push = level(&support) + within(&places, &push, |f| carries(&memory, f));
+        let push = within(&places, &(level(&support) + push), |f| carries(&memory, f));
         let pull = (level(&center) - push) * (now.fall.rate * now.fall.rate);
         let (spring, damper) = (self.gait.stiffness, quick * real(2.0));
 
@@ -543,8 +540,13 @@ impl<S: Real, const N: usize, const F: usize> Controller for Walk<S, N, F> {
         let speeds = &state.speeds;
         // About its own axes.
         let wanted = state.pose.turn.inverse() * (Vector3::z() * wish.turning);
-        let up =
-            (self.height - (state.pose.place.z - support.z)) * spring - speeds.moving.z * damper;
+        // If its feet are far to one side, its legs would have to be longer, so it goes down a bit, as on an arc.
+        let stretch = (0..F)
+            .filter(|f| carries(&memory, *f))
+            .map(|f| level(&(places[f] - center - turn * self.homes[f])).norm_squared())
+            .fold(S::zero(), FloatCore::max);
+        let height = self.height - stretch / (self.height * real(2.0));
+        let up = (height - (state.pose.place.z - support.z)) * spring - speeds.moving.z * damper;
         let aim = Aim {
             accelerations: Whole {
                 moving: Vector3::new(pull.x, pull.y, up),
@@ -649,38 +651,38 @@ fn middle<S: Real, const F: usize>(
     sum / count
 }
 
-/// As far as possible along this way from the middle of some places, without leaving the area between them. All seen from above.
+/// The point closest to this one that is between some places, all seen from above. (A projection onto their convex hull.)
 fn within<S: Real, const F: usize>(
     places: &[Vector3<S>; F],
-    way: &Vector3<S>,
+    point: &Vector3<S>,
     counts: impl Fn(usize) -> bool,
 ) -> Vector3<S> {
-    let center = middle(places, &counts);
-    let mut part = S::one();
-    let mut stop = |x: S, y: S| {
-        // No place is further along this direction than that.
-        let most = (0..F)
-            .filter(|f| counts(*f))
-            .map(|f| (places[f].x - center.x) * x + (places[f].y - center.y) * y)
-            .fold(S::zero(), FloatCore::max);
-        let goes = way.x * x + way.y * y;
-        if goes * part > most {
-            part = most / goes;
-        }
-    };
-    // The borders are lines between two of the places. If all are on one line, it also ends at the last ones.
-    for a in (0..F).filter(|a| counts(*a)) {
-        for b in (0..a).filter(|b| counts(*b)) {
-            let (x, y) = (places[a].x - places[b].x, places[a].y - places[b].y);
-            for (x, y) in [(x, y), (-x, -y), (-y, x), (y, -x)] {
-                stop(x, y);
+    let point = level(point);
+    let all = || (0..F).filter(|f| counts(*f));
+    let (mut is_outside, mut best, mut least) = (false, point, <S as FloatCore>::infinity());
+    for a in all() {
+        for b in all().filter(|b| *b <= a) {
+            // The border is made of lines between two of the places. All other such lines are inside, so they are never closer.
+            let (from, way) = (level(&places[a]), level(&(places[b] - places[a])));
+            let part = way.dot(&(point - from))
+                / FloatCore::max(way.norm_squared(), S::min_positive_value());
+            let close = from + way * FloatCore::max(FloatCore::min(part, S::one()), S::zero());
+            let off = (point - close).norm_squared();
+            if off < least {
+                (best, least) = (close, off);
+            }
+            // It is outside if it is further along some direction than all places. The one across the border will do, or along it if all places are on one line.
+            for way in [
+                way,
+                -way,
+                way.cross(&Vector3::z()),
+                Vector3::z().cross(&way),
+            ] {
+                is_outside |= all().all(|f| way.dot(&(point - level(&places[f]))) > S::zero());
             }
         }
     }
-    if (0..F).filter(|f| counts(*f)).count() < 2 {
-        return Vector3::zeros();
-    }
-    level(way) * part
+    if is_outside { best } else { point }
 }
 
 /// The same direction, but not longer than this.
