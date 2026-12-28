@@ -171,7 +171,8 @@ examples/
     ua-robust/         hinf_vs_lqr, tube_mpc, quadrotor_in_wind, acrobot_with_encoders,
                        metastable, identify_cart_pole, adaptive_pendulum, iterative_learning
     ua-arm/            follow_path, keep_distance, in_space (a UR5e with `skeg-body`)
-    ua-legs/           rimless_wheel, compass_gait, slip, van_der_pol_orbit, zmp_walking
+    ua-legs/           rimless_wheel, compass_gait, slip, van_der_pol_orbit, zmp_walking,
+                       four_legs (a robot that stands in MuJoCo, with `skeg-body`)
 reference/
   databook_python/  git submodule: the book's Python notebooks and DATA/
 docs/             SKEG.md: why there are two libraries. MULTIBODY.md: the plan for robots with many joints
@@ -534,6 +535,9 @@ and compare:
 pip install drake==1.60.0 underactuated==2026.9.8 scipy
 python py/underactuated/lqr_reference.py --check
 ```
+
+`py/mujoco_reference.py` and `py/mujoco_legs.py` do the same for `skeg-body` with MuJoCo and Clarabel. They need `pip install mujoco clarabel scipy`, and the second one starts the controller, so
+first `cargo build --release -p ua-legs`.
 
 The notebooks follow the 2019 first edition; section numbers may differ from
 the second edition. They convert images with `np.mean(A, -1)`; use

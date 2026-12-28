@@ -1,5 +1,7 @@
 //! Robots whose base is free: what walks, flies, swims or falls.
 
+use core::ops::Add;
+
 use skeg::{
     manifold::Manifold,
     nalgebra::{
@@ -14,6 +16,7 @@ use crate::{
     BadTree, Link, Pose, Tree,
     dynamics::{Body, Load, Motion},
     link::is_of_a_body,
+    places::carried,
     small::Factors,
 };
 
@@ -70,6 +73,15 @@ impl<S: Real, const N: usize> Whole<S, N> {
             turning: self.turning + other.turning * factor,
             joints: self.joints + other.joints * factor,
         }
+    }
+}
+
+impl<S: Real, const N: usize> Add for Whole<S, N> {
+    type Output = Self;
+
+    /// For two motions at once, or for several forces that push together.
+    fn add(self, other: Self) -> Self {
+        self.plus(&other, S::one())
     }
 }
 
@@ -417,6 +429,67 @@ impl<S: Real, const N: usize> Floating<S, N> {
         )
     }
 
+    /// How a point of a link speeds up in the axes of the room, if the robot speeds up like this.
+    ///
+    /// # Panics
+    ///
+    /// If there is no such link.
+    pub fn speeding_point(
+        &self,
+        state: &State<S, N>,
+        accelerations: &Whole<S, N>,
+        link: Option<usize>,
+        at: &Vector3<S>,
+    ) -> Vector3<S> {
+        let speeds = &state.speeds;
+        let point = link.map_or_else(
+            || [*at, Vector3::zeros(), Vector3::zeros()],
+            |link| {
+                let (q, v, a) = (&state.positions, &speeds.joints, &accelerations.joints);
+                self.tree.speeding_point(q, v, a, link, at)
+            },
+        );
+        let [_, _, change] = carried(&point, &speeds.turning, &accelerations.turning);
+        accelerations.moving + state.pose.turn * change
+    }
+
+    /// What a force at a point of a link does to the whole robot, such as the ground below a foot. The force is in the axes of the room, in N.
+    ///
+    /// Add it to the other [forces](Self::accelerations).
+    ///
+    /// # Panics
+    ///
+    /// If there is no such link.
+    pub fn push(
+        &self,
+        state: &State<S, N>,
+        link: Option<usize>,
+        at: &Vector3<S>,
+        force: &Vector3<S>,
+    ) -> Whole<S, N> {
+        let (base, joints) = self.reach(state, link, at);
+        Whole {
+            moving: *force,
+            turning: base.tr_mul(force),
+            joints: joints.tr_mul(force),
+        }
+    }
+
+    /// How fast a point of a link moves in the room for each way in which the base turns, and for each joint. (If the base moves, it does the same.)
+    pub(crate) fn reach(
+        &self,
+        state: &State<S, N>,
+        link: Option<usize>,
+        at: &Vector3<S>,
+    ) -> (Matrix3<S>, SMatrix<S, 3, N>) {
+        let turn = state.pose.matrix();
+        let (point, joints) = link.map_or_else(
+            || (*at, SMatrix::zeros()),
+            |link| self.tree.reach(&state.positions, link, at),
+        );
+        (turn * -point.cross_matrix(), turn * joints)
+    }
+
     /// How fast a point of a link moves (rows 0 to 2) and how fast that link turns (3 to 5), both in the axes of the room, for each way in
     /// which the robot can move: first for the base, moving and then turning, and then for the joints.
     ///
@@ -556,16 +629,23 @@ pub struct FloatingResponse<S, const N: usize> {
 impl<S: Real, const N: usize> FloatingResponse<S, N> {
     /// The same as [`Floating::accelerations`], also for forces that carry slopes.
     pub fn accelerations<T: Number<S>>(&self, forces: &Whole<T, N>) -> Whole<T, N> {
-        let joints = forces
-            .joints
-            .zip_map(&self.rest.joints, |force, rest| force - rest);
+        let less = |force: T, rest: S| force - rest;
+        self.more(&Whole {
+            moving: forces.moving.zip_map(&self.rest.moving, less),
+            turning: forces.turning.zip_map(&self.rest.turning, less),
+            joints: forces.joints.zip_map(&self.rest.joints, less),
+        })
+    }
+
+    /// How much more it speeds up with these forces on top of others.
+    pub fn more<T: Number<S>>(&self, forces: &Whole<T, N>) -> Whole<T, N> {
         // The joints alone, as if the base were held.
-        let alone = self.joints.solve(&joints);
+        let alone = self.joints.solve(&forces.joints);
         let base = SVector::<T, 6>::from_fn(|i, _| {
             let left = if i < 3 {
-                forces.moving[i] - self.rest.moving[i]
+                forces.moving[i]
             } else {
-                forces.turning[i - 3] - self.rest.turning[i - 3]
+                forces.turning[i - 3]
             };
             (0..N).fold(left, |left, j| left - alone[j] * self.coupling[(i, j)])
         });
@@ -580,14 +660,14 @@ impl<S: Real, const N: usize> FloatingResponse<S, N> {
     }
 }
 
-fn joined<S: Real>(first: &Vector3<S>, last: &Vector3<S>) -> SVector<S, 6> {
+pub(crate) fn joined<S: Real>(first: &Vector3<S>, last: &Vector3<S>) -> SVector<S, 6> {
     SVector::from_fn(|i, _| if i < 3 { first[i] } else { last[i - 3] })
 }
 
-fn first<S: Real>(x: &SVector<S, 6>) -> Vector3<S> {
+pub(crate) fn first<S: Real>(x: &SVector<S, 6>) -> Vector3<S> {
     x.fixed_rows::<3>(0).into_owned()
 }
 
-fn last<S: Real>(x: &SVector<S, 6>) -> Vector3<S> {
+pub(crate) fn last<S: Real>(x: &SVector<S, 6>) -> Vector3<S> {
     x.fixed_rows::<3>(3).into_owned()
 }

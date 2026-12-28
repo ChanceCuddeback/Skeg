@@ -56,7 +56,7 @@ What follows from that:
 
 ## Decisions
 
-The first two parts were built like that.
+The first three parts were built like that.
 
 - **A crate of its own, `skeg-body`,** in this workspace, and like `skeg` without `std` and without a heap. `skeg` has no models and no
   orientations [on purpose](SKEG.md#decisions). It depends on `skeg` for numbers and slopes, and `skeg` knows nothing about it.
@@ -116,10 +116,27 @@ by a third. It is fixed, and checked against a count of single instructions. The
 Two things went wrong on the way. A base without mass gave accelerations of 1e17 m/s², because only rounding was left to divide by. There is no right answer for one, so
 `Floating::new` refuses it. And the tests of part 1 would have passed results that are not a number, because `f64::max` skips those. There were none.
 
+## What part 3 came to
+
+- `WholeBody` finds the torques with which a robot gets closest to what you want while it stands. In 50 random cases with numbers from MuJoCo, Clarabel finds nothing better.
+- **None of our solvers for chips did that in time.** The first version used [`Allocator`](../crates/skeg/src/allocate.rs), with 28 unknowns, and took 15 ms on the chip, and up to 39 ms. So there is
+  a new one, [`Squares`](../crates/skeg/src/optimize/squares.rs): least squares with limits, for small problems that change every time. With 24 unknowns, it takes 1.3 ms if the robot stands, and up
+  to 3.8 ms if something hit it, at 168 MHz. The goal was 1 ms, so we missed that. It is enough for 500 steps per second while it stands, but not after a hard bump.
+- **In MuJoCo, it stands.** The robot sways, lifts a leg, and takes shoves of 50 to 80 N for 0.1 s, with a controller in `f32` that runs 500 times per second. What the ground
+  does to each foot is within 4 N of what the controller wanted.
+- **Friction is not a detail.** The same controller slides 11 cm if it believes in 0.5 where 0.6 is true. If it ignores friction, it falls. If it believes in 0.3, nothing slides.
+
+MuJoCo found a mistake that no other test had shown. Feet can push against each other without moving anything, and nearly nothing said how much. In `f32`, rounding decided that, and pushes
+jumped by up to 34 N from step to step. All accelerations were right, so the comparison with Clarabel was fine. Now small pushes count a bit more, there is a test for it, and
+pushes in `f32` are off by 0.04 N.
+
+What is still missing is a plan. The robot cannot take a step to catch itself, so a harder shove throws it over. And it is told when a foot touches the ground.
+
 ## What to do next
 
-Part 3, if something is to walk. All simulations so far use the same equations as the controllers, so they show the best case. For contact, that is not good enough: it needs a simulator that
-others wrote, and that has friction and contact. [MuJoCo](https://mujoco.org) is a good candidate. It would run on a computer next to the tests, as Drake does now.
+- **Taking steps:** where to put the feet, and when. `skeg-lab-optimal` already has the [simple model](../crates/skeg-lab-optimal/src/zmp.rs) for that, where the robot is a point at a constant
+  height. Together with `WholeBody`, that makes it trot, and catch itself.
+- **Part 4,** fast slopes. Plans for the whole robot need them.
 
 If a real arm comes first: friction and the inertia of the motors, from measurements. `skeg-lab-optimal` can already
 [fit](../crates/skeg-lab-optimal/src/identify.rs) such numbers for two links.

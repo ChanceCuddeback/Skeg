@@ -1,5 +1,7 @@
 //! Shared pieces for the walking, running and limit cycles examples.
 
+pub mod four_legs;
+
 use skeg_lab_optimal::{hybrid::Run, skeg::nalgebra::SVector};
 use skeg_lab_plot::Series;
 

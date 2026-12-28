@@ -1,8 +1,10 @@
 //! Robots whose base is free, against Drake, and in free fall.
 
 mod common;
+mod robots;
 
-use common::{Answers, Largest, link, matrix, vector};
+use common::{Answers, Largest, matrix, vector};
+use robots::{Case, POINT, off, whole};
 use skeg::{
     design::{Sampled, lqr},
     feedback::StateFeedback,
@@ -12,65 +14,12 @@ use skeg::{
 };
 use skeg_body::{BadTree, Base, Floating, Pose, State, Whole};
 
-const CASES: usize = 25;
-const POINT: Vector3<f64> = Vector3::new(0.1, -0.05, 0.2);
-
-struct Case<const N: usize> {
-    robot: Floating<f64, N>,
-    state: State<f64, N>,
-    accelerations: Whole<f64, N>,
-}
-
-/// The base, first how it moves and then how it turns, and then the joints.
-fn whole<const N: usize>(x: &[f64]) -> Whole<f64, N> {
-    Whole {
-        moving: vector(&x[0..3]),
-        turning: vector(&x[3..6]),
-        joints: vector(&x[6..]),
-    }
-}
-
-/// How far two are apart at most.
-fn off<const N: usize>(a: &Whole<f64, N>, b: &Whole<f64, N>) -> f64 {
-    let base = (a.moving - b.moving)
-        .largest()
-        .max((a.turning - b.turning).largest());
-    base.max((a.joints - b.joints).largest())
-}
-
-fn each<const N: usize>(mut check: impl FnMut(&Case<N>, &dyn Fn(&str) -> Vec<f64>)) {
-    let answers = Answers::read(include_str!("reference/floating.txt"));
-    for case in 0..CASES {
-        let get = |name: &str| answers.case(&format!("{N}.{name}"), case, CASES).to_vec();
-        let (links, x) = (get("links"), get("base"));
-        let base = Base {
-            mass: x[0],
-            center: vector(&x[1..4]),
-            inertia: Matrix3::new(x[4], x[5], x[6], x[5], x[7], x[8], x[6], x[8], x[9]),
-        };
-        let links = core::array::from_fn(|i| link(&links[25 * i..25 * (i + 1)]));
-        let gravity = vector::<3>(&get("gravity"));
-        let robot = Floating::new(base, links).unwrap().with_gravity(gravity);
-        let turn = get("turn");
-        let turn = Quaternion::new(turn[0], turn[1], turn[2], turn[3]);
-        let state = State {
-            pose: Pose {
-                place: vector(&get("place")),
-                turn: UnitQuaternion::from_quaternion(turn),
-            },
-            positions: vector(&get("q")),
-            speeds: whole(&get("v")),
-        };
-        let accelerations = whole(&get("a"));
-        check(
-            &Case {
-                robot,
-                state,
-                accelerations,
-            },
-            &get,
-        );
-    }
+/// Each case, with what Drake says about it.
+fn each<const N: usize>(check: impl FnMut(&Case<N>, &dyn Fn(&str) -> Vec<f64>)) {
+    robots::each(
+        &Answers::read(include_str!("reference/floating.txt")),
+        check,
+    );
 }
 
 /// How far everything is off, compared to the largest number of each kind.

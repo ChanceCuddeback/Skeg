@@ -79,6 +79,21 @@ acts at the origin of its axes.
 
 `Pose` and `State` are no vectors, because an orientation is none. They implement `skeg::manifold::Manifold`, so the filters and `StateFeedback` of `skeg` work with them.
 
+### Standing on something
+
+`Floating::push` says what a force at a point does to the whole robot, and `Floating::speeding_point` how a point speeds up. With those, `WholeBody` finds the torques that get a robot closest
+to what you want, in one step (whole-body control). You say
+
+- how the base and the joints should speed up, such as from springs and dampers that pull them to a plan,
+- what each foot does: it `Stands`, or it `Swings` and should speed up in a certain way,
+- how strong each motor is, and how much friction there is.
+
+It keeps the laws of motion and all limits, and only what you want gives way. A foot can push but not pull, and does not push sideways more than friction allows. **Say
+less friction than you measured.** Half is good. In the example `four_legs` in `examples/ua-legs`, a robot in `MuJoCo` slides 11 cm if its controller believes in 0.5 where 0.6 is
+true, and not at all with 0.3.
+
+It does not find out by itself when a foot touches the ground, and it does not plan steps.
+
 ## One interface for all robots
 
 This crate knows no robot. It and whatever moves the joints only have to agree on this:
@@ -107,6 +122,8 @@ In `f32`, on an emulated Cortex-M4F at 168 MHz. A real chip is a bit slower, bec
 | `mass` | 0.05 | 0.11 |
 | `accelerations` | 0.08 to 0.09 | 0.34 |
 | `Floating::torques` | | 0.21 |
+| `WholeBody::step` with four feet, if it stands | | 1.3 |
+| the same if something hit it and many limits matter, typically and at most | | 2.2 and 3.8 |
 
 The longer times are for a program with both robots, because the compiler then shares code between them. And for the UR5e:
 
@@ -119,12 +136,17 @@ The longer times are for a program with both robots, because the compiler then s
 
 - **No friction.** It is in the joints of every real robot, and often the largest error.
 - **No limits of positions, speeds or torques.** For those, there is `skeg::safety`.
-- **No contact.** A hand or a foot that touches something feels nothing. With `jacobian`, you can add a force that you know.
+- **No simulation of contact.** `Floating::step` lets robots fall through the floor, unless you say how the floor pushes. For that, we use `MuJoCo`.
 - **No slopes along the state of a robot with a free base.** Only along forces, from `Floating::response`. The safety filter needs no more than that, but planners do.
 - **No closed loops of links.**
 
 ## How we know that it is right
 
 `py/body_reference.py` asks [Drake](https://drake.mit.edu) about 100 random trees with up to 12 hinges and sliders, and about 100 states of a UR5e, some with a load or on a ceiling. All
-answers agree to 1e-9, and in `f32`, torques of the UR5e to 1e-4 N m. The same goes for 75 trees with a free base. A swinging arm keeps its energy, a robot in free fall keeps its momentum, and an acrobot and a cart-pole from links do the same as those that were
+answers agree to 1e-9, and in `f32`, torques of the UR5e to 1e-4 N m. The same goes for 75 trees with a free base. `MuJoCo`, which shares no code with Drake, says the same to 1e-13 if forces push at the
+feet. A swinging arm keeps its energy, a robot in free fall keeps its momentum, and an acrobot and a cart-pole from links do the same as those that were
 written by hand.
+
+For `WholeBody`, `MuJoCo` provides the numbers of 50 random robots on up to four feet, and Clarabel solves the usual quadratic program with them. It finds nothing better: costs agree to
+1e-9, and pushes to 0.001 N. And it steers a robot with four legs in `MuJoCo`, with friction, round feet and shoves that it does not know about
+(`py/mujoco_legs.py`). What the ground really does to each foot is never more than 4 N off what it wanted, once it stands.

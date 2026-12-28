@@ -1,0 +1,105 @@
+"""A robot with four legs in MuJoCo, steered by `skeg-body`.
+
+`cargo run --release -p ua-legs --bin stand` is the controller. It runs in `f32`, 500 times per second. MuJoCo simulates the robot with friction and round feet,
+and somebody pushes it. The controller does not know that.
+
+    pip install mujoco numpy
+    cargo build --release -p ua-legs
+    python py/mujoco_legs.py
+
+Writes the run to `examples/ua-legs/tests/reference/stand.txt`, which a test and the example `four_legs` read.
+"""
+import subprocess
+import sys
+from pathlib import Path
+
+import mujoco
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).parent / "underactuated"))
+from common import Answers
+from mujoco_robot import Robot
+
+ROOT = Path(__file__).resolve().parent.parent
+RADIUS = 0.02
+SECONDS, EVERY, STEP = 10.5, 2, 0.001
+# When, for how long, and with which force on the body (in N, in the axes of the room).
+SHOVES = [(6.8, 0.1, (0, 50, 0)), (8.0, 0.1, (80, 0, 0)), (9.2, 0.1, (-40, -40, 40))]
+
+
+class Controller:
+    def __init__(self, friction):
+        self.program = subprocess.Popen([ROOT / "target/release/stand", str(friction)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.links, self.base, self.feet, self.start = (self.read(name) for name in ("links", "base", "feet", "start"))
+        self.feet = self.feet.reshape(-1, 4)
+
+    def read(self, name):
+        first, *numbers = self.program.stdout.readline().split()
+        assert first == name, first
+        return np.array(numbers, dtype=float)
+
+    def ask(self, numbers):
+        self.program.stdin.write(" ".join(f"{x:.9g}" for x in numbers) + "\n")
+        self.program.stdin.flush()
+        return self.read("do")
+
+
+def simulate(believed, friction):
+    """Returns one row for each step: the time, what the controller saw, what it answered, and the real forces and speeds of the feet."""
+    control = Controller(believed)
+    tip = {int(foot[0]): foot[1:] for foot in control.feet}
+
+    def shapes(link):
+        ball = f'friction="{friction} 0.005 0.0001"'
+        return f'<geom name="foot{link}" type="sphere" size="{RADIUS}" pos="{" ".join(map(str, tip[link]))}" mass="0" {ball}/>' if link in tip else ""
+
+    robot = Robot(control.links, control.base, [0, 0, -9.81], extra=shapes, world=f'<geom name="floor" type="plane" size="5 5 1" friction="{friction} 0.005 0.0001"/>',
+                  options=f'timestep="{STEP}" cone="elliptic" impratio="10" integrator="implicitfast"')
+    model, data = robot.model, robot.data
+    robot.put(control.start[:3] + [0, 0, RADIUS], [1, 0, 0, 0], control.start[3:], np.zeros(18))
+    feet = [model.geom(f"foot{int(foot[0])}").id for foot in control.feet]
+    rows = []
+    for k in range(int(SECONDS / STEP)):
+        time = k * STEP
+        if k % EVERY == 0:
+            seen = np.r_[time, data.qpos[:7], data.qpos[robot.positions], data.qvel[robot.order]]
+            answer = control.ask(seen)
+        data.qfrc_applied[robot.order[6:]] = answer[:12]
+        data.xfrc_applied[robot.body(-1), :3] = sum(np.array(force) * (start <= time < start + length) for start, length, force in SHOVES)
+        mujoco.mj_step(model, data)
+        if k % EVERY == 0:
+            pushes, speeds = np.zeros((4, 3)), np.zeros(4)
+            for i in range(data.ncon):
+                contact, force = data.contact[i], np.zeros(6)
+                mujoco.mj_contactForce(model, data, i, force)
+                for f, geom in enumerate(feet):
+                    if geom in contact.geom:
+                        pushes[f] += contact.frame.reshape(3, 3).T @ force[:3] * (1 if contact.geom[1] == geom else -1)
+            places = np.array([data.geom_xpos[geom].copy() for geom in feet])
+            rows.append(np.r_[seen, answer, pushes.ravel(), places.ravel()])
+        if data.qpos[2] < 0.1:
+            break
+    control.program.stdin.close()
+    return np.array(rows)
+
+
+def slid(places):
+    """How far any foot is from where it stood at first, in m."""
+    return np.linalg.norm(places[:, :, :2] - places[0, :, :2], axis=2).max(axis=1)
+
+
+if __name__ == "__main__":
+    answers = Answers("stand", __file__)
+    answers.file = ROOT / "examples/ua-legs/tests/reference/stand.txt"
+    # It is 0.6. Somebody who is careful, somebody who believes the measurement almost, and somebody who does not care.
+    for name, believed in (("careful", 0.3), ("bold", 0.5), ("careless", 5.0)):
+        run = simulate(believed, 0.6)
+        parts = dict(time=run[:, :1], seen=run[:, 1:38], torques=run[:, 38:50], wanted=run[:, 50:62], pushes=run[:, 63:75], feet=run[:, 75:87])
+        far = slid(parts["feet"].reshape(-1, 4, 3))
+        print(f"{name}: {'stands' if parts['time'][-1] > SECONDS - 0.01 else 'fell'} after {parts['time'][-1, 0]:.1f} s, and a foot slid by up to {1000 * far.max():.0f} mm")
+        for part, values in parts.items():
+            if name == "careful" or part in ("time", "seen", "feet"):
+                # The controller works in `f32`, so more digits would not mean anything.
+                answers[f"{name}.{part}"] = [float(f"{x:.7g}") for x in np.ravel(values[::20])]
+    # A fall is chaotic, so with another version of MuJoCo, that part may differ.
+    answers.save(tolerance=1e-3)

@@ -118,8 +118,8 @@ def lines(program, path, results):
     told = subprocess.run(command, input=asked, capture_output=True, text=True, check=True).stdout
     by_line = Counter()
     for cost, frames in zip(costs.values(), told.strip().split("\n\n"), strict=True):
-        ours = [f for f in frames.splitlines() if re.search(r"/crates/skeg/|on-chip/src/", f)]
-        line = ours[0].rsplit(":", 1)[0].split("/crates/skeg/")[-1] if ours else "elsewhere"
+        ours = [f for f in frames.splitlines() if re.search(r"/crates/skeg[a-z-]*/|on-chip/src/", f)]
+        line = ours[0].rsplit(":", 1)[0].split("/crates/")[-1] if ours else "elsewhere"
         by_line[line] += cost
     return by_line
 
