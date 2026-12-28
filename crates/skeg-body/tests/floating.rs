@@ -298,31 +298,39 @@ fn a_pose_can_be_moved_by_steps() {
     }
 }
 
+/// And it needs some mass to push against in every direction. Otherwise, there is no answer to how fast it speeds up.
 #[test]
 fn a_base_has_to_be_a_body() {
-    let base = Base {
-        mass: 1.0,
-        center: Vector3::zeros(),
-        inertia: Matrix3::identity(),
+    let of = |x: f64, y: f64, z: f64| Matrix3::from_diagonal(&Vector3::new(x, y, z));
+    let is_fine = |mass: f64, center: f64, inertia: Matrix3<f64>| {
+        let center = Vector3::new(center, 0.0, 0.0);
+        let base = Base {
+            mass,
+            center,
+            inertia,
+        };
+        match Floating::<f64, 0>::new(base, []) {
+            Ok(robot) => robot.base() == &base,
+            Err(error) => {
+                assert_eq!(error, BadTree::Base);
+                false
+            }
+        }
     };
-    assert!(Floating::<f64, 0>::new(base, []).is_ok());
-    for (base, right) in [
-        (Base { mass: -1.0, ..base }, BadTree::Base),
-        (
-            Base {
-                mass: f64::NAN,
-                ..base
-            },
-            BadTree::Base,
-        ),
-        (
-            Base {
-                inertia: Matrix3::from_diagonal(&Vector3::new(1.0, 1.0, 3.0)),
-                ..base
-            },
-            BadTree::Base,
-        ),
+    assert!(is_fine(1.0, 0.0, Matrix3::identity()));
+    // A pole of 1 m that is as thick as a finger.
+    assert!(is_fine(1.0, 0.5, of(5e-5, 0.0833, 0.0833)));
+    for mass in [-1.0, 0.0, f64::NAN, f64::INFINITY] {
+        assert!(!is_fine(mass, 0.0, Matrix3::identity()), "{mass}");
+    }
+    assert!(!is_fine(1.0, f64::NAN, Matrix3::identity()));
+    for (x, y, z) in [
+        (1.0, 1.0, 3.0),
+        (0.0, 0.0, 0.0),
+        (0.0, 1.0, 1.0),
+        (-1.0, 1.0, 1.0),
+        (f64::NAN, 1.0, 1.0),
     ] {
-        assert_eq!(Floating::<f64, 0>::new(base, []).unwrap_err(), right);
+        assert!(!is_fine(1.0, 0.0, of(x, y, z)), "{x} {y} {z}");
     }
 }

@@ -19,11 +19,11 @@ use crate::{
 /// The body that carries all the rest, such as the trunk of a robot with legs, or the frame of a drone. Its axes are its own.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Base<S> {
-    /// In kg.
+    /// In kg. More than 0.
     pub mass: S,
     /// The center of mass, in m.
     pub center: Vector3<S>,
-    /// About the center of mass, in kg m².
+    /// About the center of mass, in kg m². More than 0 about every axis.
     pub inertia: Matrix3<S>,
 }
 
@@ -171,9 +171,11 @@ impl<S: Real, const N: usize> Floating<S, N> {
     pub fn new(base: Base<S>, links: [Link<S>; N]) -> Result<Self, BadTree> {
         let is_fine = all_finite(&base.center)
             && all_finite(&base.inertia)
-            && base.mass >= S::zero()
+            && base.mass > S::zero()
             && num_traits::float::FloatCore::is_finite(base.mass)
-            && is_of_a_body(&base.inertia);
+            && is_of_a_body(&base.inertia)
+            // Something has to resist about each axis, or there is no answer to how fast it turns.
+            && base.inertia.symmetric_eigenvalues().min() > base.inertia.amax() * real(1e-6);
         if !is_fine {
             return Err(BadTree::Base);
         }

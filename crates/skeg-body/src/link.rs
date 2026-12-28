@@ -132,8 +132,8 @@ pub enum BadTree {
     /// It is not symmetric, or it says that there is mass that is far from one axis, but close to both others.
     #[error("no body has the inertia of link {0}")]
     Inertia(usize),
-    /// Something of that is wrong with the free base.
-    #[error("no body has the mass and the inertia of the base")]
+    /// Something of that is wrong with the free base, or it does not resist being moved or turned.
+    #[error("no free base has this mass and this inertia")]
     Base,
 }
 
