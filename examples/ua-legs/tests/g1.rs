@@ -1,8 +1,11 @@
 //! The Unitree G1, compared to what `MuJoCo` says about the original description. (`py/g1_links.py`)
 
-use skeg::nalgebra::{Quaternion, SVector, UnitQuaternion, Vector3};
-use skeg_body::{Pose, State, Whole};
-use ua_legs::g1::{JOINTS, feet, robot, standing};
+use skeg::{
+    Controller, Elapsed,
+    nalgebra::{Quaternion, SVector, UnitQuaternion, Vector2, Vector3},
+};
+use skeg_body::{Aim, Pose, Seen, State, Walk, Whole, Wish};
+use ua_legs::g1::{CORNERS, JOINTS, feet, robot, standing, walk};
 
 fn numbers(text: &str, name: &str) -> Vec<f64> {
     let line = text
@@ -98,4 +101,61 @@ fn it_walks_in_mujoco() {
     assert!(speed < 0.06);
     // It got somewhere.
     assert!(last[0] > 1.5 && last[1] > 1.0, "{last:?}");
+}
+
+/// How it decides what to do in one state, after some time.
+fn decides(
+    state: &State<f64, JOINTS>,
+    steps: usize,
+) -> (Walk<f64, JOINTS, CORNERS>, Aim<f64, JOINTS, CORNERS>) {
+    let mut walk = walk::<f64>();
+    let seen = Seen {
+        state: *state,
+        touching: [true; CORNERS],
+        wish: Wish {
+            moving: Vector2::zeros(),
+            turning: 0.0,
+        },
+    };
+    let mut aim = walk.step(&seen, Elapsed::seconds(0.0)).unwrap();
+    for _ in 0..steps {
+        aim = walk.step(&seen, Elapsed::seconds(0.002)).unwrap();
+    }
+    (walk, aim)
+}
+
+/// If it falls fast, its next step would have to be too long. So it comes earlier, but a foot needs some time.
+#[test]
+fn it_hurries_if_it_has_to() {
+    let usual = walk::<f64>().gait().seconds;
+    let mut state = standing::<f64>();
+    state.speeds.moving.x = 0.4;
+    let (slow, _) = decides(&state, 10);
+    state.speeds.moving.x = 1.6;
+    let (fast, _) = decides(&state, 10);
+    let (slow, fast) = (slow.state(), fast.state());
+    println!("{} s, and {} s in a hurry", slow.seconds, fast.seconds);
+    assert!(slow.since.is_some() && fast.since.is_some());
+    assert!((slow.seconds - usual).abs() < 1e-9);
+    assert!(fast.seconds < 0.75 * usual && fast.seconds >= fast.since.unwrap());
+}
+
+/// A leg that reaches far to the side cannot be as high.
+#[test]
+fn it_goes_down_if_its_legs_are_stretched() {
+    let robot = robot();
+    let mut state = standing::<f64>();
+    let up = |state: &State<f64, JOINTS>| {
+        let foot = feet::<f64>(1.0)[0];
+        let height = state.pose.place.z - robot.point(state, foot.link, &foot.at).z;
+        // Without that, a spring pulls it to the height at which it stands.
+        let (_, aim) = decides(state, 0);
+        aim.accelerations.moving.z
+            - (standing::<f64>().pose.place.z - height) * walk::<f64>().gait().stiffness
+    };
+    assert!(up(&state).abs() < 1e-6, "{}", up(&state));
+    // Both hips roll to the same side.
+    state.positions[1] = 0.3;
+    state.positions[7] = 0.3;
+    assert!(up(&state) < -1.0, "{}", up(&state));
 }

@@ -674,30 +674,27 @@ fn within<S: Real, const F: usize>(
 ) -> Vector3<S> {
     let point = level(point);
     let all = || (0..F).filter(|f| counts(*f));
-    let (mut is_outside, mut best, mut least) = (false, point, <S as FloatCore>::infinity());
+    let (mut best, mut least) = (point, <S as FloatCore>::infinity());
     for a in all() {
         for b in all().filter(|b| *b <= a) {
-            // The border is made of lines between two of the places. All other such lines are inside, so they are never closer.
+            // The border is made of lines between two of the places. All other such lines are inside, so if the point is outside, they are not closer.
             let (from, way) = (level(&places[a]), level(&(places[b] - places[a])));
-            let part = way.dot(&(point - from))
-                / FloatCore::max(way.norm_squared(), S::min_positive_value());
+            let length = FloatCore::max(way.norm_squared(), S::min_positive_value());
+            let part = way.dot(&(point - from)) / length;
             let close = from + way * FloatCore::max(FloatCore::min(part, S::one()), S::zero());
             let off = (point - close).norm_squared();
             if off < least {
                 (best, least) = (close, off);
             }
-            // It is outside if it is further along some direction than all places. The one across the border will do, or along it if all places are on one line.
-            for way in [
-                way,
-                -way,
-                way.cross(&Vector3::z()),
-                Vector3::z().cross(&way),
-            ] {
-                is_outside |= all().all(|f| way.dot(&(point - level(&places[f]))) > S::zero());
-            }
         }
     }
-    if is_outside { best } else { point }
+    // It is outside if, seen from there, all places are on the other side.
+    let way = point - best;
+    if all().all(|f| way.dot(&(level(&places[f]) - best)) <= way.norm_squared() * real(1e-3)) {
+        best
+    } else {
+        point
+    }
 }
 
 /// The same direction, but not longer than this.
@@ -766,6 +763,46 @@ mod tests {
             12,
         );
         assert!(away.norm() < 1e-4 && speed.norm() < 1e-4, "{away} {speed}");
+    }
+
+    #[test]
+    fn a_push_stays_between_the_feet() {
+        let at = |x: f64, y: f64| Vector3::new(x, y, 0.3);
+        // A square, and a point in its middle that is never the closest one.
+        let square = [
+            at(1.0, 1.0),
+            at(-1.0, 1.0),
+            at(0.1, 0.0),
+            at(1.0, -1.0),
+            at(-1.0, -1.0),
+        ];
+        for (point, close) in [
+            ([0.5, -0.2], [0.5, -0.2]),
+            ([3.0, 0.4], [1.0, 0.4]),
+            ([-2.0, 5.0], [-1.0, 1.0]),
+        ] {
+            let found = within(&square, &at(point[0], point[1]), |_| true);
+            assert!(
+                (found - Vector3::new(close[0], close[1], 0.0)).norm() < 1e-12,
+                "{found}"
+            );
+        }
+        // Only two of them, so there is only a line, and only one.
+        let found = within(&square, &at(3.0, 1.0), |f| f == 0 || f == 4);
+        assert!(
+            (found - Vector3::new(1.0, 1.0, 0.0)).norm() < 1e-12,
+            "{found}"
+        );
+        let found = within(&square, &at(1.0, 0.0), |f| f == 0 || f == 4);
+        assert!(
+            (found - Vector3::new(0.5, 0.5, 0.0)).norm() < 1e-12,
+            "{found}"
+        );
+        let found = within(&square, &at(3.0, 2.0), |f| f == 3);
+        assert!(
+            (found - Vector3::new(1.0, -1.0, 0.0)).norm() < 1e-12,
+            "{found}"
+        );
     }
 
     #[test]
