@@ -112,8 +112,8 @@ impl<S: Real, const N: usize> State<S, N> {
     }
 }
 
-/// A step has `D = 2 * N + 12` numbers: 6 for the [`Pose`], one for each joint, and then how all of that changes its speed, in the order of
-/// a [`Whole`].
+/// A step has `D = 2 * N + 12` numbers: 6 for the [`Pose`], one for each joint, and then as many for the speeds, in the order of a
+/// [`Whole`].
 ///
 /// ```compile_fail
 /// use skeg::{manifold::Manifold, nalgebra::SVector};
