@@ -81,7 +81,7 @@ crates/
                         approximation, off-policy gradient and emphatic TD, eligibility traces,
                         actor-critic, models of conditioning; HJB on a grid. The crate docs map
                         chapters to modules
-  skeg-body/            How robot arms move, for chips: torques, mass matrix, accelerations, places and Jacobians
+  skeg-body/            How robots with joints move, for chips: arms, and robots with a free base
                         of any tree of hinges and sliders, and a controller that follows a path with the model
   skeg-ur/              What is special about the arms of Universal Robots: a UR5e, and a wrapper for its torques
   skeg-lab-optimal/     Underactuated Robotics: plans, proofs and simulations for nonlinear

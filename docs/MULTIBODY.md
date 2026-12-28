@@ -56,7 +56,7 @@ What follows from that:
 
 ## Decisions
 
-The first part was built like that.
+The first two parts were built like that.
 
 - **A crate of its own, `skeg-body`,** in this workspace, and like `skeg` without `std` and without a heap. `skeg` has no models and no
   orientations [on purpose](SKEG.md#decisions). It depends on `skeg` for numbers and slopes, and `skeg` knows nothing about it.
@@ -93,7 +93,8 @@ Parts 4 and 5 do not depend on each other. Closed loops of links and inverse kin
 
 - 100 random trees with up to 12 joints agree with Drake to 1e-9 in everything, and so does a UR5e, also with a load and on a ceiling. In `f32`, its torques are off by 3e-5 N m of 100.
 - Nothing in `skeg-body` is there only because of one robot. A UR5e that holds itself against gravity stays within 2e-4 rad of its path through its wrapper, and gets 0.12 rad off without it.
-- For a UR5e, torques take 0.031 ms on the chip, the mass matrix 0.045 ms and accelerations 0.079 ms, as in the prototype. A step of `Follow` with the wrapper takes 0.067 ms of the
+- For a UR5e, torques take 0.031 ms on the chip, the mass matrix 0.045 ms and accelerations 0.079 ms, as in the prototype.
+  (Up to 20 % more if the program has a second robot, because the compiler then shares code between them.) A step of `Follow` with the wrapper takes 0.067 ms of the
   2 ms that the robot gives.
 - With the whole model, its hand draws a circle to 0.05 mm in a simulation, instead of 75 mm with springs alone. An unknown load of 3 kg makes that 46 mm.
 - A `SafetyFilter` keeps the hand off a table and all joints below their speed. It takes up to 1.2 ms. That was 2.7 ms until the arm was worked out only once per step, which is
@@ -102,9 +103,25 @@ Parts 4 and 5 do not depend on each other. Closed loops of links and inverse kin
 One thing went wrong on the way: the tool that counts cycles missed all code that had run before a step began. So all times that we wrote down before were too low, for the cone solver
 by a third. It is fixed, and checked against a count of single instructions. The times here are new.
 
+## What part 2 came to
+
+- `Floating` is a `Tree` on a `Base` that is free. 75 random ones with up to 12 joints agree with Drake to 1e-11 in everything. Nothing about arms changed, and they are as fast as before.
+- The base moves in the axes of the room and turns about its own. Rust cannot add 6 to the number of joints yet, so forces and the mass matrix come in blocks: the base, the joints, and
+  what is between them. That also helps: accelerations solve for the joints first, and then for the 6 numbers of the base.
+- A robot with four legs and 12 joints needs 0.08 ms for its forces, 0.11 ms for its mass matrix and 0.34 ms for its accelerations.
+- `Pose` and `State` are manifolds. An LQR from `skeg` brings a drone back from 1 m away and on its side.
+- A UR5e on a satellite of 100 kg misses its goal by 17 cm if it thinks that it is bolted down, and by less than 0.01 mm if each step counts how the satellite answers. If it goes round in a
+  loop five times, the satellite turns by 36°, while the momentum of both together stays 0. (The example `in_space`.)
+
+Two things went wrong on the way. A base without mass gave accelerations of 1e17 m/s², because only rounding was left to divide by. There is no right answer for one, so
+`Floating::new` refuses it. And the tests of part 1 would have passed results that are not a number, because `f64::max` skips those. There were none.
+
 ## What to do next
 
-Part 2, if something is to walk or fly. If a real arm comes first: friction and the inertia of the motors, from measurements. `skeg-lab-optimal` can already
+Part 3, if something is to walk. All simulations so far use the same equations as the controllers, so they show the best case. For contact, that is not good enough: it needs a simulator that
+others wrote, and that has friction and contact. [MuJoCo](https://mujoco.org) is a good candidate. It would run on a computer next to the tests, as Drake does now.
+
+If a real arm comes first: friction and the inertia of the motors, from measurements. `skeg-lab-optimal` can already
 [fit](../crates/skeg-lab-optimal/src/identify.rs) such numbers for two links.
 
 ## Why a UR5e
