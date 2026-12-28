@@ -2,13 +2,14 @@ use nalgebra::{RowSVector, SMatrix, SVector};
 use num_traits::float::FloatCore;
 
 use super::{
-    Task,
+    AnyTask,
     curved::{Curved, slopes},
     sets::Set,
     tube::Reach,
 };
 use crate::{
     Policy,
+    manifold::Space,
     real::{Real, all_finite, real, symmetric},
 };
 
@@ -25,7 +26,7 @@ use crate::{
 pub(super) struct Track<S, const N: usize, const M: usize, const H: usize> {
     /// The inputs of all steps.
     pub inputs: SMatrix<S, M, H>,
-    /// The state before each step, and the one after the last.
+    /// The state before each step, and the one after the last, as [coordinates](Space::coordinates).
     pub states: SMatrix<S, N, H>,
     pub end: SVector<S, N>,
     /// How much to add to each input for each unit that the state is off.
@@ -43,21 +44,48 @@ impl<S: Real, const N: usize, const M: usize, const H: usize> Track<S, N, M, H> 
     }
 
     /// The states that some inputs lead to. There are no gains yet.
-    pub fn new<P: Task<S, N, M, C>, const C: usize>(
+    pub fn new<P: AnyTask<S, N, M, C>, const C: usize>(
         task: &P,
         from: &SVector<S, N>,
         inputs: SMatrix<S, M, H>,
     ) -> Self {
         let mut track = Self {
             inputs,
-            end: *from,
             ..Self::blank()
         };
+        let mut state = P::State::at(from);
         for k in 0..H {
-            track.states.set_column(k, &track.end);
-            track.end = task.next(&track.end, &inputs.column(k).into_owned());
+            track.states.set_column(k, &state.coordinates());
+            state = task.next(k, &state, &inputs.column(k).into_owned());
         }
+        track.end = state.coordinates();
         track
+    }
+
+    /// The state after step `k`, as coordinates.
+    fn after(&self, k: usize) -> SVector<S, N> {
+        if k + 1 < H {
+            self.states.column(k + 1).into_owned()
+        } else {
+            self.end
+        }
+    }
+
+    /// How the state after step `k` changes with the one before it and with the input.
+    fn slopes<P: AnyTask<S, N, M, C>, const C: usize>(
+        &self,
+        task: &P,
+        k: usize,
+    ) -> (SMatrix<S, N, N>, SMatrix<S, N, M>) {
+        let state = P::State::at(&self.states.column(k).into_owned());
+        let input = self.inputs.column(k).into_owned();
+        let next = task.next(
+            k,
+            &state.moved(&Curved::states(&SVector::zeros())),
+            &Curved::inputs(&input),
+        );
+        let (_, a, b) = slopes(&P::State::at(&self.after(k)).step_to(&next));
+        (a, b)
     }
 
     /// Finds the gains that are best if errors count as much as `weights` says for the state and for the
@@ -66,7 +94,7 @@ impl<S: Real, const N: usize, const M: usize, const H: usize> Track<S, N, M, H> 
     /// It takes the last step to go on for as long as the whole plan. Otherwise there would be almost no
     /// gain at the end, since nothing seems to come after it. But if the next plan is late, that is just
     /// where it is needed.
-    pub fn stabilize<P: Task<S, N, M, C>, const C: usize>(
+    pub fn stabilize<P: AnyTask<S, N, M, C>, const C: usize>(
         &mut self,
         task: &P,
         (state, input): &(SVector<S, N>, SVector<S, M>),
@@ -77,11 +105,7 @@ impl<S: Real, const N: usize, const M: usize, const H: usize> Track<S, N, M, H> 
         );
         let mut later = q;
         for k in (0..H).rev() {
-            let (x, u) = (
-                self.states.column(k).into_owned(),
-                self.inputs.column(k).into_owned(),
-            );
-            let (_, a, b) = slopes(&task.next(&Curved::states(&x), &Curved::inputs(&u)));
+            let (a, b) = self.slopes(task, k);
             for _ in 0..if k + 1 == H { H + 1 } else { 1 } {
                 let push = b.transpose() * later;
                 let gain = (r + push * b)
@@ -101,18 +125,14 @@ impl<S: Real, const N: usize, const M: usize, const H: usize> Track<S, N, M, H> 
 
     /// What to do in a state during step `k`, when `part` of that step is over. It may be more than is
     /// allowed. `None` after the end.
-    pub fn command(&self, state: &SVector<S, N>, k: usize, part: S) -> Option<SVector<S, M>> {
+    pub fn command<X: Space<S, N>>(&self, state: &X, k: usize, part: S) -> Option<SVector<S, M>> {
         if k >= H {
             return None;
         }
-        let here = self.states.column(k).into_owned();
-        let next = if k + 1 < H {
-            self.states.column(k + 1).into_owned()
-        } else {
-            self.end
-        };
-        let planned = here + (next - here) * part;
-        Some(self.inputs.column(k) + self.gains[k] * (state - planned))
+        let here = X::at(&self.states.column(k).into_owned());
+        let next = X::at(&self.after(k));
+        let planned = here.plus(&(next.minus(&here) * part));
+        Some(self.inputs.column(k) + self.gains[k] * state.minus(&planned))
     }
 }
 
@@ -139,7 +159,7 @@ pub struct Plan<S, P, const N: usize, const M: usize, const H: usize, const C: u
 impl<S, P, const N: usize, const M: usize, const H: usize, const C: usize> Plan<S, P, N, M, H, C>
 where
     S: Real,
-    P: Task<S, N, M, C>,
+    P: AnyTask<S, N, M, C>,
 {
     /// A plan that was made somewhere else, such as on a computer with much more time.
     ///
@@ -150,6 +170,8 @@ where
     /// `input = planned input + gain * (planned state - state)`. So the gains of a time-varying LQR fit as
     /// they are, if they are for a law like `u = u₀ - K (x - x₀)`. If the design has another sign, turn it
     /// around first.
+    ///
+    /// States that are not vectors have to be [coordinates](Space::coordinates), and gains are about steps between them.
     ///
     /// `None` if `seconds` is not above 0, or if there is NaN or infinity in any of the others.
     ///
@@ -235,19 +257,16 @@ where
     /// Together with [`with_feedback`](Self::with_feedback), it takes a bit longer than a round of an
     /// [`Ilqr`](crate::optimize::ilqr::Ilqr). The time grows with the square of the number of steps.
     ///
+    /// Limits must not depend on [notes](Space::COMPLETE) of a state, because a plan has none.
+    ///
     /// Give the result to a [`Careful`](super::tube::Careful) task, and the next plan leaves that much room.
     pub fn reach<const W: usize>(&self, gusts: &SMatrix<S, N, W>) -> Reach<S, M, H, C> {
         let track = &self.track;
         let mut closed = [SMatrix::<S, N, N>::zeros(); H];
         let mut reach = Reach::none();
         for k in 0..H {
-            let (x, u) = (
-                track.states.column(k).into_owned(),
-                track.inputs.column(k).into_owned(),
-            );
             let gain = &track.gains[k];
-            let next = self.task.next(&Curved::states(&x), &Curved::inputs(&u));
-            let (_, a, b) = slopes(&next);
+            let (a, b) = track.slopes(&self.task, k);
             closed[k] = a + b * gain;
             // What a change along this at step `k` can come from: the gusts of all steps before.
             let so_far = |mut along: RowSVector<S, N>| {
@@ -262,12 +281,9 @@ where
                 reach.inputs[(i, k)] = so_far(gain.row(i).into_owned());
             }
             if C > 0 {
-                let after = if k + 1 < H {
-                    track.states.column(k + 1).into_owned()
-                } else {
-                    track.end
-                };
-                let (after, input) = (Curved::states(&after), Curved::inputs(&u));
+                let after = P::State::at(&track.after(k));
+                let after = after.moved(&Curved::states(&SVector::zeros()));
+                let input = Curved::inputs(&track.inputs.column(k).into_owned());
                 let (_, x, u) = slopes(&self.task.excess(k, &after, &input));
                 for i in 0..C {
                     let (x, u) = (x.row(i), u.row(i));
@@ -279,7 +295,8 @@ where
         reach
     }
 
-    /// The state that it expects after the last step.
+    /// The state that it expects after the last step. If a state is not a vector, these are its
+    /// [coordinates](Space::coordinates).
     pub const fn end(&self) -> &SVector<S, N> {
         &self.track.end
     }
@@ -289,7 +306,8 @@ where
         &self.track.inputs
     }
 
-    /// The state that it expects before each step, one column for each.
+    /// The state that it expects before each step, one column for each. If a state is not a vector, these are its
+    /// [coordinates](Space::coordinates).
     pub const fn states(&self) -> &SMatrix<S, N, H> {
         &self.track.states
     }
@@ -304,14 +322,14 @@ impl<S, P, const N: usize, const M: usize, const H: usize, const C: usize> Polic
     for Plan<S, P, N, M, H, C>
 where
     S: Real,
-    P: Task<S, N, M, C>,
+    P: AnyTask<S, N, M, C>,
 {
     type Scalar = S;
-    type State = SVector<S, N>;
+    type State = P::State;
     type Command = SVector<S, M>;
 
-    fn command(&self, state: &SVector<S, N>, age: S) -> Option<SVector<S, M>> {
-        if !(all_finite(state) && age >= S::zero()) {
+    fn command(&self, state: &P::State, age: S) -> Option<SVector<S, M>> {
+        if !(all_finite(&state.coordinates()) && age >= S::zero()) {
             return None;
         }
         let steps = age / self.step;

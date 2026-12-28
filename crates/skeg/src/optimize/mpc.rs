@@ -4,7 +4,7 @@ use nalgebra::{SMatrix, SVector};
 use num_traits::float::FloatCore;
 
 use super::{
-    Limit, Number, Objective, Plan, Status,
+    Limit, Number, Objective, Plan, Slope, Status,
     curved::{Curved, Sloped, weighted},
     limits::{Limited, Limits, Outcome, Search},
     number::varying,
@@ -13,6 +13,7 @@ use super::{
 };
 use crate::{
     Anytime, Controller, Elapsed,
+    manifold::Space,
     real::{Real, all_finite, real},
 };
 
@@ -62,6 +63,101 @@ pub trait Task<S: Real, const N: usize, const M: usize, const C: usize = 0> {
     /// other steps.
     fn limit(&self, _row: usize) -> Limit {
         Limit::NotAbove
+    }
+}
+
+/// A [`Task`] whose state can be any [`Space`], such as an orientation, or a robot that is free to turn. Its model may also
+/// change from step to step, as for a robot whose feet leave the ground.
+///
+/// Every [`Task`] is one, so write a `Task` if your state is a vector and always moves in the same way. If you cannot, implement this
+/// one instead, and not both. The solvers take either.
+///
+/// Implement it for `f64` or for `f32`, or once for each. Rust does not allow one for all [`Real`] numbers at once, because somebody else could still
+/// make the same type a `Task`.
+///
+/// `N` is the size of a step between two states. Everything else is as for a [`Task`].
+pub trait AnyTask<S: Real, const N: usize, const M: usize, const C: usize = 0> {
+    /// The state, made of plain numbers.
+    type State: Space<S, N, With<S> = Self::State>;
+
+    /// The state after a step. `step` counts from 0, which is now.
+    fn next<T: Number<S>>(
+        &self,
+        step: usize,
+        state: &<Self::State as Space<S, N>>::With<T>,
+        input: &SVector<T, M>,
+    ) -> <Self::State as Space<S, N>>::With<T>;
+
+    /// See [`Task::cost`].
+    ///
+    /// For an orientation, take something smooth that is 0 at the goal, such as how far a few points on the body are from where they should be.
+    fn cost<T: Number<S>>(
+        &self,
+        step: usize,
+        state: &<Self::State as Space<S, N>>::With<T>,
+        input: &SVector<T, M>,
+    ) -> T;
+
+    /// See [`Task::final_cost`].
+    fn final_cost<T: Number<S>>(&self, state: &<Self::State as Space<S, N>>::With<T>) -> T;
+
+    /// See [`Task::allowed`].
+    fn allowed(&self) -> impl Set<S, M>;
+
+    /// See [`Task::excess`]. `state` comes straight from [`next`](Self::next), so it still has the
+    /// [notes](Space::COMPLETE) about that step.
+    fn excess<T: Number<S>>(
+        &self,
+        _step: usize,
+        _state: &<Self::State as Space<S, N>>::With<T>,
+        _input: &SVector<T, M>,
+    ) -> SVector<T, C> {
+        SVector::from_element(T::zero())
+    }
+
+    /// See [`Task::limit`].
+    fn limit(&self, _row: usize) -> Limit {
+        Limit::NotAbove
+    }
+}
+
+impl<S: Real, P: Task<S, N, M, C>, const N: usize, const M: usize, const C: usize>
+    AnyTask<S, N, M, C> for P
+{
+    type State = SVector<S, N>;
+
+    fn next<T: Number<S>>(
+        &self,
+        _: usize,
+        state: &SVector<T, N>,
+        input: &SVector<T, M>,
+    ) -> SVector<T, N> {
+        Task::next(self, state, input)
+    }
+
+    fn cost<T: Number<S>>(&self, step: usize, state: &SVector<T, N>, input: &SVector<T, M>) -> T {
+        Task::cost(self, step, state, input)
+    }
+
+    fn final_cost<T: Number<S>>(&self, state: &SVector<T, N>) -> T {
+        Task::final_cost(self, state)
+    }
+
+    fn allowed(&self) -> impl Set<S, M> {
+        Task::allowed(self)
+    }
+
+    fn excess<T: Number<S>>(
+        &self,
+        step: usize,
+        state: &SVector<T, N>,
+        input: &SVector<T, M>,
+    ) -> SVector<T, C> {
+        Task::excess(self, step, state, input)
+    }
+
+    fn limit(&self, row: usize) -> Limit {
+        Task::limit(self, row)
     }
 }
 
@@ -234,7 +330,7 @@ impl<S, P, const N: usize, const M: usize, const H: usize, const C: usize, const
     Mpc<S, P, N, M, H, C, K>
 where
     S: Real,
-    P: Task<S, N, M, C>,
+    P: AnyTask<S, N, M, C>,
 {
     /// `seconds` is the time that one step of the task takes. Give it states at about that rate.
     ///
@@ -326,12 +422,12 @@ where
     }
 
     /// Where the plan leads from a state: the state after each step.
-    pub fn states(&self, from: &SVector<S, N>) -> [SVector<S, N>; H] {
+    pub fn states(&self, from: &P::State) -> [P::State; H] {
         let mut state = *from;
         core::array::from_fn(|k| {
             state = self
                 .task
-                .next(&state, &self.memory.track.inputs.column(k).into_owned());
+                .next(k, &state, &self.memory.track.inputs.column(k).into_owned());
             state
         })
     }
@@ -386,14 +482,14 @@ where
             return inputs;
         };
         let (track, allowed) = (&self.memory.track, self.task.allowed());
-        let mut state = *from;
+        let mut state = P::State::at(from);
         for k in 0..H {
             let mut input = track
                 .command(&state, k + steps, shift.rest)
                 .unwrap_or_else(|| track.inputs.column(H - 1).into_owned());
             allowed.project(&mut input);
             inputs.set_column(k, &input);
-            state = self.task.next(&state, &input);
+            state = self.task.next(k, &state, &input);
         }
         inputs
     }
@@ -473,15 +569,15 @@ impl<S, P, const N: usize, const M: usize, const H: usize, const C: usize, const
     Controller for Mpc<S, P, N, M, H, C, K>
 where
     S: Real,
-    P: Task<S, N, M, C>,
+    P: AnyTask<S, N, M, C>,
 {
     type Scalar = S;
-    type Input = SVector<S, N>;
+    type Input = P::State;
     type Output = Decision<S, M>;
     type State = MpcState<S, N, M, H, C>;
 
     /// `None` also if the model gives NaN or infinity for the state.
-    fn step(&mut self, state: &SVector<S, N>, time: Elapsed<S>) -> Option<Decision<S, M>> {
+    fn step(&mut self, state: &P::State, time: Elapsed<S>) -> Option<Decision<S, M>> {
         if !self.begin(state, time) {
             return None;
         }
@@ -503,10 +599,11 @@ impl<S, P, const N: usize, const M: usize, const H: usize, const C: usize, const
     for Mpc<S, P, N, M, H, C, K>
 where
     S: Real,
-    P: Task<S, N, M, C>,
+    P: AnyTask<S, N, M, C>,
 {
-    fn begin(&mut self, state: &SVector<S, N>, time: Elapsed<S>) -> bool {
-        if !(all_finite(state) && time.is_valid()) {
+    fn begin(&mut self, state: &P::State, time: Elapsed<S>) -> bool {
+        let from = state.coordinates();
+        if !(all_finite(&from) && time.is_valid()) {
             self.run = None;
             return false;
         }
@@ -519,7 +616,7 @@ where
             None => limits = Limits::new(self.search.weight),
         }
         self.run = Some(Run {
-            from: *state,
+            from,
             phase: Phase::Repair,
             shift,
             waited,
@@ -563,7 +660,7 @@ pub struct Shooting<'a, S, P, const N: usize, const H: usize, const C: usize = 0
 }
 
 impl<'a, S: Real, P, const N: usize, const H: usize, const C: usize> Shooting<'a, S, P, N, H, C> {
-    /// Plans that start in the state `from`.
+    /// Plans that start in the state `from`. If that is not a vector, give its [coordinates](Space::coordinates).
     pub const fn new(task: &'a P, from: &'a SVector<S, N>) -> Self {
         Self { task, from }
     }
@@ -574,18 +671,18 @@ impl<'a, S: Real, P, const N: usize, const H: usize, const C: usize> Shooting<'a
         &self,
         inputs: &SMatrix<S, M, H>,
         limits: Option<&Limits<S, C, H>>,
-        mut f: impl FnMut(usize, &SVector<S, N>),
-    ) -> (S, SVector<S, N>)
+        mut f: impl FnMut(usize, &P::State),
+    ) -> (S, P::State)
     where
-        P: Task<S, N, M, C>,
+        P: AnyTask<S, N, M, C>,
     {
-        let mut state = *self.from;
+        let mut state = P::State::at(self.from);
         let mut cost = S::zero();
         for k in 0..H {
             f(k, &state);
             let input = inputs.column(k).into_owned();
             cost += self.task.cost(k, &state, &input);
-            state = self.task.next(&state, &input);
+            state = self.task.next(k, &state, &input);
             if let Some(limits) = limits.filter(|_| C > 0) {
                 let excess = self.task.excess(k, &state, &input);
                 cost += limits.cost(k, &excess, |row| self.task.limit(row));
@@ -595,22 +692,23 @@ impl<'a, S: Real, P, const N: usize, const H: usize, const C: usize> Shooting<'a
     }
 
     /// How the cost from step `k` on changes with the state before it, and with its input. `later` says how it
-    /// changes with the state after the step.
+    /// changes with the state `after` the step.
     fn slopes<const M: usize>(
         &self,
         k: usize,
-        state: &SVector<S, N>,
+        [state, after]: [&P::State; 2],
         input: &SVector<S, M>,
         later: &SVector<S, N>,
         limits: Option<&Limits<S, C, H>>,
     ) -> (SVector<S, N>, SVector<S, M>)
     where
-        P: Task<S, N, M, C>,
+        P: AnyTask<S, N, M, C>,
     {
-        let (state, input) = (Curved::states(state), Curved::inputs(input));
+        let state = state.moved(&Curved::states(&SVector::zeros()));
+        let input = Curved::inputs(input);
         let cost: Sloped<S, N, M> = self.task.cost(k, &state, &input);
-        let next = self.task.next(&state, &input);
-        let after = weighted(&next, later);
+        let next = self.task.next(k, &state, &input);
+        let after = weighted(&after.step_to(&next), later);
         let (mut x, mut u) = (cost.x + after.0, cost.u + after.1);
         if let Some(limits) = limits.filter(|_| C > 0) {
             let excess = self.task.excess(k, &next, &input);
@@ -628,7 +726,7 @@ impl<S, P, const N: usize, const M: usize, const H: usize, const C: usize> Limit
     for Shooting<'_, S, P, N, H, C>
 where
     S: Real,
-    P: Task<S, N, M, C>,
+    P: AnyTask<S, N, M, C>,
 {
     fn cost(&self, inputs: &SMatrix<S, M, H>, limits: Option<&Limits<S, C, H>>) -> S {
         let (cost, state) = self.simulate(inputs, limits, |_, _| {});
@@ -641,18 +739,21 @@ where
         limits: Option<&Limits<S, C, H>>,
     ) -> (S, SMatrix<S, M, H>) {
         // Forward, to know all states.
-        let mut before = [SVector::<S, N>::zeros(); H];
+        let mut before = [P::State::origin(); H];
         let (cost, state) = self.simulate(inputs, limits, |k, state| before[k] = *state);
-        let end = self.task.final_cost(&varying(&state));
+        let end = self
+            .task
+            .final_cost::<Slope<S, N>>(&state.moved(&varying(&SVector::zeros())));
 
         // Backward, to know what each state does to the rest of the cost. (This is known as the adjoint
         // method.)
         let mut later = SVector::from(end.slopes);
         let mut gradient = SMatrix::<S, M, H>::zeros();
+        let mut after = state;
         for (k, before) in before.iter().enumerate().rev() {
             let input = inputs.column(k).into_owned();
-            let slopes = self.slopes(k, before, &input, &later, limits);
-            later = slopes.0;
+            let slopes = self.slopes(k, [before, &after], &input, &later, limits);
+            (later, after) = (slopes.0, *before);
             gradient.set_column(k, &slopes.1);
         }
         (cost + end.value, gradient)
@@ -671,10 +772,10 @@ where
         if C == 0 {
             return;
         }
-        let mut state = *self.from;
+        let mut state = P::State::at(self.from);
         for k in 0..H {
             let input = inputs.column(k).into_owned();
-            state = self.task.next(&state, &input);
+            state = self.task.next(k, &state, &input);
             f(k, &self.task.excess(k, &state, &input));
         }
     }
@@ -688,7 +789,7 @@ impl<S, P, const N: usize, const M: usize, const H: usize, const C: usize> Objec
     for Shooting<'_, S, P, N, H, C>
 where
     S: Real,
-    P: Task<S, N, M, C>,
+    P: AnyTask<S, N, M, C>,
 {
     fn cost(&self, inputs: &SMatrix<S, M, H>) -> S {
         Limited::cost(self, inputs, None)

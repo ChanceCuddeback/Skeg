@@ -48,7 +48,7 @@ pub mod tube;
 
 pub use limits::{Limit, Status};
 pub use mhe::{Belief, Mhe, MheState, Observed, Seen};
-pub use mpc::{Decision, Mpc, MpcState, Shooting, Task};
+pub use mpc::{AnyTask, Decision, Mpc, MpcState, Shooting, Task};
 pub use number::{Number, Slope};
 pub(crate) use number::{jacobian, varying};
 pub use panoc::{Objective, Panoc, Progress};
