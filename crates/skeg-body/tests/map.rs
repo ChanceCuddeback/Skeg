@@ -365,8 +365,10 @@ fn a_robot_that_drifts_still_knows_the_ground_around_its_feet() {
     }
     // Where nobody saw anything, it believes the foot at once.
     let mut other = HeightMap::<f64, 16>::new(LOOK);
+    assert!(other.go(&ORIGIN, 9.0));
     assert!(other.feel(&[Vector3::new(0.0, 0.0, 0.5)], 0.002));
-    assert!((other.height(&ORIGIN).unwrap().0 - 0.5).abs() < 1e-12);
+    let (height, sigma) = other.height(&ORIGIN).unwrap();
+    assert!((height - 0.5).abs() < 1e-12 && (sigma - 0.002).abs() < 1e-9);
 }
 
 #[test]
