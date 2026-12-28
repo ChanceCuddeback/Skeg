@@ -7,10 +7,14 @@ and somebody pushes it. The controller does not know that. Arms and legs are sol
     cargo build --release -p ua-legs
     python py/mujoco_legs.py
     python py/mujoco_legs.py --table
+    python py/mujoco_legs.py --terrain
 
 Writes runs to `examples/ua-legs/tests/reference`: it stands (`stand.txt`), it walks (`trot.txt`), and a humanoid does (`walk.txt`). Tests and the examples `four_legs`, `trot`, `alone` and
 `humanoid` read them. With `--table`, it only
 counts how many shoves it survives. For the robot with four legs, that takes a few minutes, and for the humanoid half an hour. `--table humanoid` counts only those.
+With `--terrain`, nobody pushes, but it walks on slopes, on slippery ground and in snow. `--terrain humanoid --assume 0.2` does that for the humanoid only, and tells its controller that friction.
+
+With `--controller path`, all of that uses another program. It gets the same arguments and has to speak like `in_mujoco`, so different kinds of controllers can be compared on the same ground.
 """
 import subprocess
 import sys
@@ -24,6 +28,9 @@ from common import Answers
 from mujoco_robot import Robot
 
 ROOT = Path(__file__).resolve().parent.parent
+PROGRAM = sys.argv[sys.argv.index("--controller") + 1] if "--controller" in sys.argv else ROOT / "target/release/in_mujoco"
+# Where a slope begins, in m ahead.
+EDGE = 0.4
 SECONDS, EVERY, STEP = 10.5, 2, 0.001
 # When, for how long, and with which force on the body (in N, in the axes of the room).
 SHOVES = [(6.8, 0.1, (0, 50, 0)), (8.0, 0.1, (80, 0, 0)), (9.2, 0.1, (-40, -40, 40))]
@@ -31,7 +38,7 @@ SHOVES = [(6.8, 0.1, (0, 50, 0)), (8.0, 0.1, (80, 0, 0)), (9.2, 0.1, (-40, -40, 
 
 class Controller:
     def __init__(self, friction, what="stand", alone=False, careless=False):
-        self.program = subprocess.Popen([ROOT / "target/release/in_mujoco", what, str(friction), alone if isinstance(alone, str) else "alone" if alone else "told", "careless" if careless else "careful"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.program = subprocess.Popen([PROGRAM, what, str(friction), alone if isinstance(alone, str) else "alone" if alone else "told", "careless" if careless else "careful"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.links, self.base, self.feet, self.ends, self.start = (self.read(name) for name in ("links", "base", "feet", "ends", "start"))
         self.radius, self.sticky, *self.sensor = self.read("more")
         self.feet = self.feet.reshape(-1, 4)
@@ -47,11 +54,17 @@ class Controller:
         return self.read("do")
 
 
-def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, noise=0.0, load=0.0, rough=0.0, late=0, alone=False, seed=4, solid=True, careless=False):
+def height(ahead, slope):
+    """How high the ground is there, if it goes up by `slope` degrees after the first bit."""
+    return np.tan(np.radians(slope)) * max(ahead - EDGE, 0)
+
+
+def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, noise=0.0, load=0.0, rough=0.0, late=0, alone=False, seed=4, solid=True, careless=False, slope=0.0, sink=0.0):
     """Returns one row for each step: the time, what the controller saw, what it answered, and the real forces and places of the feet.
 
     The controller knows nothing of these: `noise` in what it sees (1 is like sensors that you can buy), a `load` in kg on its back, plates on the floor
-    that are up to `rough` m high, and that it sees everything so many steps too `late`.
+    that are up to `rough` m high, and that it sees everything so many steps too `late`. The ground can go up by `slope` degrees (down if it is below 0), or give way like
+    snow: a pressure of 32 kPa, as below a humanoid on one foot, makes a hole of `sink` m that stays. That is a simple model, and nobody compared it with real snow.
     If it is `alone`, nobody tells it where it is and how it moves. It only has a gyroscope and an accelerometer with noise and with constant errors, its joints, which are not
     calibrated perfectly, and its feet. If `alone` is "numb", there are no switches in its feet either.
     If it is not `solid`, its limbs go through each other. If it is `careless`, its controller does not know that they are solid.
@@ -107,19 +120,37 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, n
 
     ground = f'friction="{friction} 0.005 0.0001"'
     world = f'<geom name="floor" type="plane" size="5 5 1" {ground}/>'
+    snow = ""
+    if slope != 0:
+        angle, thick = np.radians(slope), 0.2
+        ahead, up = np.array([np.cos(angle), np.sin(angle)]), np.array([-np.sin(angle), np.cos(angle)])
+        middle = np.array([EDGE, 0]) + 5 * ahead - thick * up
+        world = (f'<geom name="floor" type="box" size="2.5 5 {thick}" pos="{EDGE - 2.5} 0 {-thick}" {ground}/>'
+                 f'<geom name="slope" type="box" size="5 5 {thick}" pos="{middle[0]} 0 {middle[1]}" quat="{np.cos(angle / 2)} 0 {-np.sin(angle / 2)} 0" {ground}/>')
+    if sink > 0:
+        # Columns that slide down if something presses harder than their friction, and stay there. The usual friction of MuJoCo creeps, so this one is as hard as it gets.
+        size = 0.05
+        world = f'<geom name="floor" type="plane" size="5 5 1" pos="0 0 -0.4" {ground}/>'
+        hard = 'solreffriction="0.002 1" solimpfriction="0.9999 0.9999 0.001"'
+        for i, x in enumerate(np.arange(-0.6, 2.6, size)):
+            for j, y in enumerate(np.arange(-0.9, 0.9, size)):
+                snow += (f'<body gravcomp="1" pos="{x + size / 2} {y + size / 2} -0.1"><joint name="snow{i}_{j}" type="slide" axis="0 0 1" damping="20" frictionloss="1" {hard}/>'
+                         f'<geom type="box" size="{size / 2} {size / 2} 0.1" mass="0.3" contype="2" conaffinity="1" {ground}/></body>')
     if rough > 0:
         for x, y in np.ndindex(36, 36):
             high = rng.uniform(0, rough) / 2
             place = np.array([x - 9.5, y - 13.5]) * 0.1
             if high > 1e-4 and np.abs(place).max() > 0.35:
                 world += f'<geom type="box" size="0.05 0.05 {high}" pos="{place[0]} {place[1]} {high}" {ground}/>'
-    robot = Robot(control.links, control.base, [0, 0, -9.81], extra=shapes, world=world, ends=control.ends.reshape(-1, 2), sticky=control.sticky, assets=assets, sensors='<gyro site="sensor"/><accelerometer site="sensor"/>',
+    robot = Robot(control.links, control.base, [0, 0, -9.81], extra=shapes, world=world, ends=control.ends.reshape(-1, 2), sticky=control.sticky, assets=assets, after=snow, sensors='<gyro site="sensor"/><accelerometer site="sensor"/>',
                   options=f'timestep="{STEP}" cone="elliptic" impratio="10" integrator="implicitfast"')
     model, data = robot.model, robot.data
     robot.put(control.start[:3] + [0, 0, radius], [1, 0, 0, 0], control.start[3:], np.zeros(6 + n))
     feet = [model.geom(f"sole{int(foot[0])}" if radius == 0 else f"foot{i}").id for i, foot in enumerate(control.feet)]
     links, spots = [robot.body(int(foot[0])) for foot in control.feet], control.feet[:, 1:]
     rows, touching, saw = [], np.zeros(f), []
+    columns = [i for i in range(model.njnt) if model.joint(i).name.startswith("snow")]
+    pressed, slides = model.jnt_qposadr[columns], model.jnt_dofadr[columns]
     # Somebody holds it still until it starts.
     felt = [np.r_[0, 0, 0, 0, 0, 9.81]]
     own = np.random.default_rng(seed)
@@ -139,6 +170,9 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, n
             answer = control.ask(saw[max(len(saw) - 1 - late, 0)])
         data.qfrc_applied[robot.order[6:]] = answer[:n]
         data.xfrc_applied[robot.body(-1), :3] = sum(np.array(force) * (start <= time < start + length) for start, length, force in shoves)
+        if sink > 0:
+            # The deeper, the harder. In N for each column.
+            model.dof_frictionloss[slides] = 1 + 32e3 * size**2 * np.maximum(-data.qpos[pressed], 0) / sink
         mujoco.mj_step(model, data)
         felt.append(data.sensordata.copy())
         if k % EVERY == 0:
@@ -155,7 +189,7 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, n
             # Nobody can tell which corner of a sole touches the ground.
             touching = np.array([sum(pushes[i, 2] for i in range(f) if links[i] == link) > 1.0 for link in links])
             rows.append(np.r_[seen, answer[: n + 3 * f + 1], pushes.ravel(), places.ravel(), answer[n + 3 * f + 1 : n + 3 * f + 11]])
-        if data.qpos[2] < 0.3 * control.start[2]:
+        if data.qpos[2] - height(data.qpos[0], slope) < 0.3 * control.start[2]:
             break
     control.program.stdin.close()
     return np.array(rows)
@@ -201,6 +235,27 @@ def table(which=""):
                 count(f"{name}{how}, everything is hard", what, (90, 120, 150, 180), moments, more_ways, given)
 
 
+def stays_up(job):
+    what, believed, seconds, more = job
+    run = simulate(believed, more["friction"], what, [], seconds, alone=True, **{key: x for key, x in more.items() if key != "friction"})
+    return run[-1, 0] > seconds - 0.1 and run[-1, 3] - height(run[-1, 1], more.get("slope", 0)) > 0.8 * run[0, 3]
+
+
+def terrain(which="", believed=0.4, count=8):
+    """How often they are still up after they walked ahead, to the side and round a curve, with nothing but their own sensors. In snow, they only walk ahead."""
+    from multiprocessing import Pool
+    grounds = {"level": {}}
+    grounds |= {f"{abs(slope)}° {'up' if slope > 0 else 'down'}": dict(slope=slope) for slope in (5, -5, 8, -8, 10, -10, 15, -15)}
+    grounds |= {f"friction of {friction}": dict(friction=friction) for friction in (0.3, 0.2, 0.15, 0.1)}
+    grounds |= {f"snow, {100 * sink:.0f} cm": dict(friction=0.4, sink=sink) for sink in (0.01, 0.02, 0.03, 0.04)}
+    grounds |= {"packed snow (friction of 0.2, 1 cm)": dict(friction=0.2, sink=0.01)}
+    with Pool() as pool:
+        for what, name in (("trot", "four legs"), ("walk", "humanoid")):
+            for ground, more in grounds.items() if name.startswith(which) else ():
+                jobs = [(what, believed, 7.0 if "sink" in more else 18.0, dict(dict(friction=0.6, seed=seed), **more)) for seed in range(count)]
+                print(f"{name}, assumes {believed}, {ground}: {sum(pool.map(stays_up, jobs, chunksize=1))} of {count}", flush=True)
+
+
 def record(answers, name, run, parts):
     """Every 40 ms. The controller works in `f32`, so more digits would not mean anything."""
     for part in parts:
@@ -211,7 +266,10 @@ def record(answers, name, run, parts):
 
 if __name__ == "__main__":
     if "--table" in sys.argv:
-        sys.exit(table(*sys.argv[2:]))
+        sys.exit(table(*sys.argv[2:3]))
+    if "--terrain" in sys.argv:
+        which = [x for x in sys.argv[2:3] if not x.startswith("-")]
+        sys.exit(terrain(*which, believed=float(sys.argv[sys.argv.index("--assume") + 1]) if "--assume" in sys.argv else 0.4))
     answers = Answers("stand", __file__)
     answers.file = ROOT / "examples/ua-legs/tests/reference/stand.txt"
     # It is 0.6. Somebody who is careful, somebody who believes the measurement almost, and somebody who does not care.

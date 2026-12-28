@@ -149,6 +149,37 @@ And of 60, with a delay of 2 ms, 2 kg that they do not know about, and plates of
 
 Arms and legs are solid there. Those of the humanoid have their published shapes, and `Limbs` keeps them apart.
 
+### Slopes, ice and snow
+
+`Walk` expects level and firm ground, and `WholeBody` believes the friction that you tell it. How often robots are still up after they walked ahead, to the side and round a curve with their own
+sensors only, of 8 (`python py/mujoco_legs.py --terrain`). In snow, they walk for 4 s:
+
+| | humanoid, assumes a friction of 0.4 | humanoid, assumes 0.2 | four legs, assume 0.4 |
+|---|---|---|---|
+| level | 8 | 8 | 8 |
+| 5° up | 8 | 8 | 8 |
+| 5° down | 8 | 8 | 8 |
+| 8° up | 3 | 8 | 8 |
+| 8° down | 5 | 6 | 8 |
+| 10° up | 0 | 0 | 8 |
+| 10° down | 0 | 0 | 8 |
+| 15° up | 0 | 0 | 4 |
+| 15° down | 0 | 0 | 1 |
+| friction of 0.3 | 8 | 8 | 8 |
+| friction of 0.2 | 0 | 8 | 8 |
+| friction of 0.15 | 0 | 8 | 4 |
+| friction of 0.1 | 0 | 0 | 0 |
+| snow, 1 cm | 6 | 8 | 8 |
+| snow, 2 cm | 3 | 2 | 8 |
+| snow, 3 cm | 1 | 2 | 8 |
+| snow, 4 cm | 0 | 1 | 8 |
+| packed snow (friction of 0.2, 1 cm) | 8 | 8 | 8 |
+
+**So tell it less friction than there is.** If it believes in more, it pushes to the side harder than the ground can hold.
+
+Snow is a simple model there: columns of 5 cm that go down if something presses on them, and stay there. The number says how deep with 32 kPa, as below a humanoid on one foot. Nobody compared it
+with real snow. With `--controller`, the same grounds test any other controller that speaks like `in_mujoco`.
+
 ### Knowing where it is
 
 `WholeBody` and `Walk` need the `State` of the robot, and no sensor tells that. `Sense` works it out from what a robot carries itself: a gyroscope, an accelerometer, its joints, and which
@@ -218,7 +249,8 @@ The longer times are for a program with both robots, because the compiler then s
 
 - **No friction.** It is in the joints of every real robot, and often the largest error.
 - **`Follow` knows no limits** of positions, speeds or torques. For those, there is `skeg::safety`. `WholeBody` knows positions and torques.
-- **It cannot run or climb.** `Walk` always has some feet on the ground, and it expects that this is about level. Plates of 2 cm are fine.
+- **It cannot run or climb.** `Walk` always has some feet on the ground, and it expects that this is about level and firm. Plates of 2 cm and slopes of 5° are fine, but the
+  humanoid falls on 10° and in loose snow.
 - **`Walk` keeps still what does not walk.** Arms help with the balance, but only because `WholeBody` finds that this is best at the moment. Nothing plans ahead with them.
 - **`Limbs` cannot always stop in time.** After hard shoves of 240 N and more, the arms of the humanoid sometimes still touch its body for a moment. It also does not feel that they touch.
 - **`Sense` does not see the room.** Its place, its height and which way it looks drift: in a minute with 14 shoves, its height by 10 cm, and its place by 4 cm. For a goal in the room, somebody

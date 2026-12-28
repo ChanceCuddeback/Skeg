@@ -4,7 +4,7 @@ mod floor;
 
 use core::f64::consts::PI;
 
-use floor::{STEP, World};
+use floor::{FIRM, Ground, STEP, World};
 use skeg::{
     Controller, Elapsed,
     nalgebra::{UnitQuaternion, Vector2, Vector3},
@@ -12,18 +12,20 @@ use skeg::{
 use skeg_body::{Aim, Effort, Floating, Foot, Gait, Seen, State, Walk, Wish};
 use ua_legs::{four_legs, g1};
 
-/// What the motors of the humanoid do. It must not hit itself.
-fn humanoid() -> impl Fn(&State<f32, 29>, &Aim<f32, 29, 8>) -> Option<Effort<f32, 29, 8>> + Copy {
-    |state, aim| {
-        let (control, limbs) = (g1::control(0.4), g1::limbs());
+/// What the motors of the humanoid do if it believes in this friction. Its parts must not be deeper in each other than `most`, in m. Its shapes for that are a bit larger than its parts.
+fn humanoid(
+    friction: f64,
+    most: f32,
+) -> impl Fn(&State<f32, 29>, &Aim<f32, 29, 8>) -> Option<Effort<f32, 29, 8>> + Copy {
+    move |state, aim| {
+        let (control, limbs) = (g1::control(friction), g1::limbs());
         let near = limbs.urgent::<29, 90>(control.robot(), state);
         let least = near
             .iter()
             .flatten()
             .map(|near| near.gap)
             .fold(f32::INFINITY, f32::min);
-        // These shapes are a bit larger than its parts.
-        assert!(least > -0.002, "it hits itself: {least} m");
+        assert!(least > -most, "it hits itself: {least} m");
         g1::effort(&control, &limbs, state, aim)
     }
 }
@@ -35,11 +37,13 @@ struct Trouble {
     push: Vector3<f64>,
     /// The first point of its feet never tells that it touches the ground.
     is_numb: bool,
+    ground: Ground,
 }
 
 const NONE: Trouble = Trouble {
     push: Vector3::new(0.0, 0.0, 0.0),
     is_numb: false,
+    ground: FIRM,
 };
 
 /// How it moves on average, ahead and to the left, how fast it turns, and how far ahead of home its feet are, after some time to start. It must not fall.
@@ -52,7 +56,7 @@ fn walks<const N: usize, const F: usize>(
     wish: Wish<f32>,
     trouble: Trouble,
 ) -> [f64; 4] {
-    let mut world = World::new(robot, feet, start);
+    let mut world = World::on(trouble.ground, robot, feet, start);
     // Whole steps of all groups.
     let count = walk.gait().groups.iter().max().unwrap() + 1;
     let round = f64::from(walk.gait().seconds) * count as f64;
@@ -104,7 +108,8 @@ fn walks<const N: usize, const F: usize>(
         );
         let pose = &world.state.pose;
         assert!(
-            pose.place.z > 0.75 * start.pose.place.z && (pose.turn * Vector3::z()).z > 0.8,
+            pose.place.z - trouble.ground.height(pose.place.x) > 0.75 * start.pose.place.z
+                && (pose.turn * Vector3::z()).z > 0.8,
             "it fell after {time} s: {pose:?}"
         );
     }
@@ -118,7 +123,14 @@ fn walks<const N: usize, const F: usize>(
 }
 
 /// `inwards` is how far the hips turn the legs below the body, in rad.
-fn on_four_legs(groups: [usize; 4], seconds: f32, inwards: f64, wish: Wish<f32>) -> [f64; 4] {
+fn on_four_legs(
+    groups: [usize; 4],
+    seconds: f32,
+    inwards: f64,
+    wish: Wish<f32>,
+    friction: f64,
+    trouble: Trouble,
+) -> [f64; 4] {
     let mut standing = four_legs::standing::<f64>();
     for leg in 0..4 {
         standing.positions[3 * leg] = if leg % 2 == 0 { -inwards } else { inwards };
@@ -136,7 +148,7 @@ fn on_four_legs(groups: [usize; 4], seconds: f32, inwards: f64, wish: Wish<f32>)
     };
     let feet = four_legs::feet::<f32>(1.0);
     let walk = Walk::new(four_legs::robot().cast(), feet, gait, &standing.cast());
-    let control = four_legs::control(0.4);
+    let control = four_legs::control(friction);
     walks(
         four_legs::robot(),
         four_legs::feet(1.0),
@@ -144,7 +156,7 @@ fn on_four_legs(groups: [usize; 4], seconds: f32, inwards: f64, wish: Wish<f32>)
         |state, aim| control.step(state, aim),
         walk,
         wish,
-        NONE,
+        trouble,
     )
 }
 
@@ -163,7 +175,7 @@ fn a_trot_a_pace_and_a_walk_go_ahead() {
         // One leg at a time.
         ("walk", [1, 3, 0, 2], 0.16, 0.0),
     ] {
-        let [ahead, left, turning, far] = on_four_legs(groups, seconds, inwards, AHEAD);
+        let [ahead, left, turning, far] = on_four_legs(groups, seconds, inwards, AHEAD, 0.4, NONE);
         println!(
             "{name}: {ahead:.3} m/s ahead, {left:.3} to the left, {turning:.3} rad/s, feet {far:.3} m ahead"
         );
@@ -183,7 +195,7 @@ fn a_humanoid_goes_where_it_should() {
             g1::robot(),
             g1::feet(1.0),
             g1::standing(),
-            humanoid(),
+            humanoid(0.4, 0.002),
             g1::walk(),
             wish,
             NONE,
@@ -201,14 +213,14 @@ fn a_humanoid_catches_itself() {
         let way = f64::from(i) * PI / 6.0;
         let trouble = Trouble {
             push: Vector3::new(way.cos(), way.sin(), 0.0) * 180.0,
-            is_numb: false,
+            ..NONE
         };
         println!("pushed towards {way:.2} rad");
         walks(
             g1::robot(),
             g1::feet(1.0),
             g1::standing(),
-            humanoid(),
+            humanoid(0.4, 0.002),
             g1::walk(),
             AHEAD,
             trouble,
@@ -220,18 +232,105 @@ fn a_humanoid_catches_itself() {
 #[test]
 fn a_corner_in_the_air_does_not_stop_it() {
     let trouble = Trouble {
-        push: Vector3::zeros(),
         is_numb: true,
+        ..NONE
     };
     let [ahead, ..] = walks(
         g1::robot(),
         g1::feet(1.0),
         g1::standing(),
-        humanoid(),
+        humanoid(0.4, 0.002),
         g1::walk(),
         AHEAD,
         trouble,
     );
     println!("{ahead:.3} m/s");
     assert!(ahead > 0.2);
+}
+
+/// What robots walk on outside, and how careful they are: the friction that they believe in.
+///
+/// These are the ones that they have to manage, straight ahead. `py/mujoco_legs.py --terrain` also shows where they fall.
+const TERRAINS: [(&str, Ground, f64); 7] = [
+    ("5° up", Ground { slope: 5.0, ..FIRM }, 0.4),
+    (
+        "5° down",
+        Ground {
+            slope: -5.0,
+            ..FIRM
+        },
+        0.4,
+    ),
+    (
+        "wet",
+        Ground {
+            friction: 0.3,
+            ..FIRM
+        },
+        0.4,
+    ),
+    (
+        "ice",
+        Ground {
+            friction: 0.15,
+            ..FIRM
+        },
+        0.1,
+    ),
+    (
+        "snow, 1 cm deep",
+        Ground {
+            friction: 0.4,
+            sink: 0.01,
+            ..FIRM
+        },
+        0.4,
+    ),
+    (
+        "packed snow",
+        Ground {
+            friction: 0.2,
+            sink: 0.01,
+            ..FIRM
+        },
+        0.14,
+    ),
+    (
+        "packed snow, 3° up",
+        Ground {
+            friction: 0.2,
+            sink: 0.01,
+            slope: 3.0,
+        },
+        0.14,
+    ),
+];
+
+#[test]
+fn a_humanoid_walks_outside() {
+    for (name, ground, friction) in TERRAINS {
+        let [ahead, left, ..] = walks(
+            g1::robot(),
+            g1::feet(1.0),
+            g1::standing(),
+            // Arms swing faster if it stumbles.
+            humanoid(friction, 0.01),
+            g1::walk(),
+            AHEAD,
+            Trouble { ground, ..NONE },
+        );
+        println!("{name}: {ahead:.3} m/s ahead, {left:.3} to the left");
+        // It may stagger to the side on packed snow, but it stays up and goes on.
+        assert!((ahead - 0.3).abs() < 0.1);
+    }
+}
+
+#[test]
+fn a_trot_goes_outside() {
+    for (name, ground, friction) in TERRAINS {
+        let trouble = Trouble { ground, ..NONE };
+        let [ahead, left, ..] = on_four_legs([0, 1, 1, 0], 0.16, 0.0, AHEAD, friction, trouble);
+        println!("{name}: {ahead:.3} m/s ahead, {left:.3} to the left");
+        assert!((ahead - 0.3).abs() < 0.1 && left.abs() < 0.1);
+    }
 }
