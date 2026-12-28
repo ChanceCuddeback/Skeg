@@ -12,6 +12,8 @@ use crate::{Aim, Floating, Foot, Pose, State, Step, Whole, pose::turned};
 
 /// A foot in the air gets no less time than this for the rest of its way, in s. Otherwise, it would have to be infinitely fast at the end.
 const LEAST: f64 = 0.03;
+/// By which part of its time a step gets shorter at once if it has to.
+const HURRY: f64 = 0.1;
 /// How fast a foot goes on down if the ground is not where it should be, in m/s.
 const SEEK: f64 = 0.3;
 /// How much of an error of the speed over one step counts for the next ones.
@@ -31,10 +33,13 @@ pub struct Gait<S, const F: usize> {
     pub groups: [usize; F],
     /// How long a foot is in the air, in s.
     pub seconds: S,
+    /// How long it is at least, in s. If it falls so fast that the next step would have to be too long, it takes it earlier. The same as `seconds` if it should always keep the beat.
+    pub hurry: S,
     /// How high it goes, in m.
     pub lift: S,
-    /// The farthest that a foot goes from below its hip, in m. (From where it is if the robot stands, to be exact.)
-    pub reach: S,
+    /// The farthest that a foot goes from below its hip, ahead and to the side, in m. (From where it is if the robot stands, to be exact.) A flat foot reaches less far to the side, because
+    /// its ankle has to stay flat.
+    pub reach: [S; 2],
     /// How far feet stay away from each other, in m. A foot also stays on its side of the others, so legs do not cross. For a flat foot, its middle counts.
     pub apart: S,
     /// It takes no step while the point where it would come to rest is as close as this to the middle of its feet, in m. Less than from there to the
@@ -84,6 +89,8 @@ pub struct WalkState<S, const F: usize> {
     pub since: Option<S>,
     /// What it does if it stands.
     pub stance: Stance,
+    /// How long this step takes, in s.
+    pub seconds: S,
     /// Which of them are back on the ground.
     pub landed: [bool; F],
     /// Where it should look: 0 is along the x axis of the room, and more is to the left, in rad. `None` at first.
@@ -135,7 +142,7 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
     ///
     /// # Panics
     ///
-    /// If a number of the gait is not finite and above 0, if there is only one group of feet, if a number between two groups is missing, or if points of one link are in different groups.
+    /// If a number of the gait is not finite and above 0, if `hurry` is more than `seconds`, if there is only one group of feet, if a number between two groups is missing, or if points of one link are in different groups.
     #[must_use]
     pub fn new(
         robot: Floating<S, N>,
@@ -146,6 +153,7 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
         let Gait {
             groups: _,
             seconds,
+            hurry,
             lift,
             reach,
             apart,
@@ -153,9 +161,12 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
             stiffness,
         } = gait;
         assert!(
-            [seconds, lift, reach, apart, calm, stiffness]
-                .iter()
-                .all(|x| FloatCore::is_finite(*x) && *x > S::zero()),
+            [
+                seconds, hurry, lift, reach[0], reach[1], apart, calm, stiffness
+            ]
+            .iter()
+            .all(|x| FloatCore::is_finite(*x) && *x > S::zero())
+                && hurry <= seconds,
             "the numbers of a gait must be finite and above 0"
         );
         let groups = gait.groups;
@@ -184,6 +195,7 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
                 group: 0,
                 since: None,
                 stance: Stance::Rests,
+                seconds,
                 landed: [true; F],
                 heading: None,
                 from: Vector3::zeros(),
@@ -247,7 +259,10 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
         let below = level(&(now.center + now.speed * left));
         // Not farther than the legs reach.
         let far = level(&goal) - below;
-        let reached = no_longer(&far, self.gait.reach);
+        let [ahead, aside] = self.gait.reach;
+        let seen = turned.inverse() * far;
+        let part = Vector2::new(seen.x / ahead, seen.y / aside).norm();
+        let reached = far / FloatCore::max(part, S::one());
         let mut miss = (far - reached).norm();
         let mut goals = self.homes.map(|home| {
             let place = below + reached + turned * home;
@@ -339,7 +354,7 @@ impl<S: Real, const N: usize, const F: usize> Controller for Walk<S, N, F> {
         if let Some(since) = memory.since.as_mut() {
             *since += time.since_last;
             // At first, they may still touch the ground.
-            if *since > self.gait.seconds * real(0.5) {
+            if *since > memory.seconds * real(0.5) {
                 for (landed, touches) in memory.landed.iter_mut().zip(touching) {
                     *landed |= touches;
                 }
@@ -370,8 +385,8 @@ impl<S: Real, const N: usize, const F: usize> Controller for Walk<S, N, F> {
         // A flat foot has landed if it touches the ground with some of its points for a while. On rough ground, the others may never do.
         let is_late = memory
             .since
-            .is_none_or(|since| since >= seconds * real(1.25));
-        let has_landed = memory.since.is_none_or(|since| since >= seconds)
+            .is_none_or(|since| since >= memory.seconds * real(1.25));
+        let has_landed = memory.since.is_none_or(|since| since >= memory.seconds)
             && (0..F).all(|f| {
                 memory.landed[f]
                     || is_late && (0..F).any(|g| self.is_together(f, g) && memory.landed[g])
@@ -456,6 +471,7 @@ impl<S: Real, const N: usize, const F: usize> Controller for Walk<S, N, F> {
                     memory.group = group;
                     memory.stance = Stance::Settles;
                     memory.from = center;
+                    memory.seconds = seconds;
                     memory.since = Some(S::zero());
                     memory.landed = groups.map(|its| its != group);
                 }
@@ -463,16 +479,33 @@ impl<S: Real, const N: usize, const F: usize> Controller for Walk<S, N, F> {
         }
 
         let mut steps = [Step::Stands(Vector3::z()); F];
-        let left = memory
-            .since
-            .map_or(seconds, |since| FloatCore::max(seconds - since, S::zero()));
+        let left =
+            |memory: &WalkState<S, F>, since: S| FloatCore::max(memory.seconds - since, S::zero());
+        // If a step would be too long, it has to come earlier. But not at once, because a foot needs some time to get there.
+        if let Some(since) = memory.since {
+            let part = real::<S>(HURRY);
+            while memory.seconds - seconds * part
+                > FloatCore::max(self.gait.hurry, since + seconds * part)
+                && self
+                    .landing(
+                        &now(&memory, left(&memory, since)),
+                        memory.group,
+                        left(&memory, since),
+                    )
+                    .1
+                    > self.gait.calm
+            {
+                memory.seconds -= seconds * part;
+            }
+        }
+        let left = memory.since.map_or(seconds, |since| left(&memory, since));
         let now = now(&memory, left);
         let support = middle(&places, |f| carries(&memory, f));
         if let Some(since) = memory.since {
             let (goals, _) = self.landing(&now, memory.group, left);
             for (f, step) in steps.iter_mut().enumerate() {
                 if !memory.landed[f] {
-                    *step = Step::Swings(self.swing(&feet[f], &goals[f], since));
+                    *step = Step::Swings(self.swing(&feet[f], &goals[f], since, memory.seconds));
                 }
             }
             // When this step began, this is where the point of rest should have been, and so it should be here now.
@@ -551,14 +584,15 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
         (place, speed): &(Vector3<S>, Vector3<S>),
         goal: &Vector3<S>,
         since: S,
+        seconds: S,
     ) -> Vector3<S> {
         let least = real(LEAST);
         let gentle = |goal: S, place: S, speed: S, left: S| {
             let left = FloatCore::max(left, least);
             ((goal - place) * real(6.0) / left - speed * real(4.0)) / left
         };
-        let left = self.gait.seconds - since;
-        let half = self.gait.seconds * real(0.5);
+        let left = seconds - since;
+        let half = seconds * real(0.5);
         let up = if since < half {
             gentle(goal.z + self.gait.lift, place.z, speed.z, left - half)
         } else if left > S::zero() {

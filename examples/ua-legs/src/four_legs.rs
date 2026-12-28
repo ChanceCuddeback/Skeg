@@ -230,8 +230,9 @@ pub fn walk<S: Real>() -> Walk<S, JOINTS, FEET> {
     let gait = Gait {
         groups: [0, 1, 1, 0],
         seconds: real(0.16),
+        hurry: real(0.16),
         lift: real(0.06),
-        reach: real(0.18),
+        reach: [real(0.18); 2],
         apart: real(0.06),
         calm: real(0.05),
         stiffness: real(200.0),

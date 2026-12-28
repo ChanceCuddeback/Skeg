@@ -25,7 +25,12 @@ pub const RADIUS: f64 = 0.005;
 /// Where the gyroscope and the accelerometer are in its pelvis, in m.
 pub const SENSOR: [f64; 3] = [0.04525, 0.0, -0.08339];
 
-fn knob(i: usize, x: f64) -> f64 { std::env::var("KNOBS").ok().and_then(|k| k.split(',').nth(i).and_then(|v| v.parse().ok())).unwrap_or(x) }
+fn knob(i: usize, x: f64) -> f64 {
+    std::env::var("KNOBS")
+        .ok()
+        .and_then(|k| k.split(',').nth(i).and_then(|v| v.parse().ok()))
+        .unwrap_or(x)
+}
 /// Its controller.
 pub type Control<S> = WholeBody<S, JOINTS, CORNERS, 53, 30, 98>;
 
@@ -92,9 +97,9 @@ pub fn control<S: Real>(friction: f64) -> Control<S> {
     )
     .with_center([true, true, false])
     .with_weights(Weights {
-        moving: Vector3::new(real(knob(0,1.0)), real(knob(0,1.0)), real(knob(1,3.0))),
-        turning: real(knob(2,1.0)),
-        joints: real(knob(3,0.05)),
+        moving: Vector3::new(real(knob(0, 1.0)), real(knob(0, 1.0)), real(knob(1, 3.0))),
+        turning: real(knob(2, 1.0)),
+        joints: real(knob(3, 0.05)),
         feet: real(10.0),
     })
 }
@@ -141,12 +146,13 @@ pub fn sense<S: Real>() -> Sense<S, JOINTS, CORNERS> {
 pub fn walk<S: Real>() -> Walk<S, JOINTS, CORNERS> {
     let gait = Gait {
         groups: [0, 0, 0, 0, 1, 1, 1, 1],
-        seconds: real(knob(4,0.35)),
-        lift: real(knob(5,0.06)),
-        reach: real(knob(6,0.35)),
-        apart: real(knob(7,0.16)),
-        calm: real(knob(8,0.03)),
-        stiffness: real(knob(9,100.0)),
+        seconds: real(knob(4, 0.35)),
+        lift: real(knob(5, 0.06)),
+        reach: [real(knob(6, 0.35)), real(knob(10, 0.2))],
+        hurry: real(knob(4, 0.35) * knob(11, 0.6)),
+        apart: real(knob(7, 0.16)),
+        calm: real(knob(8, 0.03)),
+        stiffness: real(knob(9, 100.0)),
     };
     Walk::new(robot().cast(), feet(1.0), gait, &standing())
 }
