@@ -74,7 +74,7 @@ A `Tree` stands on the ground. A `Floating` is the same tree on a `Base` that is
 | How much does it move and turn as a whole? | `Floating::momentum`, `Floating::center_of_mass` | centroidal momentum |
 | Where is it a moment later? | `Floating::step` | simulation, by the Runge-Kutta method |
 
-The base **moves in the axes of the room, and turns about its own axes.** Position sensors and gyroscopes see it like that, and MuJoCo counts like that. A force on the base
+The base **moves in the axes of the room, and turns about its own axes.** Position sensors and gyroscopes see it like that, and [MuJoCo](https://mujoco.org) counts like that. A force on the base
 acts at the origin of its axes.
 
 `Pose` and `State` are no vectors, because an orientation is none. They implement `skeg::manifold::Manifold`, so the filters and `StateFeedback` of `skeg` work with them.
