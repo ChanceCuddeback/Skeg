@@ -12,10 +12,18 @@ use crate::{Base, Bound, Floating, Pose, Pull, State, Tree, Whole};
 
 /// How far a joint or the base goes in one round at most, in rad or m. Further away, nothing is as straight as it looks from here.
 const FAR: f64 = 0.5;
-/// How much more a bound counts than the largest weight.
+/// How much more a bound counts than the largest weight, when it looks for a step.
 const PRICE: f64 = 100.0;
-/// It is more careful by this factor after a round that made things worse, and less careful after a good one.
+/// How much more a broken bound counts than it pushes back, when it judges a step. More than 1, or it could gain something by breaking one. With much more, it could not move along one that bends.
+const STRICT: f64 = 2.0;
+/// It is more careful by this factor after a step that made things worse, and less careful by the root of it after a good one.
 const CARE: f64 = 4.0;
+/// Two good steps in a row that each improve things by less than this part mean that it is there. It could go on for long to change how it bends by next to nothing.
+const HARDLY: f64 = 1e-4;
+
+/// What is missing in a posture: what should happen, and what must not.
+type Wishes<S, const N: usize, const R: usize, const P: usize> =
+    ([Option<Pull<S, N>>; R], [Option<Bound<S, N>>; P]);
 
 /// Finds how a robot has to stand so that some parts of it are where they should be. (Inverse kinematics.)
 ///
@@ -94,7 +102,7 @@ pub struct Found<S: Real, const N: usize> {
     pub off: S,
     /// By how much the worst bound is broken. 0 if all hold.
     pub broken: S,
-    /// Whether no small change makes it any better. If not, it ran out of rounds.
+    /// Whether no small change makes it any better, or only by a hair. If not, it ran out of rounds.
     pub is_settled: bool,
     /// How many steps it tried.
     pub rounds: u32,
@@ -169,7 +177,7 @@ impl<S: Real, const N: usize, const U: usize> Posture<S, N, U> {
         self
     }
 
-    /// The most steps that it tries. It is 100 unless you change it. Usually, it needs about 10.
+    /// The most steps that it tries. It is 100 unless you change it. Usually, it needs 10 to 50.
     #[must_use]
     pub const fn with_rounds(mut self, most: u32) -> Self {
         self.rounds = most;
@@ -197,7 +205,11 @@ impl<S: Real, const N: usize, const U: usize> Posture<S, N, U> {
     ) -> Option<Found<S, N>> {
         const { assert!(D == U + P, "D is U and one more for each bound") };
         let mut state = State {
-            pose: if self.is_free { start.pose } else { self.rest.pose },
+            pose: if self.is_free {
+                start.pose
+            } else {
+                self.rest.pose
+            },
             speeds: Whole::zeros(),
             positions: start
                 .positions
@@ -206,7 +218,7 @@ impl<S: Real, const N: usize, const U: usize> Posture<S, N, U> {
                 }),
         };
         let mut now = wishes(&self.robot, &state);
-        let mut cost = self.cost(&state, &now);
+        let (mut price, mut hardly) = (S::zero(), 0);
         let mut caution = S::zero();
         let mut found = Found {
             state,
@@ -218,25 +230,33 @@ impl<S: Real, const N: usize, const U: usize> Posture<S, N, U> {
         let tiny = ComplexField::sqrt(<S as FloatCore>::epsilon());
         while found.rounds < self.rounds && !found.is_settled {
             found.rounds += 1;
-            let step = self.best::<R, P, D>(&state, &now, caution)?;
+            let (step, push) = self.best::<R, P, D>(&state, &now, caution)?;
+            price = FloatCore::max(price * real(0.5), push * real(STRICT));
+            let cost = self.cost(&state, &now, price);
             let there = State {
                 pose: state.pose.plus(&step.fixed_rows::<6>(0).into_owned()),
-                positions: (state.positions + step.fixed_rows::<N>(6))
-                    .zip_zip_map(&self.low, &self.high, |x, low, high| {
-                        FloatCore::max(FloatCore::min(x, high), low)
-                    }),
+                positions: (state.positions + step.fixed_rows::<N>(6)).zip_zip_map(
+                    &self.low,
+                    &self.high,
+                    |x, low, high| FloatCore::max(FloatCore::min(x, high), low),
+                ),
                 speeds: state.speeds,
             };
             let then = wishes(&self.robot, &there);
-            let its = self.cost(&there, &then);
+            let its = self.cost(&there, &then, price);
             // Close to the best one, only rounding is left.
             let noise = (cost + self.ease * self.ease) * <S as FloatCore>::epsilon() * real(100.0);
             let is_small = step.amax() < tiny * real(10.0);
             if its <= cost + noise {
+                hardly = if cost - its <= cost * real(HARDLY) {
+                    hardly + 1
+                } else {
+                    0
+                };
                 // If it was careful, the step may only be small because of that.
-                found.is_settled = is_small && caution <= self.ease;
-                (state, now, cost) = (there, then, its);
-                caution = caution / real(CARE);
+                found.is_settled = is_small && caution <= self.ease || hardly > 1;
+                (state, now) = (there, then);
+                caution /= ComplexField::sqrt(real::<S>(CARE));
                 if caution < self.ease * real(0.1) {
                     caution = S::zero();
                 }
@@ -252,6 +272,7 @@ impl<S: Real, const N: usize, const U: usize> Posture<S, N, U> {
         found.state = state;
         found.off = ComplexField::sqrt(missing.fold(S::zero(), |sum, x| sum + x));
         found.broken = broken.fold(S::zero(), FloatCore::max);
+        let cost = self.cost(&state, &now, price);
         (FloatCore::is_finite(cost) && all_finite(&state.positions)).then_some(found)
     }
 
@@ -262,11 +283,12 @@ impl<S: Real, const N: usize, const U: usize> Posture<S, N, U> {
         FloatCore::max(most * most, S::one()) * real(PRICE)
     }
 
-    /// How bad a posture is.
+    /// How bad a posture is, if this is what a bound costs that is broken by 1.
     fn cost<const R: usize, const P: usize>(
         &self,
         state: &State<S, N>,
-        (pulls, bounds): &([Option<Pull<S, N>>; R], [Option<Bound<S, N>>; P]),
+        (pulls, bounds): &Wishes<S, N, R, P>,
+        price: S,
     ) -> S {
         let square = |x: S| x * x;
         let off = (state.positions - self.rest.positions) * self.ease;
@@ -276,24 +298,23 @@ impl<S: Real, const N: usize, const U: usize> Posture<S, N, U> {
             .fold(off.norm_squared(), |sum, pull| {
                 sum + square(pull.by * pull.weight)
             });
-        let price = Self::price(pulls) * real(2.0);
         bounds.iter().flatten().fold(missing, |sum, bound| {
             // `max` would turn NaN into 0.
             if bound.least <= S::zero() {
                 sum
             } else {
-                sum + bound.least * price
+                sum + bound.least * price * real(2.0)
             }
         })
     }
 
-    /// The best step if everything were straight. The more caution, the shorter.
+    /// The best step if everything were straight, and how hard the bounds push back at most. The more caution, the shorter the step.
     fn best<const R: usize, const P: usize, const D: usize>(
         &self,
         state: &State<S, N>,
-        (pulls, bounds): &([Option<Pull<S, N>>; R], [Option<Bound<S, N>>; P]),
+        (pulls, bounds): &Wishes<S, N, R, P>,
         caution: S,
-    ) -> Option<SVector<S, U>> {
+    ) -> Option<(SVector<S, U>, S)> {
         let far: S = real(FAR);
         let infinity = <S as FloatCore>::infinity();
         let weight = |i: usize| if i < 6 { S::zero() } else { self.ease };
@@ -302,7 +323,11 @@ impl<S: Real, const N: usize, const U: usize> Posture<S, N, U> {
             demand: SVector::zeros(),
             // Nothing says where the base should be, so it stays where it is if nothing else matters.
             pull: SVector::from_fn(|i, _| {
-                let own = if i < 6 { self.ease * real(0.1) } else { self.ease };
+                let own = if i < 6 {
+                    self.ease * real(0.1)
+                } else {
+                    self.ease
+                };
                 ComplexField::sqrt(own * own + caution * caution)
             }),
             preferred: SVector::zeros(),
@@ -349,6 +374,7 @@ impl<S: Real, const N: usize, const U: usize> Posture<S, N, U> {
             problem.low[U + p] = bound.least;
         }
         let best = problem.solve_in_place()?;
-        all_finite(&best.x).then_some(best.x)
+        let push = best.pushes.fixed_rows::<P>(U).amax();
+        all_finite(&best.x).then_some((best.x, push))
     }
 }

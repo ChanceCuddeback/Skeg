@@ -10,8 +10,8 @@ use skeg::{
     nalgebra::{Matrix3, Rotation3, SVector, UnitQuaternion, Vector3},
 };
 use skeg_body::{
-    Aim, Base, Bound, Floating, Foot, Joint, Limb, Limbs, Link, Pose, Posture, Pull, Reach,
-    Sought, State, Step, Tree, Weights, Whole, WholeBody,
+    Aim, Base, Bound, Floating, Foot, Joint, Limb, Limbs, Link, Pose, Posture, Pull, Reach, Sought,
+    State, Step, Tree, Weights, Whole, WholeBody,
 };
 
 fn floating() -> Answers {
@@ -88,7 +88,9 @@ fn rows_say_how_a_hand_speeds_up() {
         // Along any motion, what comes by itself is the change of the speeds without accelerations.
         let later = |dt: f64| {
             let mut later = *state;
-            later.pose = state.pose.moved(&state.speeds.moving, &state.speeds.turning, dt);
+            later.pose = state
+                .pose
+                .moved(&state.speeds.moving, &state.speeds.turning, dt);
             later.positions += state.speeds.joints * dt;
             hand.speeds(robot, &later)
         };
@@ -96,7 +98,11 @@ fn rows_say_how_a_hand_speeds_up() {
         for i in 0..6 {
             let change = (more[i / 3][i % 3] - less[i / 3][i % 3]) / 2e-5;
             let size = 1.0 + change.abs();
-            assert!((rows[i].by + change).abs() < 1e-6 * size, "{i}: {} {change}", rows[i].by);
+            assert!(
+                (rows[i].by + change).abs() < 1e-6 * size,
+                "{i}: {} {change}",
+                rows[i].by
+            );
         }
         // Too low and too slow: a spring and a damper.
         let mut higher = sought;
@@ -116,20 +122,23 @@ fn a_direction_without_weight_is_not_there() {
         };
         let here = hand.pose(&case.robot, &case.state);
         let rows = hand.steps(&case.robot, &case.state, &here);
-        assert_eq!(rows.map(|row| row.is_some()), [true, true, true, false, false, false]);
+        assert_eq!(
+            rows.map(|row| row.is_some()),
+            [true, true, true, false, false, false]
+        );
     });
 }
 
 type Control = WholeBody<f64, 12, 1, 15, 9, 29>;
 
-fn control(robot: Floating<f64, 12>, joints: f64) -> Control {
+fn control(robot: &Floating<f64, 12>, joints: f64) -> Control {
     let foot = Foot {
         link: None,
         at: Vector3::new(0.0, 0.0, -0.1),
         friction: 0.5,
         strongest: 1e4,
     };
-    WholeBody::new(robot, [foot], SVector::repeat(1e3)).with_weights(Weights {
+    WholeBody::new(*robot, [foot], SVector::repeat(1e3)).with_weights(Weights {
         moving: Vector3::repeat(1.0),
         turning: 1.0,
         joints,
@@ -154,15 +163,15 @@ fn a_pull_counts_like_any_other_wish() {
                 weight: 0.4,
             })
         });
-        let pulled = control(case.robot, 0.3)
+        let pulled = control(&case.robot, 0.3)
             .step_towards::<12, 21, 0, 29>(&case.state, &aim, &pulls, &[])
             .unwrap();
-        let heavy = control(case.robot, 0.5).step(&case.state, &aim).unwrap();
+        let heavy = control(&case.robot, 0.5).step(&case.state, &aim).unwrap();
         assert!(off(&pulled.accelerations, &heavy.accelerations) < 1e-6);
-        let nothing = control(case.robot, 0.3)
+        let nothing = control(&case.robot, 0.3)
             .step_towards::<2, 11, 0, 29>(&case.state, &aim, &[None; 2], &[])
             .unwrap();
-        let usual = control(case.robot, 0.3).step(&case.state, &aim).unwrap();
+        let usual = control(&case.robot, 0.3).step(&case.state, &aim).unwrap();
         assert!(off(&nothing.accelerations, &usual.accelerations) < 1e-9);
         assert!(off(&pulled.accelerations, &usual.accelerations) > 1e-3);
     });
@@ -187,10 +196,10 @@ fn two_arms() -> Floating<f64, 6> {
                 1 => Vector3::zeros(),
                 _ => Vector3::new(0.4, 0.0, 0.0),
             },
-            turn: match part {
-                0 => Rotation3::identity(),
-                1 => turn(Vector3::x_axis()),
-                _ => Rotation3::identity(),
+            turn: if part == 1 {
+                turn(Vector3::x_axis())
+            } else {
+                Rotation3::identity()
             },
             mass: 1.0,
             center: Vector3::new(if part == 0 { 0.0 } else { 0.2 }, 0.0, 0.0),
@@ -250,7 +259,9 @@ fn a_hand_goes_where_it_should() {
             joints: effort.torques,
             ..Whole::zeros()
         };
-        for _ in 0..4 { state = robot.step(&state, &motors, 0.0005); }
+        for _ in 0..4 {
+            state = robot.step(&state, &motors, 0.0005);
+        }
     }
     let missed = (hand.pose(&robot, &state).place - goal).norm();
     assert!(missed < 1e-3, "{missed}");
@@ -302,7 +313,10 @@ fn drake_finds_no_better_posture() {
         if ours < theirs - 1e-3 * theirs {
             better += 1;
         } else {
-            assert!(ours < theirs + 1e-3 * theirs + 1e-5, "{case}: {ours} {theirs}");
+            assert!(
+                ours < theirs + 1e-3 * theirs + 1e-5,
+                "{case}: {ours} {theirs}"
+            );
             same += 1;
         }
     }
@@ -372,7 +386,11 @@ fn hands_do_not_go_into_each_other() {
         posture
             .find::<12, 1, 13>(&posture.start(), |robot, state| {
                 let rows = hands.map(|hand| hand.steps(robot, state, &goal));
-                let bounds = if careful { limbs.gaps(robot, state) } else { [None] };
+                let bounds = if careful {
+                    limbs.gaps(robot, state)
+                } else {
+                    [None]
+                };
                 (core::array::from_fn(|i| rows[i / 6][i % 6]), bounds)
             })
             .unwrap()
@@ -403,8 +421,14 @@ fn it_does_not_fall_over() {
 
     let robot = two_arms();
     // In any order, and one of them is inside.
-    let feet = [[0.1, 0.1], [-0.1, -0.1], [0.0, 0.02], [0.1, -0.1], [-0.1, 0.1]]
-        .map(|[x, y]| Vector3::new(x, y, -0.5));
+    let feet = [
+        [0.1, 0.1],
+        [-0.1, -0.1],
+        [0.0, 0.02],
+        [0.1, -0.1],
+        [-0.1, 0.1],
+    ]
+    .map(|[x, y]| Vector3::new(x, y, -0.5));
     let edges = robot.balance(&floats(), &feet, 0.02);
     assert_eq!(edges.iter().flatten().count(), 4);
     let hand = Reach {
@@ -503,4 +527,48 @@ fn single_precision_finds_the_same_posture() {
         .unwrap();
     assert!(found.is_settled && found.rounds < 20, "{}", found.rounds);
     assert!(found.off < 1e-4, "{}", found.off);
+}
+
+/// Limits that bend do not hold it up: it slides along them to the best posture, in a few rounds.
+#[test]
+fn it_slides_along_curved_bounds() {
+    let robot = two_arms();
+    let tip = Vector3::new(0.4, 0.0, 0.0);
+    let reach = |link: Option<usize>, place, weights| Reach {
+        link,
+        at: Pose {
+            place,
+            turn: UnitQuaternion::identity(),
+        },
+        weights,
+    };
+    let (hand, body) = (
+        reach(Some(2), tip, [3.0, 0.0]),
+        reach(None, Vector3::zeros(), [10.0, 10.0]),
+    );
+    let goal = Pose {
+        place: Vector3::new(-0.3, -0.5, 0.0),
+        turn: UnitQuaternion::identity(),
+    };
+    // The hand stays outside of a ball around the body, on the way from one side to the other.
+    let ball = Vector3::new(-0.2, 0.1, 0.0);
+    let posture = Posture::<f64, 6, 12>::new(robot, floats());
+    let found = posture
+        .find::<12, 1, 13>(&posture.start(), |robot, state| {
+            let rows = [
+                hand.steps(robot, state, &goal),
+                body.steps(robot, state, &Pose::origin()),
+            ];
+            let away = hand.pose(robot, state).place - ball;
+            let bound = Bound {
+                along: robot.push(state, Some(2), &tip, &away.normalize()),
+                least: 0.45 - away.norm(),
+            };
+            (core::array::from_fn(|i| rows[i / 6][i % 6]), [Some(bound)])
+        })
+        .unwrap();
+    assert!(found.is_settled && found.rounds < 60, "{found:?}");
+    let away = hand.pose(&robot, &found.state).place - ball;
+    assert!(found.broken < 1e-6 && away.norm() > 0.45 - 1e-6);
+    assert!(found.off < 0.05, "{}", found.off);
 }

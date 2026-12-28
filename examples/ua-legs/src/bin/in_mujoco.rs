@@ -221,7 +221,9 @@ fn main() -> anyhow::Result<()> {
             return robot.run(
                 is_alone.then(g1::sense),
                 is_numb.then(g1::touch),
-                |now, state, _, _| Some(plan.follow(&robot_, &feet, f64::from(now) - WAITS, &state)),
+                |now, state, _, _| {
+                    Some(plan.follow(&robot_, &feet, f64::from(now) - WAITS, &state))
+                },
                 |_, state, aim| g1::effort(&control, &limbs, state, aim),
             );
         }

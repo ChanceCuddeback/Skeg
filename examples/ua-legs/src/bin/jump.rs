@@ -8,7 +8,7 @@
 //! * Bottom left: how high the center of mass is.
 //! * Bottom right: how hard the ground pushes both of them, in terms of their weight.
 //!
-//! Run: `cargo run --release -p ua-legs --bin jump`. It draws plans from `tests/reference/jump.txt`. With `-- --plan`, it makes them again and writes that file. This takes 5 minutes.
+//! Run: `cargo run --release -p ua-legs --bin jump`. It draws plans from `tests/reference/jump.txt`. With `-- --plan`, it makes them again and writes that file. This takes 7 minutes.
 
 use anyhow::Context;
 use skeg::optimize::Decision;
@@ -17,6 +17,7 @@ use skeg_lab_plot::{Figure, LinePlot, PALETTE, Series, plotters::style::RGBColor
 use ua_legs::{
     four_legs, g1,
     jump::{Planned, STEP, find},
+    outline,
 };
 
 const HOPS: usize = 60;
@@ -33,7 +34,9 @@ fn told<const N: usize>(who: &str, flight: f64, decision: Option<&Decision<f64, 
 
 fn plan() -> anyhow::Result<()> {
     let start = std::time::Instant::now();
-    let mut text = String::from("# `cargo run --release -p ua-legs --bin jump -- --plan` wrote this. Do not edit.\n");
+    let mut text = String::from(
+        "# `cargo run --release -p ua-legs --bin jump -- --plan` wrote this. Do not edit.\n",
+    );
     let control = four_legs::control::<f64>(0.4).with_center([true; 3]);
     let found = find::<_, _, _, 36, 44, HOPS>(
         &four_legs::jump(0.3, 0.4),
@@ -50,31 +53,11 @@ fn plan() -> anyhow::Result<()> {
     );
     text += &Planned::new(&*found.context("the humanoid cannot do that")?).write("humanoid");
     println!("after {:.0} s", start.elapsed().as_secs_f64());
-    std::fs::write(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(FILE), text)?;
+    std::fs::write(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(FILE),
+        text,
+    )?;
     Ok(())
-}
-
-/// A robot from the side: a line from each joint to the one that holds it, and to the feet.
-fn side<const N: usize, const F: usize>(
-    robot: &Floating<f64, N>,
-    feet: &[Foot<f64>; F],
-    state: &State<f64, N>,
-    shift: f64,
-) -> Vec<[Vec<f64>; 2]> {
-    let zero = skeg::nalgebra::Vector3::zeros();
-    let links = robot.tree().links().iter().enumerate();
-    let lines = links.map(|(i, link)| (link.parent, Some(i), zero));
-    let feet = feet.iter().map(|foot| (foot.link, foot.link, foot.at));
-    lines
-        .chain(feet)
-        .map(|(from, to, at)| {
-            let ends = [
-                robot.point(state, from, &zero),
-                robot.point(state, to, &at),
-            ];
-            [ends.map(|x| x.x + shift).to_vec(), ends.map(|x| x.z).to_vec()]
-        })
-        .collect()
 }
 
 struct Drawn {
@@ -90,9 +73,13 @@ fn draw<const N: usize, const F: usize>(
     feet: &[Foot<f64>; F],
     apart: f64,
 ) -> Drawn {
-    let mut plot = LinePlot::new().x_label("time goes to the right").y_label("z / m");
+    let mut plot = LinePlot::new()
+        .x_label("time goes to the right")
+        .y_label("z / m");
     for (i, k) in [0, 14, 21, 27, 33, 38, 60].into_iter().enumerate() {
-        for [x, z] in side(robot, feet, &plan.states[k], apart * i as f64) {
+        let shift = apart * i as f64;
+        for ends in outline(robot, feet, &plan.states[k]) {
+            let (x, z) = (ends.map(|x| x.x + shift), ends.map(|x| x.z));
             plot = plot.series(Series::line(&x, &z).color(PALETTE[i % 2]).width(2));
         }
     }
@@ -106,7 +93,11 @@ fn draw<const N: usize, const F: usize>(
     Drawn {
         side: plot,
         time: (0..plan.states.len()).map(|k| k as f64 * STEP).collect(),
-        height: plan.states.iter().map(|x| robot.center_of_mass(x).z).collect(),
+        height: plan
+            .states
+            .iter()
+            .map(|x| robot.center_of_mass(x).z)
+            .collect(),
         push: plan
             .states
             .windows(2)
@@ -118,10 +109,13 @@ fn draw<const N: usize, const F: usize>(
 fn main() -> anyhow::Result<()> {
     if std::env::args().any(|x| x == "--plan") {
         // Solvers of `skeg` keep everything on the stack. This only takes what it uses.
-        let thread = std::thread::Builder::new().stack_size(4 << 30).spawn(plan)?;
+        let thread = std::thread::Builder::new()
+            .stack_size(4 << 30)
+            .spawn(plan)?;
         thread.join().expect("a planner that does not panic")?;
     }
-    let text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(FILE))?;
+    let text =
+        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(FILE))?;
     let legs = Planned::read(&text, "legs").context("there is no plan for four legs")?;
     let humanoid = Planned::read(&text, "humanoid").context("there is no plan for the humanoid")?;
     let legs = draw(&legs, &four_legs::robot(), &four_legs::feet(0.4), 0.6);
@@ -134,12 +128,23 @@ fn main() -> anyhow::Result<()> {
         .title("How hard the ground pushes")
         .x_label("time / s")
         .y_label("part of the weight");
-    for (i, (drawn, name)) in [(&legs, "four legs"), (&humanoid, "humanoid")].into_iter().enumerate() {
+    for (i, (drawn, name)) in [(&legs, "four legs"), (&humanoid, "humanoid")]
+        .into_iter()
+        .enumerate()
+    {
         let higher: Vec<f64> = drawn.height.iter().map(|z| z - drawn.height[0]).collect();
         let most = higher.iter().fold(0.0_f64, |most, z| most.max(*z));
         println!("{name}: {:.0} cm higher in the air", 100.0 * most);
-        height = height.series(Series::line(&drawn.time, &higher).color(PALETTE[i]).label(name));
-        push = push.series(Series::line(&drawn.time[1..], &drawn.push).color(PALETTE[i]).label(name));
+        height = height.series(
+            Series::line(&drawn.time, &higher)
+                .color(PALETTE[i])
+                .label(name),
+        );
+        push = push.series(
+            Series::line(&drawn.time[1..], &drawn.push)
+                .color(PALETTE[i])
+                .label(name),
+        );
     }
     let path = skeg_lab_examples::output_path("ua-legs", "jump.png");
     Figure::new(2, 2)

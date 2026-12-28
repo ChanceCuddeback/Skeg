@@ -835,7 +835,11 @@ impl<S: Real, const N: usize> Floating<S, N> {
                     let is_further = left == S::zero()
                         && way.dot(&its) > S::zero()
                         && its.norm_squared() > way.norm_squared();
-                    if left < S::zero() || is_further { its } else { way }
+                    if left < S::zero() || is_further {
+                        its
+                    } else {
+                        way
+                    }
                 }));
             }
             let way = way?;
@@ -846,9 +850,7 @@ impl<S: Real, const N: usize> Floating<S, N> {
             });
             let inside = Vector3::new(-way.y, way.x, S::zero()).normalize();
             is_edge.then(|| Bound {
-                along: Whole::zeros()
-                    .plus(&ahead, inside.x)
-                    .plus(&aside, inside.y),
+                along: Whole::zeros().plus(&ahead, inside.x).plus(&aside, inside.y),
                 least: margin - inside.dot(&(center - from)),
             })
         })

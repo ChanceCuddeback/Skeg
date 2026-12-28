@@ -144,7 +144,7 @@ impl<S: Real, const N: usize, const M: usize, const H: usize> Track<S, N, M, H> 
 ///
 /// Get one from [`Mpc::plan`](crate::optimize::Mpc::plan) or [`Ilqr::plan`](crate::optimize::ilqr::Ilqr::plan),
 /// or hand over [one from a computer](Self::new). Each [`command`](Policy::command) is
-/// [allowed](Task::allowed), but [other limits](Task::excess) are up to the plan.
+/// [allowed](super::Task::allowed), but [other limits](super::Task::excess) are up to the plan.
 ///
 /// `age` counts from the moment that the plan starts, which is when the state was measured. It takes
 /// some time until a plan is ready, so its first steps are often never used.

@@ -162,7 +162,10 @@ pub fn circle<S: Real>(time: S) -> Sought<S> {
         middle + Vector3::new(S::zero(), cos, sin) * c(0.1)
     };
     // It gets there with a smooth start and a smooth end.
-    let part = FloatCore::max(FloatCore::min((time - S::one()) / c(2.0), S::one()), S::zero());
+    let part = FloatCore::max(
+        FloatCore::min((time - S::one()) / c(2.0), S::one()),
+        S::zero(),
+    );
     let share = part * part * (c(3.0) - part * c(2.0));
     let faster = part * (S::one() - part) * c(3.0);
     let (goal, h) = (around(time), c(1e-2));
@@ -267,6 +270,14 @@ pub fn hand<S: Real>(side: usize) -> Reach<S> {
     }
 }
 
+/// Where it reaches for something in the example `reach`, in m: up on a shelf, in front of its chest, far to its right, and close to the ground.
+pub const PLACES: [[f64; 3]; 4] = [
+    [0.3, -0.25, 1.45],
+    [0.35, 0.1, 1.0],
+    [0.15, -0.6, 0.8],
+    [0.35, -0.15, 0.2],
+];
+
 /// How it crouches, leans and stretches to put a hand somewhere, with its feet flat where they are, its limbs apart, and without falling over.
 ///
 /// `start` is a posture to look from, such as [`standing`].
@@ -279,7 +290,9 @@ pub fn reaching(
     let posture = Posture::<f64, JOINTS, { JOINTS + 6 }>::new(robot(), standing())
         .with_ends(ends[0], ends[1])
         // Rather bend a bit more everywhere than one joint a lot.
-        .with_ease(0.01);
+        .with_ease(0.01)
+        // It is there after some 30, but takes its time to find the most relaxed way to stand there.
+        .with_rounds(400);
     let soles = [5, 11].map(|link| Reach {
         link: Some(link),
         at: feet_middle(link),

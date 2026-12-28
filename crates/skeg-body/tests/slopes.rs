@@ -371,3 +371,46 @@ fn slopes_of_slopes_are_right_as_well() {
         }
     });
 }
+
+/// A point that gives way speeds up a bit less for each N that pushes it.
+#[test]
+fn a_soft_point_gives_way() {
+    each::<3>(&answers(), |case, _| {
+        let hold = Hold {
+            link: Some(2),
+            at: POINT,
+            speeding: Vector3::new(0.0, 0.0, 1.0),
+            give: 0.01,
+        };
+        let held = case
+            .robot
+            .held::<f64, 1, 3>(&case.state, &Whole::zeros(), &[Some(hold)]);
+        let speeding =
+            case.robot
+                .speeding_point(&case.state, &held.accelerations, hold.link, &hold.at);
+        let expected = hold.speeding - held.pushes[0] * hold.give;
+        assert!((speeding - expected).largest() < 1e-5);
+        assert!((speeding - hold.speeding).amax() > 1e-3);
+    });
+}
+
+/// If a foot should stop, it has stopped after one step, and the turn of the base stays a turn.
+#[test]
+fn coasting_keeps_the_promise_of_a_speed() {
+    each::<3>(&answers(), |case, _| {
+        let (robot, dt) = (&case.robot, 1e-3);
+        let (_, speed) = robot.moving_point(&case.state, Some(2), &POINT);
+        let hold = Hold {
+            link: Some(2),
+            at: POINT,
+            speeding: -speed / dt,
+            give: 0.0,
+        };
+        let held = robot.held::<f64, 1, 3>(&case.state, &Whole::zeros(), &[Some(hold)]);
+        let later = case.state.coast(&held.accelerations, dt);
+        let place = robot.point(&case.state, Some(2), &POINT);
+        let off = (robot.point(&later, Some(2), &POINT) - place).largest();
+        assert!(off < 0.05 * dt * (1.0 + speed.norm()), "{off}");
+        assert!((later.pose.turn.norm() - 1.0).abs() < 1e-14);
+    });
+}

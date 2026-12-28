@@ -1,7 +1,7 @@
 //! Plans a jump for any robot with legs, with its whole body.
 //!
 //! Nothing here is about one robot. It gets one, with its feet and how it stands, and says which torques bring it through the air. The planner is
-//! [`Ilqr`](skeg::optimize::ilqr::Ilqr), and what it plans with is the full model of the robot, with a base that is free to turn.
+//! [`Ilqr`], and what it plans with is the full model of the robot, with a base that is free to turn.
 
 use skeg::{
     Controller, Elapsed,
@@ -93,10 +93,14 @@ impl<const N: usize, const F: usize, const R: usize> Jump<N, F, R> {
         SMatrix::from_columns(&core::array::from_fn::<_, H, _>(|k| {
             let state = &now.0;
             // Softer after it lands, because everything still shakes then.
-            let (spring, damper) = if k < self.air[1] { (400.0, 40.0) } else { (100.0, 20.0) };
+            let (spring, damper) = if k < self.air[1] {
+                (400.0, 40.0)
+            } else {
+                (100.0, 20.0)
+            };
             let time: f64 = (0..k).map(|k| self.seconds(k)).sum();
-            let joints = (self.goal.positions - state.positions) * spring
-                - state.speeds.joints * damper;
+            let joints =
+                (self.goal.positions - state.positions) * spring - state.speeds.joints * damper;
             let torques = if self.flies(k) {
                 self.robot.torques(state, &joints, &[Vector3::zeros(); 2]).0
             } else {
@@ -121,9 +125,7 @@ impl<const N: usize, const F: usize, const R: usize> Jump<N, F, R> {
                 let upright = self.goal.pose.minus(&state.pose);
                 let aim = Aim {
                     accelerations: Whole {
-                        moving: change
-                            + (place - center) * spring
-                            + (speed - moves) * damper,
+                        moving: change + (place - center) * spring + (speed - moves) * damper,
                         turning: upright.fixed_rows::<3>(3) * spring
                             - state.speeds.turning * damper,
                         joints,
@@ -154,8 +156,16 @@ impl<const N: usize, const F: usize, const R: usize> Jump<N, F, R> {
         if self.flies(step) {
             // Nothing pushes it, so its center of mass has to fly like a stone, however its limbs move. A coarse step would not get that right.
             let next = self.robot.step(state, &motors, self.seconds(step));
-            let heights = self.feet.map(|foot| self.robot.point(&next, foot.link, &foot.at).z);
-            let notes = |i: usize| if i % 3 == 2 { heights[i / 3] } else { T::zero() };
+            let heights = self
+                .feet
+                .map(|foot| self.robot.point(&next, foot.link, &foot.at).z);
+            let notes = |i: usize| {
+                if i % 3 == 2 {
+                    heights[i / 3]
+                } else {
+                    T::zero()
+                }
+            };
             return Noted(next, SVector::from_fn(|i, _| notes(i)));
         }
         let holds = self.feet.map(|foot| {
@@ -326,7 +336,11 @@ impl<const N: usize, const F: usize, const R: usize, const D: usize, const C: us
             if i < 3 * F {
                 // The ground cannot pull, and a foot slides if it pushes too much sideways. In the air, feet stay above the ground.
                 let friction = self.feet[i / 3].friction;
-                let share = if i % 3 == 2 && !self.flies(step) { friction } else { 1.0 };
+                let share = if i % 3 == 2 && !self.flies(step) {
+                    friction
+                } else {
+                    1.0
+                };
                 notes[i] * share
             } else if i < 4 * F {
                 // When it lands, all feet are on the ground.
@@ -380,13 +394,7 @@ pub struct Planned<S: Scalar, const N: usize> {
 
 impl<const N: usize> Planned<f64, N> {
     /// What a planner has found.
-    pub fn new<
-        const F: usize,
-        const R: usize,
-        const D: usize,
-        const C: usize,
-        const H: usize,
-    >(
+    pub fn new<const F: usize, const R: usize, const D: usize, const C: usize, const H: usize>(
         planner: &Ilqr<f64, Jump<N, F, R>, D, N, H, C>,
     ) -> Self {
         let plan = planner.plan();
@@ -493,13 +501,16 @@ impl<S: Real, const N: usize> Planned<S, N> {
         // Before the start and after the end, it stays there.
         let moves_on = time >= 0.0 && k < steps;
         let to = &self.states[if moves_on { k + 1 } else { k }];
-        let part: S = real(if moves_on { time / STEP - k as f64 } else { 0.0 });
+        let part: S = real(if moves_on {
+            time / STEP - k as f64
+        } else {
+            0.0
+        });
         let share: S = real(if moves_on { 1.0 / STEP } else { 0.0 });
         let between = |a: Vector3<S>, b: Vector3<S>| a + (b - a) * part;
         let moves = |state: &State<S, N>| robot.momentum(state)[0] / robot.total_mass();
-        let lands = |state: &State<S, N>| {
-            feet.map(|foot| robot.moving_point(state, foot.link, &foot.at))
-        };
+        let lands =
+            |state: &State<S, N>| feet.map(|foot| robot.moving_point(state, foot.link, &foot.at));
 
         let (spring, damper): (S, S) = (real(200.0), real(28.0));
         let (first, last) = (moves(from), moves(to));
@@ -522,11 +533,7 @@ impl<S: Real, const N: usize> Planned<S, N> {
             + (between(first, last) - moves(state)) * damper;
         let way = to.pose.minus(&from.pose).fixed_rows::<3>(3) * part;
         let turn = from.pose.turn * UnitQuaternion::from_scaled_axis(way);
-        let off = Pose {
-            turn,
-            ..state.pose
-        }
-        .minus(&state.pose);
+        let off = Pose { turn, ..state.pose }.minus(&state.pose);
         let (a, b) = (&from.speeds, &to.speeds);
         let turning = (b.turning - a.turning) * share
             + off.fixed_rows::<3>(3) * spring

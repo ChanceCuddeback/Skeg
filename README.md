@@ -128,6 +128,7 @@ cargo test --workspace
 cargo run --release -p skeg --example cart_pole            # a pendulum on a cart, balanced by skeg
 cargo run --release -p ua-mpc --bin ilqr_realtime          # ~40 s: a pole planned anew every 25 ms -> output/ua-mpc/*.png
 cargo run --release -p ua-legs --bin humanoid              # a recorded walk of a humanoid, as a figure
+cargo run --release -p ua-legs --bin jump                  # two robots jump as they planned, as a figure
 cargo run -p ch08-control --bin lqg_robustness             # how much an LQG can lose against an LQR
 cargo run -p ch08-cartpole-app --release                   # interactive: tune LQR and LQG on a cart-pendulum
 cargo run --release -p ch07-dynamics --bin sindy_lorenz    # finds the equations of the Lorenz system in data
