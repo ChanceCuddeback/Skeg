@@ -6,8 +6,10 @@ and somebody pushes it. The controller does not know that.
     pip install mujoco numpy
     cargo build --release -p ua-legs
     python py/mujoco_legs.py
+    python py/mujoco_legs.py --table
 
-Writes the run to `examples/ua-legs/tests/reference/stand.txt`, which a test and the example `four_legs` read.
+Writes two runs to `examples/ua-legs/tests/reference`: it stands (`stand.txt`), and it walks (`trot.txt`). Tests and the examples `four_legs` and `trot` read them. With `--table`, it only
+counts how many shoves it survives, which takes a few minutes.
 """
 import subprocess
 import sys
@@ -108,18 +110,54 @@ def slid(places):
     return np.linalg.norm(places[:, :, :2] - places[0, :, :2], axis=2).max(axis=1)
 
 
+# Somebody tries hard: real sensors, a delay, 2 kg that the controller does not know about, plates of up to 2 cm, and shoves.
+HARD = dict(noise=1.0, late=1, load=2.0, rough=0.02)
+HARD_SHOVES = [(1.0, 0.1, (0, 150, 0)), (5.0, 0.1, (-150, 0, 0)), (9.5, 0.1, (110, -110, 0)), (12.0, 0.1, (150, 0, 0))]
+
+
+def survives(job):
+    what, moment, force = job
+    run = simulate(0.3, 0.6, what, [(moment, 0.1, force)], moment + 2.5)
+    return run[-1, 0] > moment + 2.4 and run[-1, 3] > 0.27
+
+
+def table():
+    """How many of 15 shoves it survives: in five directions, at three moments."""
+    from multiprocessing import Pool
+    ways = [(1, 0), (-1, 0), (0, 1), (0, -1), (0.7071, 0.7071)]
+    forces = range(60, 301, 30)
+    with Pool() as pool:
+        for name, what, moments in (("stands and may not step", "stand", (6.8, 6.9, 7.0)), ("stands and may step", "trot", (1.0, 1.1, 1.2)),
+                                    ("trots", "trot", (4.0, 4.05, 4.1))):
+            jobs = [(what, moment, (force * x, force * y, 0)) for force in forces for moment in moments for x, y in ways]
+            counts = np.array(pool.map(survives, jobs)).reshape(len(forces), -1).sum(axis=1)
+            print(f"{name}: " + ", ".join(f"{force} N: {count}" for force, count in zip(forces, counts)))
+
+
+def record(answers, name, run, parts):
+    """Every 40 ms. The controller works in `f32`, so more digits would not mean anything."""
+    for part in parts:
+        columns = dict(time=(0, 1), seen=(1, 38), torques=(38, 50), wanted=(50, 62), pushes=(63, 75), feet=(75, 87), pose=(1, 8))[part]
+        answers[f"{name}.{part}"] = [float(f"{x:.7g}") for x in np.ravel(run[::20, slice(*columns)])]
+
+
 if __name__ == "__main__":
+    if "--table" in sys.argv:
+        sys.exit(table())
     answers = Answers("stand", __file__)
     answers.file = ROOT / "examples/ua-legs/tests/reference/stand.txt"
     # It is 0.6. Somebody who is careful, somebody who believes the measurement almost, and somebody who does not care.
     for name, believed in (("careful", 0.3), ("bold", 0.5), ("careless", 5.0)):
         run = simulate(believed, 0.6)
-        parts = dict(time=run[:, :1], seen=run[:, 1:38], torques=run[:, 38:50], wanted=run[:, 50:62], pushes=run[:, 63:75], feet=run[:, 75:87])
-        far = slid(parts["feet"].reshape(-1, 4, 3))
-        print(f"{name}: {'stands' if parts['time'][-1] > SECONDS - 0.01 else 'fell'} after {parts['time'][-1, 0]:.1f} s, and a foot slid by up to {1000 * far.max():.0f} mm")
-        for part, values in parts.items():
-            if name == "careful" or part in ("time", "seen", "feet"):
-                # The controller works in `f32`, so more digits would not mean anything.
-                answers[f"{name}.{part}"] = [float(f"{x:.7g}") for x in np.ravel(values[::20])]
+        far = slid(run[:, 75:87].reshape(-1, 4, 3))
+        print(f"{name}: {'stands' if run[-1, 0] > SECONDS - 0.01 else 'fell'} after {run[-1, 0]:.1f} s, and a foot slid by up to {1000 * far.max():.0f} mm")
+        record(answers, name, run, ("time", "seen", "torques", "wanted", "pushes", "feet") if name == "careful" else ("time", "feet"))
     # A fall is chaotic, so with another version of MuJoCo, that part may differ.
+    answers.save(tolerance=1e-3)
+
+    answers = Answers("trot", __file__)
+    answers.file = ROOT / "examples/ua-legs/tests/reference/trot.txt"
+    run = simulate(0.3, 0.6, "trot", HARD_SHOVES, 13.5, **HARD)
+    print(f"trot: {'fine' if run[-1, 0] > 13.4 else 'fell'} after {run[-1, 0]:.1f} s")
+    record(answers, "hard", run, ("time", "pose", "feet", "pushes"))
     answers.save(tolerance=1e-3)

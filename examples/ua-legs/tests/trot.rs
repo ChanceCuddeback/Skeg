@@ -186,3 +186,26 @@ fn nonsense_changes_nothing() {
     walk.restore(before);
     assert_eq!(walk.step(&seen, step), next);
 }
+
+/// `MuJoCo` made it hard: noise, a delay, 2 kg that nobody told it about, plates on the ground, and four shoves of 150 N. (`py/mujoco_legs.py`)
+#[test]
+fn it_walks_in_mujoco() {
+    let numbers = |name: &str| -> Vec<f64> {
+        let text = include_str!("reference/trot.txt");
+        let line = text
+            .lines()
+            .find_map(|line| line.strip_prefix(&format!("{name} = ")))
+            .unwrap();
+        line.split(' ').map(|x| x.parse().unwrap()).collect()
+    };
+    let (times, poses) = (numbers("hard.time"), numbers("hard.pose"));
+    assert!(*times.last().unwrap() > 13.4);
+    // It never fell, and it got somewhere.
+    assert!(
+        poses
+            .chunks_exact(7)
+            .all(|pose| pose[2] > 0.29 && pose[3].hypot(pose[6]) > 0.98)
+    );
+    let last = &poses[poses.len() - 7..];
+    assert!(last[0] > 1.0 && last[1] > 1.0, "{last:?}");
+}

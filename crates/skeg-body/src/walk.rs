@@ -34,6 +34,8 @@ pub struct Gait<S, const F: usize> {
     pub lift: S,
     /// The farthest that a foot goes from below its hip, in m. (From where it is if the robot stands, to be exact.)
     pub reach: S,
+    /// How far feet stay away from each other, in m. A foot also stays on its side of the others, so legs do not cross.
+    pub apart: S,
     /// It takes no step while the point where it would come to rest is as close as this to the middle of its feet, in m. Less than from there to the
     /// closest line between two feet.
     pub calm: S,
@@ -99,7 +101,6 @@ pub struct WalkState<S, const F: usize> {
 /// - **Running.** Some feet are always on the ground.
 /// - **Legs side by side.** The middle of the feet that carry it has to be below its center of mass, as in a trot. A robot with two legs has to sway, and it does not
 ///   know how.
-/// - **Its feet do not know about each other.** With a small [`reach`](Gait::reach), they cannot meet.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Walk<S: Scalar, const N: usize, const F: usize> {
     robot: Floating<S, N>,
@@ -132,11 +133,12 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
             seconds,
             lift,
             reach,
+            apart,
             calm,
             stiffness,
         } = gait;
         assert!(
-            [seconds, lift, reach, calm, stiffness]
+            [seconds, lift, reach, apart, calm, stiffness]
                 .iter()
                 .all(|x| FloatCore::is_finite(*x) && *x > S::zero()),
             "the numbers of a gait must be finite and above 0"
@@ -286,12 +288,26 @@ impl<S: Real, const N: usize, const F: usize> Controller for Walk<S, N, F> {
                 // Not farther than the leg reaches.
                 let far = no_longer(&level(&(goal - below - home)), self.gait.reach);
                 goal = below + home + far;
+                // And not onto another foot, or beyond it.
+                for other in (0..F).filter(|other| carries(&memory, *other)) {
+                    let side = turned * level(&(self.homes[f] - self.homes[other])).normalize();
+                    let gap = (goal - places[other]).dot(&side);
+                    goal += side * FloatCore::max(self.gait.apart - gap, S::zero());
+                }
                 goal.z = support.z;
                 *step = Step::Swings(self.swing(&feet[f], &goal, since));
             }
         } else {
             // It stands, so its feet can pull it back to their middle.
             pull = away * -spring - level(&speed) * damper;
+        }
+
+        // A foot that lost the ground, such as at an edge, cannot push. It goes on down until there is some again.
+        for ((step, touches), (_, speed)) in steps.iter_mut().zip(touching).zip(&feet) {
+            if matches!(step, Step::Stands(_)) && !touches {
+                let down = Vector3::z() * -real::<S>(SEEK);
+                *step = Step::Swings((down - speed) / real::<S>(LEAST));
+            }
         }
 
         let upright = Pose {

@@ -217,6 +217,7 @@ pub fn walk<S: Real>() -> Walk<S, JOINTS, FEET> {
         seconds: real(0.16),
         lift: real(0.06),
         reach: real(0.18),
+        apart: real(0.06),
         calm: real(0.05),
         stiffness: real(200.0),
     };
