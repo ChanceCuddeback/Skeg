@@ -10,7 +10,7 @@ use core::{hint::black_box, panic::PanicInfo, task::Poll};
 use skeg::{
     Anytime, Controller, Elapsed,
     design::{Sampled, lqr, sample},
-    nalgebra::{SMatrix, SVector, Vector1, Vector2, Vector3, Vector4},
+    nalgebra::{Matrix3, Rotation3, SMatrix, SVector, Vector1, Vector2, Vector3, Vector4},
     optimize::{
         Decision, Limit, Mpc, Number, Slope, Status, Task,
         exact::ExactMpc,
@@ -24,7 +24,7 @@ use skeg::{
     sim::rk4,
 };
 
-use skeg_body::{Follow, Joints, Tree, Wanted};
+use skeg_body::{Base, Floating, Follow, Joint, Joints, Link, Pose, State, Tree, Wanted, Whole};
 use skeg_ur::{Ur, ur5e};
 
 #[path = "../../../crates/skeg/examples/cart_pole/model.rs"]
@@ -756,4 +756,117 @@ extern "C" fn ur5e_guarded(steps: u32, _: u32) {
             failed();
         }
     }
+}
+
+/// A robot of 12 kg with four legs, each with a hip that moves sideways, a hip that swings, and a knee. The numbers are made up.
+fn on_legs() -> Option<Floating<f32, 12>> {
+    let box_of = |x: f64, y: f64, z: f64| Matrix3::from_diagonal(&Vector3::new(x, y, z));
+    let base = Base {
+        mass: 6.0,
+        center: Vector3::new(0.01, 0.0, 0.0),
+        inertia: box_of(0.02, 0.06, 0.07),
+    };
+    let quarter = core::f64::consts::FRAC_PI_2;
+    let links = core::array::from_fn(|i| {
+        let (leg, part) = (i / 3, i % 3);
+        let front = if leg < 2 { 1.0 } else { -1.0 };
+        let left = if leg % 2 == 0 { 1.0 } else { -1.0 };
+        // The z axis of the first joint points forwards, and those of the others sideways.
+        let (place, turn, mass, center) = match part {
+            0 => (
+                Vector3::new(0.19 * front, 0.05 * left, 0.0),
+                [0.0, quarter, 0.0],
+                0.6,
+                0.01,
+            ),
+            1 => (
+                Vector3::new(0.0, 0.08 * left, 0.0),
+                [quarter, 0.0, 0.0],
+                0.8,
+                0.03,
+            ),
+            _ => (Vector3::new(0.21, 0.0, 0.0), [0.0; 3], 0.1, 0.1),
+        };
+        Link {
+            parent: (part > 0).then(|| i - 1),
+            joint: Joint::Hinge,
+            place,
+            turn: Rotation3::from_euler_angles(turn[0], turn[1], turn[2]),
+            mass,
+            center: Vector3::new(center, 0.0, 0.0),
+            inertia: box_of(4e-4, 6e-4, 7e-4) * mass,
+            rotor: 0.01,
+        }
+    });
+    Some(Floating::new(base, links).ok()?.cast())
+}
+
+/// Asks it something in random states.
+fn ask_on_legs(
+    steps: u32,
+    mut question: impl FnMut(&Floating<f32, 12>, &State<f32, 12>, &Whole<f32, 12>) -> Whole<f32, 12>,
+) {
+    let Some(robot) = on_legs() else { failed() };
+    let mut random = Random(6);
+    for _ in 0..steps {
+        let mut whole = |most: f64| {
+            let mut next = || (most * random.next()) as f32;
+            Whole {
+                moving: Vector3::from_fn(|_, _| next()),
+                turning: Vector3::from_fn(|_, _| next()),
+                joints: SVector::from_fn(|_, _| next()),
+            }
+        };
+        let (place, speeds, wanted) = (whole(1.0), whole(3.0), whole(10.0));
+        let state = State {
+            pose: Pose::origin().moved(&place.moving, &place.turning, 1.0),
+            positions: place.joints,
+            speeds,
+        };
+        start();
+        let answer = black_box(question(black_box(&robot), black_box(&state), &wanted));
+        stop(1, 0, answer.joints[0].to_bits());
+        let all = answer.joints.sum() + answer.moving.sum() + answer.turning.sum();
+        if !all.is_finite() {
+            failed();
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn legs_forces(steps: u32, _: u32) {
+    ask_on_legs(steps, |robot, state, wanted| robot.forces(state, wanted));
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn legs_mass(steps: u32, _: u32) {
+    ask_on_legs(steps, |robot, state, _| {
+        let mass = robot.mass(state);
+        Whole {
+            moving: mass.base.fixed_view::<3, 1>(0, 3).into_owned(),
+            turning: mass.coupling.fixed_view::<3, 1>(3, 0).into_owned(),
+            joints: mass.joints.column(0).into_owned(),
+        }
+    });
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn legs_accelerations(steps: u32, _: u32) {
+    ask_on_legs(steps, |robot, state, forces| {
+        robot.accelerations(state, forces)
+    });
+}
+
+/// How the joints should move is known. What do the motors do, and what does the body?
+#[unsafe(no_mangle)]
+extern "C" fn legs_torques(steps: u32, _: u32) {
+    ask_on_legs(steps, |robot, state, wanted| {
+        let push = [wanted.moving, wanted.turning];
+        let (joints, [moving, turning]) = robot.torques(state, &wanted.joints, &push);
+        Whole {
+            moving,
+            turning,
+            joints,
+        }
+    });
 }

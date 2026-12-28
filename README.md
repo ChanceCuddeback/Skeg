@@ -81,7 +81,7 @@ crates/
                         approximation, off-policy gradient and emphatic TD, eligibility traces,
                         actor-critic, models of conditioning; HJB on a grid. The crate docs map
                         chapters to modules
-  skeg-body/            How robot arms move, for chips: torques, mass matrix, accelerations, places and Jacobians
+  skeg-body/            How robots with joints move, for chips: arms, and robots with a free base
                         of any tree of hinges and sliders, and a controller that follows a path with the model
   skeg-ur/              What is special about the arms of Universal Robots: a UR5e, and a wrapper for its torques
   skeg-lab-optimal/     Underactuated Robotics: plans, proofs and simulations for nonlinear
@@ -170,7 +170,7 @@ examples/
                        tune_online
     ua-robust/         hinf_vs_lqr, tube_mpc, quadrotor_in_wind, acrobot_with_encoders,
                        metastable, identify_cart_pole, adaptive_pendulum, iterative_learning
-    ua-arm/            follow_path, keep_distance (a UR5e with `skeg-body`)
+    ua-arm/            follow_path, keep_distance, in_space (a UR5e with `skeg-body`)
     ua-legs/           rimless_wheel, compass_gait, slip, van_der_pol_orbit, zmp_walking
 reference/
   databook_python/  git submodule: the book's Python notebooks and DATA/

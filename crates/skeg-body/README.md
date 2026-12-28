@@ -61,6 +61,24 @@ assert!((tip - Vector3::new(1.0, 0.0, 0.0)).amax() < 1e-9);
 
 Most of it takes any `skeg::optimize::Number`. So a robot can go right into the solvers and the safety filter of `skeg`, which need slopes.
 
+## Robots that walk, fly or float
+
+A `Tree` stands on the ground. A `Floating` is the same tree on a `Base` that is free, such as the trunk of a robot with legs, a drone or a satellite.
+
+| Question | Method | In textbooks |
+|---|---|---|
+| Which forces give these accelerations, and the other way round? | `Floating::forces`, `Floating::accelerations`, `Floating::response` | inverse and forward dynamics |
+| The joints should move like this. What do the motors do, and how does the base answer? | `Floating::torques` | hybrid dynamics |
+| How heavy is it? | `Floating::mass` | mass matrix |
+| How do points move? | `Floating::point`, `Floating::moving_point`, `Floating::jacobian` | |
+| How much does it move and turn as a whole? | `Floating::momentum`, `Floating::center_of_mass` | centroidal momentum |
+| Where is it a moment later? | `Floating::step` | simulation, by the Runge-Kutta method |
+
+The base **moves in the axes of the room, and turns about its own axes.** Position sensors and gyroscopes see it like that, and [MuJoCo](https://mujoco.org) counts like that. A force on the base
+acts at the origin of its axes.
+
+`Pose` and `State` are no vectors, because an orientation is none. They implement `skeg::manifold::Manifold`, so the filters and `StateFeedback` of `skeg` work with them.
+
 ## One interface for all robots
 
 This crate knows no robot. It and whatever moves the joints only have to agree on this:
@@ -81,25 +99,32 @@ Look out for `Link::rotor`, the inertia of the motor behind its gears. Makers se
 
 ## How long it takes
 
-For a UR5e in `f32`, on an emulated Cortex-M4F at 168 MHz. A real chip is a bit slower, because its flash memory makes it wait.
+In `f32`, on an emulated Cortex-M4F at 168 MHz. A real chip is a bit slower, because its flash memory makes it wait.
+
+| | UR5e, ms | Free base with 12 joints, ms |
+|---|---|---|
+| `torques`, and `forces` | 0.03 to 0.04 | 0.08 |
+| `mass` | 0.05 | 0.11 |
+| `accelerations` | 0.08 to 0.09 | 0.34 |
+| `Floating::torques` | | 0.21 |
+
+The longer times are for a program with both robots, because the compiler then shares code between them. And for the UR5e:
 
 | | ms |
 |---|---|
-| `torques` | 0.03 |
-| `mass` | 0.05 |
-| `accelerations` | 0.08 |
-| `Follow`, and `skeg_ur::Ur` behind it | 0.07 |
+| `Follow`, and `skeg_ur::Ur` behind it | 0.07 to 0.08 |
 | a safety filter that keeps the hand off a table and all joints below their speed, at most | 1.2 |
 
 ## What it cannot do
 
 - **No friction.** It is in the joints of every real robot, and often the largest error.
 - **No limits of positions, speeds or torques.** For those, there is `skeg::safety`.
-- **The base does not move,** so nothing that walks or flies yet. And there are no closed loops of links.
-- **No contact.** A hand that touches something feels nothing. With `jacobian`, you can add a force that you know.
+- **No contact.** A hand or a foot that touches something feels nothing. With `jacobian`, you can add a force that you know.
+- **No slopes along the state of a robot with a free base.** Only along forces, from `Floating::response`. The safety filter needs no more than that, but planners do.
+- **No closed loops of links.**
 
 ## How we know that it is right
 
 `py/body_reference.py` asks [Drake](https://drake.mit.edu) about 100 random trees with up to 12 hinges and sliders, and about 100 states of a UR5e, some with a load or on a ceiling. All
-answers agree to 1e-9, and in `f32`, torques of the UR5e to 1e-4 N m. A swinging arm keeps its energy, and an acrobot and a cart-pole from links do the same as those that were
+answers agree to 1e-9, and in `f32`, torques of the UR5e to 1e-4 N m. The same goes for 75 trees with a free base. A swinging arm keeps its energy, a robot in free fall keeps its momentum, and an acrobot and a cart-pole from links do the same as those that were
 written by hand.

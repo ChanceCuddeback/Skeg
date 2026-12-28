@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{Answers, link, matrix, vector};
+use common::{Answers, Largest, link, matrix, vector};
 use skeg::{
     Controller, Elapsed,
     nalgebra::{Matrix3, Rotation3, SMatrix, SVector, Vector1, Vector2, Vector3, Vector4},
@@ -50,7 +50,7 @@ fn torques<const N: usize>() -> f64 {
     each::<N>(&answers(), |case, drake| {
         let right = vector::<N>(&drake("torques"));
         let ours = case.tree.torques(&case.q, &case.v, &case.a);
-        worst = worst.max((ours - right).amax() / right.amax());
+        worst = worst.max((ours - right).largest() / right.largest());
     });
     worst
 }
@@ -63,7 +63,7 @@ fn random_trees_need_the_same_torques_as_in_drake() {
         torques::<5>(),
         torques::<12>(),
     ];
-    println!("off by {worst:.1?} of the largest");
+    println!("off by {worst:?} of the largest");
     assert!(worst.iter().all(|off| *off < 1e-9), "{worst:?}");
 }
 
@@ -73,9 +73,9 @@ fn gravity_is_the_only_thing_that_holding_counts() {
         let Case { tree, q, v, a } = case;
         let without = tree.with_gravity(Vector3::zeros()).torques(q, v, a);
         let off = without + tree.holding(q) - tree.torques(q, v, a);
-        assert!(off.amax() < 1e-12, "{off}");
+        assert!(off.largest() < 1e-12, "{off}");
         let still = tree.torques(q, &SVector::zeros(), &SVector::zeros());
-        assert!((still - tree.holding(q)).amax() < 1e-15);
+        assert!((still - tree.holding(q)).largest() < 1e-15);
     });
 }
 
@@ -85,10 +85,10 @@ fn mass_and_accelerations<const N: usize>() -> [f64; 2] {
     each::<N>(&answers(), |case, drake| {
         let Case { tree, q, v, a } = case;
         let (ours, right) = (tree.mass(q), matrix::<N, N>(&drake("mass")));
-        worst[0] = worst[0].max((ours - right).amax() / right.amax());
-        assert!((ours - ours.transpose()).amax() <= 0.0);
+        worst[0] = worst[0].max((ours - right).largest() / right.largest());
+        assert!((ours - ours.transpose()).largest() <= 0.0);
         let back = tree.accelerations(q, v, &vector(&drake("torques")));
-        worst[1] = worst[1].max((back - a).amax());
+        worst[1] = worst[1].max((back - a).largest());
     });
     worst
 }
@@ -133,7 +133,7 @@ fn slopes_are_those_of_small_steps() {
                 };
                 right.set_column(j, &((moved(step) - moved(-step)) / (2.0 * step)));
             }
-            let off = (ours - right).amax() / right.amax();
+            let off = (ours - right).largest() / right.largest();
             assert!(off < 1e-5, "{which}: {off}");
         }
     });
@@ -211,11 +211,11 @@ fn a_robot_from_links_is_the_one_written_by_hand() {
             let damped = -v.component_mul(&Vector2::from(acrobot.damping));
             let ours = two_links.accelerations(&q, &v, &(damped + Vector2::new(0.0, push)));
             let off = ours - right(acrobot.f(&state, &Vector1::new(push)));
-            assert!(off.amax() < 1e-9, "acrobot: {off}");
+            assert!(off.largest() < 1e-9, "acrobot: {off}");
 
             let ours = on_a_cart.accelerations(&q, &v, &Vector2::new(push, 0.0));
             let off = ours - right(robot.f(&state, &Vector1::new(push)));
-            assert!(off.amax() < 1e-9, "cart-pole: {off}");
+            assert!(off.largest() < 1e-9, "cart-pole: {off}");
         }
     });
 }
@@ -246,13 +246,13 @@ fn places<const N: usize>() -> [f64; 6] {
         let energy = vector::<2>(&drake("energy"));
         let off = [
             (tree.point(q, last, &POINT) - place)
-                .amax()
-                .max((there - place).amax()),
-            (turn.matrix() - matrix::<3, 3>(&drake("turn"))).amax(),
-            (ours - jacobian).amax(),
-            (speed - (jacobian * v).fixed_rows::<3>(0)).amax(),
-            (tree.center_of_mass(q) - vector::<3>(&drake("center"))).amax(),
-            (SVector::from(tree.energy(q, v)) - energy).amax(),
+                .largest()
+                .max((there - place).largest()),
+            (turn.matrix() - matrix::<3, 3>(&drake("turn"))).largest(),
+            (ours - jacobian).largest(),
+            (speed - (jacobian * v).fixed_rows::<3>(0)).largest(),
+            (tree.center_of_mass(q) - vector::<3>(&drake("center"))).largest(),
+            (SVector::from(tree.energy(q, v)) - energy).largest(),
         ];
         for (worst, off) in worst.iter_mut().zip(off) {
             *worst = worst.max(off);
@@ -280,7 +280,7 @@ fn a_jacobian_turns_forces_into_torques() {
             let jacobian = case.tree.jacobian(&case.q, link, &at);
             let torques = jacobian.fixed_rows::<3>(0).transpose() * force;
             assert!(
-                (torques - SVector::from(work.slopes)).amax() < 1e-9,
+                (torques - SVector::from(work.slopes)).largest() < 1e-9,
                 "{link}"
             );
         }
@@ -311,7 +311,7 @@ fn the_error_goes_away_as_promised() {
             + stiffness.component_mul(&(wanted.positions - q))
             + damping.component_mul(&(wanted.speeds - v));
         let off = tree.accelerations(q, v, &torques) - right;
-        assert!(off.amax() < 1e-9 * right.amax(), "{off}");
+        assert!(off.largest() < 1e-9 * right.largest(), "{off}");
     });
 }
 
@@ -362,7 +362,7 @@ fn a_response_gives_the_same_slopes() {
         for (slow, fast) in slow.iter().zip(&fast) {
             assert!((slow.value - fast.value).abs() < 1e-9 * slow.value.abs().max(1.0));
             let (slow, fast) = (SVector::from(slow.slopes), SVector::from(fast.slopes));
-            assert!((slow - fast).amax() < 1e-9 * slow.amax());
+            assert!((slow - fast).largest() < 1e-9 * slow.largest());
         }
     });
 }

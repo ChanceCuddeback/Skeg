@@ -137,13 +137,22 @@ impl<S: Real, const N: usize> Tree<S, N> {
 
     /// The center of mass of the whole robot, in the axes of the base. Not finite if it has no mass.
     pub fn center_of_mass<T: Number<S>>(&self, positions: &SVector<T, N>) -> Vector3<T> {
+        let (sum, mass) = self.weighted_center(positions);
+        sum.map(|x| x / mass)
+    }
+
+    /// The mass times its center, and the mass.
+    pub(crate) fn weighted_center<T: Number<S>>(
+        &self,
+        positions: &SVector<T, N>,
+    ) -> (Vector3<T>, S) {
         let (mut sum, mut mass) = (Vector3::<T>::zeros(), S::zero());
         for (link, pose) in self.links.iter().zip(self.poses(positions)) {
             let center = out(&pose.turn, &link.center.map(Into::into)) + pose.place;
             sum += center.map(|x| x * link.mass);
             mass += link.mass;
         }
-        sum.map(|x| x / mass)
+        (sum, mass)
     }
 
     /// The energy of its motion, with that of the rotors, and that of its height, in J. The latter is 0 if the center of mass is where the base is.

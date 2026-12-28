@@ -1,6 +1,6 @@
 """How robots move according to Drake, for `skeg-body` and `skeg-ur`.
 
-Random trees of hinges and sliders, and a UR5e with the numbers of its maker, some of them with a load and on a ceiling. Drake gets
+Random trees of hinges and sliders, on a base that does not move and on one that does, and a UR5e with the numbers of its maker, some of them with a load and on a ceiling. Drake gets
 the same links as the Rust tests, so nothing depends on how a file is read.
 """
 import sys
@@ -10,7 +10,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent / "underactuated"))
 from common import Answers
-from pydrake.all import (FixedOffsetFrame, JacobianWrtVariable, MultibodyForces, MultibodyPlant, PrismaticJoint, RevoluteJoint, RigidTransform,
+from pydrake.all import (FixedOffsetFrame, JacobianWrtVariable, MultibodyForces, MultibodyPlant, PrismaticJoint, Quaternion, RevoluteJoint, RigidTransform,
                          RollPitchYaw, RotationalInertia, RotationMatrix, SpatialInertia)
 
 rng = np.random.default_rng(5)
@@ -18,15 +18,19 @@ POINT = np.array([0.1, -0.05, 0.2])
 UP = np.array([0, 0, 1.0])
 
 
-def build(links, gravity):
-    """`links`: parent, is it a slider, place, turn (a matrix), mass, center, inertia, rotor."""
+def build(links, gravity, base=None):
+    """`links`: parent, is it a slider, place, turn (a matrix), mass, center, inertia, rotor. `base`: mass, center, inertia, if it is free."""
     plant = MultibodyPlant(0.0)
     plant.mutable_gravity_field().set_gravity_vector(gravity)
-    bodies = []
+    bodies, first = [], plant.world_frame()
+    if base is not None:
+        mass, center, inertia = base
+        moments = RotationalInertia(*np.diag(inertia), inertia[0, 1], inertia[0, 2], inertia[1, 2])
+        first = plant.AddRigidBody("base", SpatialInertia.MakeFromCentralInertia(mass, center, moments)).body_frame()
     for i, (parent, slides, place, turn, mass, center, inertia, rotor) in enumerate(links):
         moments = RotationalInertia(*np.diag(inertia), inertia[0, 1], inertia[0, 2], inertia[1, 2])
         body = plant.AddRigidBody(f"b{i}", SpatialInertia.MakeFromCentralInertia(mass, center, moments))
-        before = plant.world_frame() if parent < 0 else bodies[parent].body_frame()
+        before = first if parent < 0 else bodies[parent].body_frame()
         frame = plant.AddFrame(FixedOffsetFrame(f"f{i}", before, RigidTransform(RotationMatrix(turn), place)))
         joint = plant.AddJoint((PrismaticJoint if slides else RevoluteJoint)(f"j{i}", frame, body.body_frame(), UP))
         actuator = plant.AddJointActuator(f"a{i}", joint)
@@ -130,3 +134,55 @@ for case in range(100):
 arm.update({f"arm.{name}": np.array(value) for name, value in kept.items()})
 print("the largest torque of the UR5e is", np.abs(arm["arm.torques"]).max(), "N m")
 arm.save()
+
+
+def floating(plant, bodies, order, place, turn, q, v, a):
+    """`v` and `a`: the base moves (in the axes of the room) and turns (in its own), and then the joints. The same for forces."""
+    n, joints = len(q), order - 6
+    context = plant.CreateDefaultContext()
+    base = plant.GetBodyByName("base")
+    plant.SetFreeBodyPose(context, base, RigidTransform(Quaternion(turn), place))
+    rotation = plant.CalcRelativeTransform(context, plant.world_frame(), base.body_frame()).rotation().matrix()
+    # Drake has turning before moving, and both in the axes of the room: its numbers are `swap` times ours.
+    swap = np.zeros((6 + n, 6 + n))
+    swap[:3, 3:6], swap[3:6, :3] = rotation, np.eye(3)
+    swap[order, 6 + np.arange(n)] = 1
+    positions = plant.GetPositions(context)
+    positions[7:] = q[np.argsort(joints)]
+    plant.SetPositions(context, positions)
+    plant.SetVelocities(context, swap @ v)
+    forces = MultibodyForces(plant)
+    plant.CalcForceElementsContribution(context, forces)
+    world, last = plant.world_frame(), bodies[-1].body_frame()
+    turning_first = plant.CalcJacobianSpatialVelocity(context, JacobianWrtVariable.kV, last, POINT, world, world) @ swap
+    center = plant.CalcCenterOfMassPositionInWorld(context)
+    momentum = plant.CalcSpatialMomentumInWorldAboutPoint(context, center)
+    return dict(
+        forces=swap.T @ plant.CalcInverseDynamics(context, swap @ a, forces), mass=swap.T @ plant.CalcMassMatrix(context) @ swap,
+        point=last.CalcPoseInWorld(context) @ POINT, jacobian=np.vstack([turning_first[3:], turning_first[:3]]), center=center,
+        momentum=np.r_[momentum.translational(), momentum.rotational()],
+        energy=[plant.CalcKineticEnergy(context), plant.CalcPotentialEnergy(context)])
+
+
+free = Answers("floating", __file__, crate="skeg-body")
+for n in (1, 3, 12):
+    kept = {}
+    for case in range(25):
+        links = []
+        for i in range(n):
+            # Often several links are on the base itself.
+            parent = int(rng.integers(-1, i)) if rng.random() < 0.5 else i - 1
+            turn = RollPitchYaw(rng.uniform(-3, 3, size=3)).ToRotationMatrix().matrix()
+            links.append((parent, rng.random() < 0.3, rng.normal(size=3) * 0.3, turn, rng.uniform(0.2, 3), rng.normal(size=3) * 0.1, body(0.1),
+                          rng.uniform(0, 0.3) if case % 2 else 0.0))
+        base = (rng.uniform(1, 10), rng.normal(size=3) * 0.1, body(0.2))
+        gravity = np.array([0, 0, -9.81]) if case % 5 else np.zeros(3)
+        place, turn = rng.normal(size=3), rng.normal(size=4)
+        turn /= np.linalg.norm(turn)
+        q, v, a = rng.uniform(-3, 3, size=n), rng.uniform(-3, 3, size=6 + n), rng.uniform(-10, 10, size=6 + n)
+        found = floating(*build(links, gravity, base), place, turn, q, v, a)
+        own = np.r_[base[0], base[1], base[2][np.triu_indices(3)]]
+        for name, value in dict(links=flat(links), base=own, gravity=gravity, place=place, turn=turn, q=q, v=v, a=a, **found).items():
+            kept.setdefault(name, []).append(np.ravel(value))
+    free.update({f"{n}.{name}": np.array(value) for name, value in kept.items()})
+free.save()
