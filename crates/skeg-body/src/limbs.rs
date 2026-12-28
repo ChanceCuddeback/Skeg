@@ -205,10 +205,10 @@ fn closest<S: Real>(first: &[Vector3<S>; 2], second: &[Vector3<S>; 2]) -> [S; 2]
     } else {
         real(0.5)
     };
-    // Then the best place on each for that on the other one.
+    // Then the best place on each for that on the other one. It does not get better after that.
     let on_second = limited(over(ab * free + b_away, bb));
     let on_first = limited(over(ab * on_second - a_away, aa));
-    [on_first, limited(over(ab * on_first + b_away, bb))]
+    [on_first, on_second]
 }
 
 #[cfg(test)]
