@@ -72,6 +72,7 @@ fn main() -> anyhow::Result<()> {
     describe();
     let control = four_legs::control::<f32>(friction);
     let mut walk = four_legs::walk::<f32>();
+    let mut last = None;
     for line in stdin().lock().lines() {
         let numbers: Result<Vec<f32>, _> = line?.split_whitespace().map(str::parse).collect();
         let x = numbers.context("a number is not a number")?;
@@ -96,8 +97,11 @@ fn main() -> anyhow::Result<()> {
                 touching: core::array::from_fn(|f| x[38 + f] > 0.5),
                 wish: stroll(x[0]),
             };
-            walk.step(&seen, Elapsed::seconds(0.002))
-                .context("it makes no sense")?
+            walk.step(
+                &seen,
+                Elapsed::seconds(x[0] - last.replace(x[0]).unwrap_or(x[0])),
+            )
+            .context("it makes no sense")?
         } else {
             story(x[0], &state)
         };

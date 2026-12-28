@@ -10,7 +10,7 @@ use core::{hint::black_box, panic::PanicInfo, task::Poll};
 use skeg::{
     Anytime, Controller, Elapsed,
     design::{Sampled, lqr, sample},
-    nalgebra::{Matrix3, Rotation3, SMatrix, SVector, Vector1, Vector2, Vector3, Vector4},
+    nalgebra::{SMatrix, SVector, Vector1, Vector2, Vector3, Vector4},
     optimize::{
         Decision, Limit, Mpc, Number, Slope, Status, Task,
         exact::ExactMpc,
@@ -24,7 +24,7 @@ use skeg::{
     sim::rk4,
 };
 
-use skeg_body::{Base, Floating, Follow, Joint, Joints, Link, Pose, State, Tree, Wanted, Whole};
+use skeg_body::{Floating, Follow, Joints, Pose, Seen, State, Tree, Wanted, Whole, Wish};
 use skeg_ur::{Ur, ur5e};
 
 #[path = "../../../crates/skeg/examples/cart_pole/model.rs"]
@@ -870,4 +870,53 @@ extern "C" fn legs_stand(steps: u32, _: u32) {
 #[unsafe(no_mangle)]
 extern "C" fn legs_bumped(steps: u32, _: u32) {
     stand(steps, 0.2);
+}
+
+/// It walks and gets hit all the time: `Walk` decides, and `WholeBody` finds the torques for that. The state is one that could be, but it does not follow from the last one.
+#[unsafe(no_mangle)]
+extern "C" fn legs_walk(steps: u32, _: u32) {
+    walk_with(steps, true);
+}
+
+/// `Walk` alone.
+#[unsafe(no_mangle)]
+extern "C" fn legs_decide(steps: u32, _: u32) {
+    walk_with(steps, false);
+}
+
+fn walk_with(steps: u32, all: bool) {
+    let control = four_legs::control::<f32>(0.3);
+    let mut walk = four_legs::walk::<f32>();
+    let home = four_legs::standing::<f32>();
+    let mut random = Random(8);
+    for _ in 0..steps {
+        let mut some = |most: f64| Vector3::from_fn(|_, _| (most * random.next()) as f32);
+        let mut state = home;
+        state.pose = state.pose.moved(&some(0.02), &some(0.03), 1.0);
+        state.speeds.moving = some(0.4);
+        state.speeds.turning = some(0.3);
+        let seen = Seen {
+            state,
+            touching: [true; 4],
+            wish: Wish {
+                moving: Vector2::new(0.5, 0.0),
+                turning: 0.2,
+            },
+        };
+        start();
+        let aim = black_box(&mut walk).step(black_box(&seen), Elapsed::seconds(0.002));
+        let Some(aim) = black_box(aim) else { failed() };
+        if all {
+            let Some(effort) = black_box(&control).step(&seen.state, &aim) else {
+                failed()
+            };
+            stop(
+                1 + effort.rounds,
+                u32::from(!effort.is_best),
+                effort.torques[0].to_bits(),
+            );
+        } else {
+            stop(1, 0, aim.accelerations.moving.x.to_bits());
+        }
+    }
 }

@@ -50,8 +50,8 @@ fn main() -> anyhow::Result<()> {
         .title("Its way from above")
         .x_label("x / m")
         .y_label("y / m")
-        .x_range(-0.8, 2.4)
-        .y_range(-0.4, 2.4);
+        .x_range(-0.6, 3.2)
+        .y_range(-0.4, 2.9);
     for (foot, name) in ["left front", "right front", "left rear", "right rear"]
         .into_iter()
         .enumerate()
