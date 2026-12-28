@@ -112,6 +112,16 @@ In `MuJoCo`, the example `trot` in `examples/ua-legs` survives these shoves of 0
 
 With noise in all sensors, a delay of 2 ms, 2 kg that it does not know about and plates of up to 2 cm on the ground, it survived 179 of 180 shoves with 90 to 150 N.
 
+### Knowing where it is
+
+`WholeBody` and `Walk` need the `State` of the robot, and no sensor tells that. `Sense` works it out from what a robot carries itself: a gyroscope, an accelerometer, its joints, and which
+feet touch the ground (a Kalman filter for leg odometry). The sensors say how the motion goes on, and a foot that stands does not move, so its leg says how fast the body does.
+
+If the feet are balls, tell it their radius with `with_round_feet`. They roll, and that alone made it 7 % too slow for a radius of 2 cm.
+
+In `MuJoCo`, the robot survives as many shoves with it as if somebody told it its state, within the luck of a few. In the example `alone`, its speed is off by 0.014 m/s, what it thinks is up by
+0.5°, and its place by some cm after a few metres.
+
 ## One interface for all robots
 
 This crate knows no robot. It and whatever moves the joints only have to agree on this:
@@ -144,6 +154,7 @@ In `f32`, on an emulated Cortex-M4F at 168 MHz. A real chip is a bit slower, bec
 | the same if something hit it and many limits matter, typically and at most | | 2.6 and 4.1 |
 | `Walk::step` | | 0.3 |
 | both together, typically and at most | | 2.0 and 4.0 |
+| `Sense::step`, with two and with four feet on the ground | | 0.6 and 1.0 |
 
 The longer times are for a program with both robots, because the compiler then shares code between them. And for the UR5e:
 
@@ -158,6 +169,8 @@ The longer times are for a program with both robots, because the compiler then s
 - **`Follow` knows no limits** of positions, speeds or torques. For those, there is `skeg::safety`. `WholeBody` knows positions and torques.
 - **It cannot walk on two legs, run or climb.** `Walk` expects that the feet that carry the robot have their middle below it, and that the ground is about level. On plates of up to
   4 cm, it gets up to 50 % too fast.
+- **`Sense` does not see the room.** Its place, its height and which way it looks drift: in a minute with 14 shoves, its height by 10 cm, and its place by 4 cm. For a goal in the room, add a
+  camera or a map. It has to start while the robot stands still, and it expects level ground if feet are round.
 - **No simulation of contact.** `Floating::step` lets robots fall through the floor, unless you say how the floor pushes. For that, we use `MuJoCo`.
 - **No slopes along the state of a robot with a free base.** Only along forces, from `Floating::response`. The safety filter needs no more than that, but planners do.
 - **No closed loops of links.**
@@ -172,3 +185,6 @@ written by hand.
 For `WholeBody`, `MuJoCo` provides the numbers of 50 random robots on up to four feet, and Clarabel solves the usual quadratic program with them. It finds nothing better: costs agree to
 1e-9, and pushes to 0.001 N. And it steers a robot with four legs in `MuJoCo`, with friction, round feet and shoves that it does not know about
 (`py/mujoco_legs.py`). What the ground really does to each foot is never more than 4 N off what it wanted, once it stands.
+
+For `Sense`, there is a robot whose motion is known exactly. Without noise, it finds that motion to a few mm and mm/s. With noise, its errors are about as large as it says
+(10.4 instead of 9 for the usual measure, NEES, over 20 runs). The rest comes from the gyroscope, which tells the mean over the last step and so is half a step late.

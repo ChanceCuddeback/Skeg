@@ -148,12 +148,23 @@ Each fall in MuJoCo showed something, and most of that was not about steps:
 - A foot slid off an edge and pushed against the air. It looks for the ground now.
 - Long steps are worse than short ones: the body hangs so far from its feet that friction cannot hold it.
 
+## What came after steps: knowing where it is
+
+- `Sense` works out the state from a gyroscope, an accelerometer, the joints and the feet, with the Kalman filter of `skeg`. **In MuJoCo, the robot now runs on nothing else.** The sensors have
+  noise, and errors that stay the same, such as 0.3° in each joint.
+- **It survives as much as before.** If it trots, all shoves of up to 150 N and 13 of 15 with 180 N. With a delay, an unknown load and rough ground, 180 of 180 with up to 150 N, and 58 of 60 with 180 N.
+- **Round feet roll.** The first version thought that it was 7 % slower than it was. In MuJoCo, smaller feet made that error smaller in proportion. Now it knows that its feet are balls, and the speed is off by
+  half as much.
+- The filter took 0.97 ms with two feet on the ground and 1.66 ms with four. Now it takes 0.61 and 0.99 ms. It skips what is 0, copies less, and takes no sines in `f64`. All Kalman
+  filters of `skeg` get the first two.
+- **With 250 steps per second, it is worse now:** 54 of 60 shoves with 150 N, instead of all. And all three together take about 2.5 ms typically and 5 ms at most on the chip with 168 MHz. So 250 per second is
+  possible most of the time there, but not always. A chip that is twice as fast has enough time for that, and one that is three times as fast for 500.
+
 ## What to do next
 
 - **Part 4,** fast slopes. Plans for the whole robot need them, such as for a jump or a climb.
 - **Rougher ground:** where to step if some places are not possible, and slopes. So far, `Walk` expects the ground where the other feet are.
-- **What the robot knows about itself:** in all these runs, it knows its place and speed, up to some noise. A real one has to work that out from its gyroscope and its legs. `skeg::kalman` can do
-  that, and `Pose` and `State` already fit.
+- **Which feet stand,** without a switch in each foot. So far, the robot is told. The torques of a leg say it too, but later and with doubt.
 
 If a real arm comes first: friction and the inertia of the motors, from measurements. `skeg-lab-optimal` can already
 [fit](../crates/skeg-lab-optimal/src/identify.rs) such numbers for two links.
