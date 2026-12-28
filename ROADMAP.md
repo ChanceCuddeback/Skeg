@@ -53,13 +53,15 @@ little to be safe.
   `ExtremumSeeker::new`, `Health::new` and `Mpc::new` do, as documented. That is fine for constants, but not for a
   gain that arrives over a cable. Some newer constructors return an error already, such as those of `LinearMpc`,
   `ExactMpc` and `Tube`.
-- **One absurd reading throws a `LinearMpc` off for seconds.** It starts each plan from the last one and its prices,
-  and a reading that is finite but far beyond the limits makes the prices huge. A cart that has to stay within 1 m
-  got one reading of 1000 m and then right ones. For 42 to 60 steps of 0.1 s the plans were not solved, and the cart
-  went to between 3.0 and 5.3 m. The status was `OutOfTime` all along, so it did not lie, but the commands were of
-  no use. An `ExactMpc` was back at its usual plan one step later.
-- **A `LinearMpc` cannot say that something is impossible.** From a state that no input can save, it says
-  `OutOfTime`, where an `ExactMpc` says `Stuck`. So nobody can tell "give it more time" from "there is no way".
+- **Without a price, one absurd reading throws a `LinearMpc` off for seconds.** It starts each plan from the last
+  one and its prices, and a reading that is finite but far beyond the limits makes the prices huge. A cart that
+  has to stay within 1 m got one reading of 1000 m and then right ones. For 39 to 52 steps of 0.1 s the plans were
+  not solved, and the cart went to between 2.3 and 4.2 m. Its docs warn of states that no plan can save, and say
+  to set a price, because on real hardware it can happen. With a price of 1 to 10 000, the cart was back to its
+  usual plan after 2 steps, and by its docs a state that no input can save then gives `Stuck`. There is a test for
+  the reading now, and
+  the docs name a single reading. But a `LinearMpc` with limits on its outputs still has no price unless you set
+  one. Without one, it says `OutOfTime` where an `ExactMpc` says `Stuck`.
 - **A `SafetyFilter` does not know how much time has passed.** Its model has one fixed step, and `Guarded::step`
   gives the time to the controller only. If a step comes late, more room is gone than the filter counted with.
 - **A `SafetyFilter` lets a command through if the room is NaN now.** `check` promises `None` if a number is not
@@ -108,9 +110,8 @@ little to be safe.
 
 - A check of both matrices in `lqr` and `steady_kalman`, with a tolerance for rounding, and in
   `skeg_lab_optimal::lqr` as well.
-- A `LinearMpc` that forgets its prices when they can no longer be right: after a reading that breaks the limits by
-  far more than any plan could mend, or after some steps without a solved plan. And `Stuck` when no plan can keep
-  the limits, as an `ExactMpc` says.
+- A decision: should limits on the outputs of a `LinearMpc` have a price unless you say otherwise, or should
+  `with_outputs` ask for one? Its own docs say that hardware needs it.
 - The time that has passed as an input of the `SafetyFilter`, or a refusal if it is not the step of its model, and
   the same in `Guarded`.
 - `None` from `SafetyFilter::check` if the room in the present state is not finite.
@@ -127,9 +128,8 @@ little to be safe.
 - After ten seconds of manual control, the first command of the `Pid` differs from the last manual one by no more
   than what the present error calls for.
 - Every `try_` variant has a test with NaN, infinity and numbers out of range, and none panics.
-- After one reading of 1000 m, a `LinearMpc` gives the same command as one that never saw it within a stated number
-  of steps, and the cart stays within its limits. The same test runs for every planner.
-- For states that no input can save, `LinearMpc` and `ExactMpc` give the same status.
+- After one reading of 1000 m, a `LinearMpc` as the first example of its docs builds it is back to its usual plan
+  within a few steps, and the cart stays within its limits. The same test runs for every planner.
 - A step that comes twice as late as the model of a `SafetyFilter` says is refused or counted, and a test shows the
   room that is left.
 - A room that is NaN in the present state gives `None`.
