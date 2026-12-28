@@ -97,7 +97,7 @@ pub struct WalkState<S, const F: usize> {
     pub heading: Option<S>,
     /// Where the center of mass was when this step began.
     pub from: Vector3<S>,
-    /// How much faster it has to aim to be as fast as it should, in m/s. The ground is never quite what it expects.
+    /// How much faster it has to aim to be as fast as it should, in m/s, with x ahead. The ground is never quite what it expects.
     pub trim: Vector3<S>,
 }
 
@@ -346,8 +346,10 @@ impl<S: Real, const N: usize, const F: usize> Controller for Walk<S, N, F> {
             memory.heading.unwrap_or_else(|| heading(&state.pose)) + wish.turning * time.since_last;
         memory.heading = Some(ahead);
         let turn = about_z(ahead);
-        let moving = turn * Vector3::new(wish.moving.x, wish.moving.y, S::zero());
-        let goes = moving.norm() > S::zero() || wish.turning != S::zero();
+        // As the robot sees it. In a curve, the room turns away below that.
+        let own = Vector3::new(wish.moving.x, wish.moving.y, S::zero());
+        let moving = turn * own;
+        let goes = own.norm() > S::zero() || wish.turning != S::zero();
 
         let places = feet.map(|(place, _)| place);
         // Those in the air come down.
@@ -370,14 +372,15 @@ impl<S: Real, const N: usize, const F: usize> Controller for Walk<S, N, F> {
             let fall = Falling {
                 rate: ComplexField::sqrt(gravity / height),
             };
+            let turned = about_z(ahead + wish.turning * (later + seconds * real(0.5)));
             Now {
                 center,
                 speed: level(&speed),
                 rest: level(&fall.rest(&center, &speed)),
                 fall,
                 places,
-                turned: about_z(ahead + wish.turning * (later + seconds * real(0.5))),
-                moving: moving + memory.trim,
+                turned,
+                moving: turned * (own + memory.trim),
             }
         };
         // The next ones go, or it stands still.
@@ -459,7 +462,8 @@ impl<S: Real, const N: usize, const F: usize> Controller for Walk<S, N, F> {
                     if let Some(since) = memory.since {
                         let went: Vector3<S> = level(&(center - memory.from)) / since;
                         // While it gets faster or somebody pushes it, a lot is missing, and that says little about the ground.
-                        let missing = no_longer(&(moving - went), real(UNUSUAL));
+                        let then = about_z(ahead - wish.turning * since * real::<S>(0.5));
+                        let missing = no_longer(&(own - then.inverse() * went), real(UNUSUAL));
                         memory.trim =
                             no_longer(&(memory.trim + missing * real::<S>(LEARN)), real(TRIM));
                     } else {
@@ -507,7 +511,8 @@ impl<S: Real, const N: usize, const F: usize> Controller for Walk<S, N, F> {
             }
             // When this step began, this is where the point of rest should have been, and so it should be here now.
             let growth = now.fall.growth(seconds);
-            let start = turn * self.sway(memory.group, growth) + now.fall.short(&moving, seconds);
+            let start = turn * self.sway(memory.group, growth)
+                + now.fall.short(&(turn * (own + memory.trim)), seconds);
             goal = level(&support) + start * now.fall.growth(FloatCore::min(since, seconds));
         }
         // It moves the point of rest to the goal by pushing beyond it, as far as its feet allow.
