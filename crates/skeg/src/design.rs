@@ -215,6 +215,13 @@ fn riccati<T: Real, const N: usize, const M: usize>(
     let mut ahead = *a;
     let mut reach = symmetric(b * inverse * b.transpose());
     let mut cost = symmetric(*q);
+    // A cost is symmetric and not negative in any direction. What rounding does is neither.
+    let slack = tolerance * q.norm();
+    let is_lopsided = (q - q.transpose()).norm() > slack;
+    let is_negative = slack > T::zero() && (cost + identity * slack).cholesky().is_none();
+    if is_lopsided || is_negative {
+        return Err(DesignError::NoSolution);
+    }
     // 2^60 steps are longer than anything lasts.
     for _ in 0..60 {
         let Some(w) = (identity + reach * cost).try_inverse() else {
