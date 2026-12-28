@@ -172,7 +172,7 @@ pub fn feel<S: Real>(friction: f64) -> Feel<S, JOINTS, CORNERS> {
         friction: real(friction),
         slip: real(0.1),
         noise: real(3e-3),
-        steep: real(0.2),
+        steep: real(0.1),
         bends: real(0.1),
     };
     Feel::new(robot().cast(), feet(1.0), guess)

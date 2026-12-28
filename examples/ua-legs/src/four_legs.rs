@@ -237,10 +237,10 @@ pub fn feel<S: Real>(friction: f64) -> Feel<S, JOINTS, FEET> {
         friction: real(friction),
         slip: real(0.1),
         noise: real(3e-3),
-        steep: real(0.2),
+        steep: real(0.1),
         bends: real(0.1),
     };
-    Feel::new(robot().cast(), feet(1.0), guess)
+    Feel::new(robot().cast(), feet(1.0), guess).with_round_feet(real(0.02))
 }
 
 /// How it takes steps: a trot, with 0.16 s for each step.
