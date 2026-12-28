@@ -418,6 +418,16 @@ fn it_believes_what_somebody_sees() {
     let up = (state.pose.turn.inverse() * Vector3::z()).angle(&(turn.inverse() * Vector3::z()));
     assert!(up < 1e-2, "{up}");
 
+    // If only the heading changes, it stays where it is.
+    let sight = Sight {
+        place: None,
+        heading: Some((heading + 1.0, 0.01)),
+    };
+    assert!(sense.see(&sight));
+    let turned = sense.step(&felt, Elapsed::seconds(STEP)).unwrap();
+    assert!((turned.pose.place - state.pose.place).norm() < 0.01);
+    assert!((turned.pose.turn * Vector3::x()).angle(&ahead) > 0.2);
+
     let before = sense.state();
     for wrong in [
         Sight {

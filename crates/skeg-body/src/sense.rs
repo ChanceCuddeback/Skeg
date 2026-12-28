@@ -244,17 +244,11 @@ impl<S: Real, const N: usize, const F: usize> Sense<S, N, F> {
         if let Some((heading, noise)) = sight.heading {
             let turn = known.estimate().mean.turn;
             let ahead = turn * (own.turn.inverse() * Vector3::x());
-            // How the heading changes with a small turn about each axis of the room. If it looks straight up, there is none.
-            let flat = FloatCore::max(ahead.x * ahead.x + ahead.y * ahead.y, real(1e-3));
-            let about = Vector3::new(
-                -ahead.z * ahead.x / flat,
-                -ahead.z * ahead.y / flat,
-                S::one(),
-            );
+            // It only says something about turns about the vertical. What is up, the accelerometer knows better.
             let mut slopes = SMatrix::<S, 1, 9>::zeros();
             slopes
                 .fixed_view_mut::<1, 3>(0, 0)
-                .copy_from(&(turn.inverse() * about).transpose());
+                .copy_from(&(turn.inverse() * Vector3::z()).transpose());
             // The short way round.
             let off = heading - RealField::atan2(ahead.y, ahead.x);
             let off = RealField::atan2(ComplexField::sin(off), ComplexField::cos(off));
@@ -266,10 +260,11 @@ impl<S: Real, const N: usize, const F: usize> Sense<S, N, F> {
                     &mut Offset::default(),
                 )
                 .known();
-            // Its feet stay where they are for the robot, so they turn around it.
+            // Its feet stay where they are for the robot, so they turn around it, and so does the sensor.
+            let base = place - turn * (own.turn.inverse() * own.place);
             let change = known.estimate().mean.turn * turn.inverse();
-            for hold in holds.iter_mut().flatten() {
-                *hold = place + change * (*hold - place);
+            for point in holds.iter_mut().flatten().chain([&mut place]) {
+                *point = base + change * (*point - base);
             }
         }
         if let Some((seen, noise)) = sight.place {

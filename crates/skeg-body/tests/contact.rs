@@ -60,11 +60,11 @@ fn balanced<const N: usize, const U: usize, const K: usize, const C: usize>() ->
             joints: 0.1,
             feet: 5.0,
         };
-        // Along the ground, it is about the center of mass in every other case.
+        // It is about the center of mass in every other case.
         let of_center = right("center")[0] > 0.5;
         let control = WholeBody::<f64, N, 4, U, K, C>::new(case.robot, feet, motors)
             .with_weights(weights)
-            .with_center([of_center, of_center, false])
+            .with_center([of_center; 3])
             .with_ends(vector(&right("low")), vector(&right("high")));
         let mut state = case.state;
         state.speeds = Whole {
@@ -120,9 +120,8 @@ fn balanced<const N: usize, const U: usize, const K: usize, const C: usize>() ->
         let mut moving = effort.accelerations.moving;
         if of_center {
             // Only gravity and the ground move the center of mass.
-            let all =
+            moving =
                 effort.pushes.iter().sum::<Vector3<f64>>() / mass + case.robot.tree().gravity();
-            (moving.x, moving.y) = (all.x, all.y);
         }
         let base = moving - aim.accelerations.moving;
         let turning = effort.accelerations.turning - aim.accelerations.turning;

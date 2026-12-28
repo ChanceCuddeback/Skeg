@@ -5,10 +5,10 @@ mod floor;
 use floor::{STEP, World};
 use skeg::{
     Controller, Elapsed,
-    nalgebra::{SVector, Vector2, Vector3},
+    nalgebra::{SVector, UnitQuaternion, Vector2, Vector3},
 };
 use skeg_body::{
-    Felt, Floating, Foot, Joints, Pose, Seen, State, Step, Strained, Touch, Touched, Walk,
+    Felt, Floating, Foot, Joints, Pose, Seen, State, Step, Strained, Touch, Touched, Walk, Whole,
     WholeBody, Wish,
 };
 use ua_legs::{four_legs, g1};
@@ -175,7 +175,7 @@ fn it_feels_its_weight() {
     // Each foot carries the same, which its motors have to hold.
     let weight = robot.total_mass() * 9.81;
     let share = Vector3::z() * weight / 4.0;
-    let mut torques = robot.forces(&state, &skeg_body::Whole::zeros()).joints;
+    let mut torques = robot.forces(&state, &Whole::zeros()).joints;
     for foot in &feet {
         torques -= robot.push(&state, foot.link, &foot.at, &share).joints;
     }
@@ -211,4 +211,107 @@ fn it_feels_its_weight() {
     let Touched { pushes, standing } = touch.step(&falls, Elapsed::seconds(0.0)).unwrap();
     assert!(pushes.iter().all(|push| push.norm() < 1e-9));
     assert_eq!(standing, [false; 4]);
+}
+
+/// Some pushes at all feet while the robot moves in any way. It feels these, but for less than 1 N.
+#[test]
+fn it_finds_any_pushes() {
+    let (robot, feet) = (four_legs::robot(), four_legs::feet::<f64>(1.0));
+    let sensor = Pose {
+        place: Vector3::new(0.1, -0.2, 0.05),
+        turn: UnitQuaternion::from_euler_angles(0.3, 1.0, -2.0),
+    };
+    let mut random = 7_u64;
+    let mut some = |most: f64| {
+        random = random.wrapping_mul(6_364_136_223_846_793_005) + 1;
+        most * ((random >> 11) as f64 / (1_u64 << 52) as f64 - 1.0)
+    };
+    // So short that nothing else changes meanwhile.
+    let short = 1e-7;
+    for _ in 0..20 {
+        let mut state = four_legs::standing::<f64>();
+        state.pose.turn = UnitQuaternion::from_euler_angles(some(3.0), some(1.5), some(3.0));
+        state.positions = state.positions.map(|x| x + some(0.3));
+        state.speeds = Whole {
+            moving: Vector3::from_fn(|_, _| some(2.0)),
+            turning: Vector3::from_fn(|_, _| some(3.0)),
+            joints: SVector::from_fn(|_, _| some(5.0)),
+        };
+        let torques = SVector::from_fn(|_, _| some(10.0));
+        let pushes = feet.map(|_| Vector3::from_fn(|_, _| some(60.0)));
+        let mut forces = Whole {
+            joints: torques,
+            ..Whole::zeros()
+        };
+        for (foot, push) in feet.iter().zip(&pushes) {
+            forces = forces + robot.push(&state, foot.link, &foot.at, push);
+        }
+        let speeding = robot.accelerations(&state, &forces);
+
+        let (turning, change) = (state.speeds.turning, speeding.turning);
+        let around = change.cross(&sensor.place) + turning.cross(&turning.cross(&sensor.place));
+        let base = state.pose.turn.inverse() * (speeding.moving + Vector3::z() * 9.81);
+        let own = sensor.turn.inverse();
+        let felt = |before: f64| Felt {
+            turning: own * (turning - change * before),
+            acceleration: own * (base + around),
+            joints: Joints {
+                positions: state.positions,
+                speeds: state.speeds.joints - speeding.joints * before,
+            },
+            standing: [false; 4],
+        };
+        let mut touch = Touch::<f64, 12, 4, 12>::new(robot, feet, sensor, 10.0, short);
+        let strained = |before: f64| Strained {
+            felt: felt(before),
+            torques,
+            planned: [true; 4],
+        };
+        let first = touch.step(&strained(short), Elapsed::seconds(0.0)).unwrap();
+        let second = touch.step(&strained(0.0), Elapsed::seconds(short)).unwrap();
+        for ((push, first), second) in pushes.iter().zip(&first.pushes).zip(&second.pushes) {
+            // It takes the mean with what it felt before, and here, both count the same.
+            let feels = state.pose.turn * (second * 2.0 - first);
+            // It prefers small pushes a bit.
+            assert!((feels - push).norm() < 1.0, "{feels} instead of {push}");
+        }
+    }
+}
+
+/// In doubt, it believes the plan.
+#[test]
+fn a_light_foot_stands_if_it_should() {
+    let robot = four_legs::robot();
+    let state = four_legs::standing::<f64>();
+    let feet = four_legs::feet::<f64>(1.0);
+    // Each foot carries 29 N.
+    let push = Vector3::z() * robot.total_mass() * 9.81 / 4.0;
+    let mut torques = robot.forces(&state, &Whole::zeros()).joints;
+    for foot in &feet {
+        torques -= robot.push(&state, foot.link, &foot.at, &push).joints;
+    }
+    for (light, planned, stands) in [
+        (40.0, true, true),
+        (40.0, false, false),
+        (80.0, true, false),
+        (15.0, false, true),
+    ] {
+        let sensor = Pose::origin();
+        let mut touch = Touch::<f64, 12, 4, 12>::new(robot, feet, sensor, light, 0.01);
+        let strained = Strained {
+            felt: Felt {
+                turning: Vector3::zeros(),
+                acceleration: Vector3::z() * 9.81,
+                joints: Joints {
+                    positions: state.positions,
+                    speeds: SVector::zeros(),
+                },
+                standing: [false; 4],
+            },
+            torques,
+            planned: [planned; 4],
+        };
+        let Touched { standing, .. } = touch.step(&strained, Elapsed::seconds(0.0)).unwrap();
+        assert_eq!(standing, [stands; 4], "{light}");
+    }
 }

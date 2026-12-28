@@ -131,8 +131,8 @@ for n in (3, 12):
         weights = np.r_[WEIGHTS["moving"], np.repeat(WEIGHTS["turning"], 3), np.full(n, WEIGHTS["joints"])]
         own, target = np.eye(size), wanted.copy()
         if case % 2 == 1:
-            # Along the ground, it is about the center of mass. What pushes the whole robot is its mass times how that speeds up.
-            own[:2], target[:2] = mass[:2] / mass[0, 0], wanted[:2] - rest[:2] / mass[0, 0] - get("gravity")[:2]
+            # It is about the center of mass. What pushes the whole robot is its mass times how that speeds up.
+            own[:3], target[:3] = mass[:3] / mass[0, 0], wanted[:3] - rest[:3] / mass[0, 0] - get("gravity")
         tasks.append(np.pad(weights[:, None] * own, ((0, 0), (0, unknown - size))))
         demands.append(weights * target)
         # Each edge of the cone has a part of 1 against the ground.
