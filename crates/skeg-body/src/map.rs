@@ -33,11 +33,13 @@ struct Cell<S> {
     height: S,
     /// How far off that may be, as a variance in m², without what [`HeightMap::faded`] adds to all of them. Infinite if nobody saw it.
     doubt: S,
+    /// The last point that did not fit, if none did since then. Else, it is infinite.
+    other: S,
 }
 
 /// The ground around a robot, as a grid of heights that goes along with it. (An elevation map, with a Kalman filter in each cell.)
 ///
-/// It has `W * W` cells, and each takes two numbers. The cells do not move in the room. If the robot goes on, those that are too far behind it make room for new ones in front.
+/// It has `W * W` cells, and each takes three numbers. The cells do not move in the room. If the robot goes on, those that are too far behind it make room for new ones in front.
 ///
 /// # How to use it
 ///
@@ -56,8 +58,8 @@ struct Cell<S> {
 /// heights of that age. A foot that stands shows how much it is below the foot. The map then moves with it, and what is older moves more. (The gain of a Kalman filter in which all cells share
 /// one random walk.)
 ///
-/// At the edge of a step, a cell has two heights. It keeps the upper one, because that is what carries a foot. So a point far above a cell only makes it less sure, and the next one like it counts. That
-/// also keeps out single points that are wrong. A point far below a cell counts only if many in a row say so.
+/// At the edge of a step, a cell has two heights. It keeps the upper one, because that is what carries a foot. So two points in a row far above a cell are enough if they agree. One is not, so single
+/// points that are wrong change nothing. Points far below a cell count only if many in a row say so.
 ///
 /// # What it cannot know
 ///
@@ -200,26 +202,22 @@ impl<S: Real, const W: usize> HeightMap<S, W> {
             return true;
         };
         let doubt = cell.doubt + faded;
-        let off = point.z - cell.height;
         let gate = real::<S>(GATE * GATE);
-        if doubt > unsure {
-            // Nobody knows the ground there. If this is not the first point that says so, it does now.
-            let agrees = off * off <= noise * gate * real(2.0) && FloatCore::is_finite(doubt);
-            *cell = Cell {
-                height: point.z,
-                doubt: if agrees { noise } else { noise + unsure } - faded,
-            };
-        } else if off * off <= (doubt + noise) * gate {
+        let [off, from_other] = [cell.height, cell.other].map(|height| point.z - height);
+        let is_known = doubt <= unsure;
+        if is_known && off * off <= (doubt + noise) * gate {
             let share = doubt / (doubt + noise);
             cell.height += off * share;
             cell.doubt = share * noise - faded;
+            cell.other = FloatCore::infinity();
+        } else if is_known && off < S::zero() {
+            // So many of them make it as unsure as it takes to believe the next one.
+            cell.doubt += FloatCore::min(off * off / gate, unsure) / real(PATIENCE);
+        } else if from_other * from_other <= noise * gate * real(2.0) {
+            // The last one said the same.
+            *cell = Cell::at(point.z, noise - faded);
         } else {
-            // It is from something else. If the next one says the same, that fits.
-            let mut more = off * off / gate;
-            if off < S::zero() {
-                more /= real(PATIENCE);
-            }
-            cell.doubt += more;
+            cell.other = point.z;
         }
         true
     }
@@ -258,10 +256,7 @@ impl<S: Real, const W: usize> HeightMap<S, W> {
                 Some((its, _)) if its > S::zero() => {}
                 // But the ground cannot be above a foot.
                 _ => {
-                    self.cells[i][j] = Cell {
-                        height: point.z,
-                        doubt: noise - faded,
-                    };
+                    self.cells[i][j] = Cell::at(point.z, noise - faded);
                 }
             }
         }
@@ -415,9 +410,14 @@ impl<S: Real, const W: usize> HeightMap<S, W> {
 
 impl<S: Real> Cell<S> {
     fn unknown() -> Self {
+        Self::at(S::zero(), FloatCore::infinity())
+    }
+
+    fn at(height: S, doubt: S) -> Self {
         Self {
-            height: S::zero(),
-            doubt: FloatCore::infinity(),
+            height,
+            doubt,
+            other: FloatCore::infinity(),
         }
     }
 }

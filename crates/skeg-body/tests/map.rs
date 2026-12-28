@@ -307,28 +307,35 @@ fn the_upper_side_of_an_edge_counts() {
 }
 
 #[test]
-fn one_wrong_point_changes_little_but_many_do() {
-    let mut map = seen::<16>(LOOK, |_, _| 0.0);
-    let at = |height| Vector3::new(0.01, 0.01, height);
-    assert!(map.see(&at(0.12), 0.005));
-    let (height, sigma) = map.height(&ORIGIN).unwrap();
-    assert!(height == 0.0 && sigma > 0.03, "it is less sure: {sigma}");
-    // The next one that is right settles it.
-    assert!(map.see(&at(0.0), 0.005));
-    assert!(map.see(&at(0.12), 0.005));
-    assert!(map.height(&ORIGIN).unwrap().0 == 0.0);
-    // Two in a row are right, as if somebody put a box there.
-    assert!(map.see(&at(0.12), 0.005));
-    assert!((map.height(&ORIGIN).unwrap().0 - 0.12).abs() < 0.005);
-    // If somebody takes it away, that takes longer, but it happens.
-    for _ in 0..4 {
-        assert!(map.see(&at(0.0), 0.005));
+fn one_wrong_point_changes_nothing_but_many_do() {
+    // By less and by more than what counts as unknown.
+    for wrong in [0.12, 0.4] {
+        let mut map = seen::<16>(LOOK, |_, _| 0.0);
+        let before = map.height(&ORIGIN);
+        let at = |height| Vector3::new(0.01, 0.01, height);
+        let height = |map: &HeightMap<f64, 16>| map.height(&ORIGIN).map(|(height, _)| height);
+        // As a camera does that sees things in the air now and then: the ground stays as sure as it was.
+        for k in 0..100 {
+            assert!(map.see(&at(wrong), 0.005));
+            assert_eq!(map.height(&ORIGIN).is_some(), before.is_some());
+            assert!(map.see(&at(0.0), 0.005));
+            assert!(map.height(&ORIGIN).unwrap().1 <= before.unwrap().1, "{k}");
+        }
+        // Two in a row that agree are right, as if somebody put a box there. Two that do not agree are not.
+        assert!(map.see(&at(wrong), 0.005) && map.see(&at(wrong + 0.05), 0.005));
+        assert!(height(&map).unwrap().abs() < 1e-12);
+        assert!(map.see(&at(wrong + 0.05), 0.005));
+        assert!((height(&map).unwrap() - wrong - 0.05).abs() < 1e-12);
+        // If somebody takes it away, that takes longer, but it happens.
+        for _ in 0..6 {
+            assert!(map.see(&at(0.0), 0.005));
+        }
+        assert!((height(&map).unwrap() - wrong - 0.05).abs() < 0.01);
+        for _ in 0..6 {
+            assert!(map.see(&at(0.0), 0.005));
+        }
+        assert!(height(&map).unwrap().abs() < 0.01);
     }
-    assert!(map.height(&ORIGIN).unwrap().0 > 0.11);
-    for _ in 0..8 {
-        assert!(map.see(&at(0.0), 0.005));
-    }
-    assert!(map.height(&ORIGIN).unwrap().0 < 0.01);
 }
 
 #[test]
