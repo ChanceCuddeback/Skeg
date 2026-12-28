@@ -316,3 +316,100 @@ impl<S: Real> Limits<'_, S> {
         self.next += 1;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use core::array::from_fn;
+    use std::{collections::HashMap, vec::Vec};
+
+    use super::*;
+
+    const CASES: usize = 60;
+
+    /// The largest error of where to step, of what is off at the end and of the effort, compared to `py/steps_reference.py`: `SciPy` and Clarabel.
+    fn largest_error<S: Real>() -> f64 {
+        let text = include_str!("../tests/reference/steps.txt");
+        let lines = text.lines().filter(|line| !line.starts_with('#'));
+        let answers: HashMap<&str, Vec<f64>> = lines
+            .map(|line| {
+                let (name, values) = line.split_once(" = ").unwrap();
+                let values = values.split(' ').map(|x| x.parse().unwrap());
+                (name, values.collect())
+            })
+            .collect();
+        let mut worst = 0.0_f64;
+        for case in 0..CASES {
+            let of = |name: &str, i: usize| {
+                let values = &answers[name];
+                values[case * (values.len() / CASES) + i]
+            };
+            let one = |name: &str| real::<S>(of(name, 0));
+            let two =
+                |name: &str, i: usize| Vector2::from_fn(|j, _| real::<S>(of(name, 2 * i + j)));
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "they count something"
+            )]
+            let whole = |x: f64| x as usize;
+            let rate = one("rate");
+            let pairs: [[Option<Pair<S>>; PAIRS]; 4] = from_fn(|group| {
+                from_fn(|pair| {
+                    let its = |i| of("pairs", 4 * (PAIRS * group + pair) + i);
+                    let angle = its(2);
+                    (its(0) > 0.0).then(|| Pair {
+                        other: whole(its(1)),
+                        side: Vector2::new(real(angle.cos()), real(angle.sin())),
+                        least: real(its(3)),
+                    })
+                })
+            });
+            // Digits should not go to where the room begins, so that is where the robot is.
+            let origin = two("center", 0);
+            let planned = Situation::<S, 4> {
+                center: Vector2::zeros(),
+                rest: two("rest", 0) - origin,
+                fall: Falling { rate },
+                group: whole(of("group", 0)),
+                left: one("left"),
+                seconds: one("seconds"),
+                count: whole(of("count", 0)),
+                sizes: &from_fn(|i| real(of("sizes", i))),
+                places: &from_fn(|i| two("places", i) - origin),
+                homes: &from_fn(|i| two("homes", i)),
+                heading: one("heading"),
+                turning: one("turning"),
+                moving: two("moving", 0),
+                reach: from_fn(|i| real(of("reach", i))),
+                pairs: &pairs,
+            }
+            .solve()
+            .unwrap();
+            let mut check = |x: S, expected: S| {
+                let off = nalgebra_f64(x - expected).abs();
+                worst = if off.is_nan() { f64::NAN } else { worst.max(off) };
+            };
+            for (i, place) in planned.places.iter().enumerate() {
+                let expected = two("steps", i) - origin;
+                check(place.x, expected.x);
+                check(place.y, expected.y);
+            }
+            check(planned.off, one("off"));
+            check(planned.effort, one("effort"));
+        }
+        worst
+    }
+
+    fn nalgebra_f64<S: Real>(x: S) -> f64 {
+        x.to_f64().unwrap()
+    }
+
+    #[test]
+    fn it_steps_where_clarabel_says() {
+        let (long, short) = (largest_error::<f64>(), largest_error::<f32>());
+        std::println!("off by {long:e}, and by {short:e} in f32");
+        assert!(long < 1e-5 && short < 1e-2);
+    }
+}
