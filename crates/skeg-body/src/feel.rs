@@ -53,29 +53,27 @@ pub struct Guess<S> {
     pub bends: S,
 }
 
-/// Over which time it takes the mean of how high a foot stands, in s. A foot that comes down on a slope needs about that long until it is flat.
+/// How long a foot that comes down needs until it is at rest and flat, in s. The mean height of a foot is over that time, and what it does before says nothing about friction.
 const SETTLES: f64 = 0.05;
-/// Over which time it takes the mean of how fast a foot slides, in s.
-const BLINK: f64 = 0.02;
-/// How long it takes it amiss that a foot slid, in s.
-const FORGETS: f64 = 0.05;
-/// If the ground pushes a foot sideways by this part of its load less than it should, that foot slides.
-const MISSING: f64 = 0.05;
-/// A foot that carries less than this part of the robot says nothing about friction.
-const LIGHT: f64 = 0.1;
-/// If feet use this part of the friction that it believes in, there may be more. Along the sides of its cone, they get only 0.7 of it.
-const USED: f64 = 0.8;
-/// By which part it believes in more after 1 s in which its feet did all that they may, and held.
-const BOLDER: f64 = 0.1;
-/// After so much time on the ground, a foot does not sink in any more, in s.
-const SUNK: f64 = 0.1;
+/// How long a foot sinks in, in s.
+const SINKS: f64 = 0.1;
 /// How much each step counts for how soft the ground is.
 const LEARN: f64 = 0.3;
 /// If it is less sure than this about the height of a place, it says that it does not know it, in m.
 const UNSURE: f64 = 0.05;
+/// Over which time it takes the mean of how the ground pushes, in s.
+const BLINK: f64 = 0.02;
+/// A foot that carries less than this part of the robot says nothing about friction.
+const LIGHT: f64 = 0.1;
+/// If a foot slides, the ground pushes it sideways by more than this part of its load less than it should. Otherwise, that is only noise.
+const MISSING: f64 = 0.05;
+/// If feet use more than this part of the friction that it believes in, there may be more.
+const USED: f64 = 0.8;
+/// By which part it believes in more after 1 s of that.
+const BOLDER: f64 = 0.1;
 
-/// The plane of the ground near a place: how high it is there, and how steep along x and y. Not as these numbers, but as how sure they are (their information matrix), and that times them. So
-/// it can also say that it knows only some of it: a single point says how high the ground is, but not how steep.
+/// The plane of the ground near a place: how high it is there, and how steep along x and y. Not as these three numbers, but as how sure they are, and that times them. (The information form of a
+/// Kalman filter.) So it can also know only some of it: a single point says how high the ground is, but not how steep.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Plane<S: Real> {
     /// Heights count from here.
@@ -85,7 +83,7 @@ struct Plane<S: Real> {
 }
 
 impl<S: Real> Plane<S> {
-    fn nothing(place: Vector3<S>) -> Self {
+    fn unknown(place: Vector3<S>) -> Self {
         Self {
             place,
             sure: Matrix3::zeros(),
@@ -93,23 +91,32 @@ impl<S: Real> Plane<S> {
         }
     }
 
-    /// What it says about another place, and less surely the farther that is. The slope changes at random on the way, and the height with it (an integrated random walk). `bends` is as in [`Guess`].
+    /// One more place on it, and how sure its height is.
+    fn add(&mut self, place: &Vector3<S>, sure: S) {
+        let away = place - self.place;
+        let row = Vector3::new(S::one(), away.x, away.y);
+        self.sure += row * row.transpose() * sure;
+        self.sum += row * (away.z * sure);
+    }
+
+    /// What it says about another place, and less surely the farther that is. On the way there, the slope changes at random, and the height with it. (An integrated random walk.) `bends` is as in
+    /// [`Guess`].
     fn at(&self, place: &Vector3<S>, bends: S) -> Self {
         let way = place - self.place;
         let far = way.xy().norm();
-        // From there to here: the height changes with the slope.
         let mut back = Matrix3::identity();
         (back[(0, 1)], back[(0, 2)]) = (-way.x, -way.y);
         let sum = self.sum - self.sure.column(0) * way.z;
         let (sure, sum) = (back.tr_mul(&self.sure) * back, back.tr_mul(&sum));
-        // How much changes on the way.
-        let more = bends * bends;
-        let mut change = Matrix3::from_diagonal_element(more * far);
-        change[(0, 0)] = more * far * far * far / real(3.0);
+        // How much height and slope change on the way.
+        let more = bends * bends * far;
+        let mut change = Matrix3::from_diagonal_element(more);
+        change[(0, 0)] = more * far * far / real(3.0);
         for (i, part) in [(1, way.x), (2, way.y)] {
-            change[(0, i)] = more * far * part / real(2.0);
+            change[(0, i)] = more * part / real(2.0);
             change[(i, 0)] = change[(0, i)];
         }
+        // `(sure⁻¹ + change)⁻¹`, also if there is no `sure⁻¹`.
         let less = (Matrix3::identity() + sure * change)
             .try_inverse()
             .unwrap_or_else(Matrix3::zeros);
@@ -121,23 +128,23 @@ impl<S: Real> Plane<S> {
     }
 }
 
-/// What it remembers about a foot. All points of a flat foot share the one of the first point.
+/// What it remembers about a foot. All points of a flat foot share the one of the first of them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Sole<S: Real> {
     /// The ground below it, or where it stood last. `None` if it never did.
     plane: Option<Plane<S>>,
     /// For how long it has been standing, in s. `None` if it does not.
     since: Option<S>,
+    /// How far it has sunk in, in m.
+    deep: S,
     /// How the ground should push it along the ground, and how it does, as means over a short time.
     wants: Vector3<S>,
     gets: Vector3<S>,
-    /// How much it pushes against the ground, and along it in any direction, as means over the same time.
+    /// How much the ground pushes against it, and along the ground in any direction, as means over the same time.
     loads: [S; 2],
-    /// How fast it should be if the ground pushed as it should, and how much faster it is, as a mean over a short time.
+    /// How fast it would be if the ground pushed as it should, and how much faster it is along the ground, as a mean over the same time.
     should: Vector3<S>,
     faster: Vector3<S>,
-    /// How far it has sunk in, in m.
-    deep: S,
 }
 
 /// What a [`Feel`] remembers.
@@ -150,6 +157,25 @@ pub struct FeelState<S: Real, const F: usize> {
 }
 
 /// Feels with its feet how steep, how slippery and how soft the ground is.
+///
+/// # How it works
+///
+/// - **How steep.** Where feet stand, there is ground. A flat foot has several points, so it shows a whole plane alone. The tip of a leg does not, so it remembers where each foot stood last. A
+///   foot that is far away counts less, because the slope may change on the way. So with one foot on a ramp and one on the floor, it knows both. It is a [`Terrain`] for
+///   [`Walk::step_on`](crate::Walk::step_on), and knows about 1 m around its feet.
+/// - **How slippery.** The ground pushes a foot that holds as it should, and that proves that there is this much friction. If it pushes less, and the foot moves the other way, that foot slides. Then,
+///   the ground pushes just as much as friction allows, so it only has to look how much that is. It believes that at once. While feet use about all of the friction that it believes in and do not slide,
+///   it slowly believes in more.
+/// - **How soft.** All points of a foot go down after it touched the ground. If only some do, it was not flat yet.
+///
+/// Call it once in each step, after [`Sense`](crate::Sense) and [`Touch`](crate::Touch), and before `Walk`. Then tell
+/// [`WholeBody::believe`](crate::WholeBody::believe) the friction.
+///
+/// # What it cannot know
+///
+/// - **How slippery the ground is before it uses that.** A robot that stands still does not push sideways, so it notices ice with its first step.
+/// - **What is in front of it.** It expects that the ground goes on as below its feet.
+/// - **Which of them stands on ice.** The friction is one number for all feet, that of the worst.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Feel<S: Real, const N: usize, const F: usize> {
     robot: Floating<S, N>,
@@ -182,12 +208,12 @@ impl<S: Real, const N: usize, const F: usize> Feel<S, N, F> {
         let sole = Sole {
             plane: None,
             since: None,
+            deep: zero,
             wants: Vector3::zeros(),
-            should: Vector3::zeros(),
-            faster: Vector3::zeros(),
             gets: Vector3::zeros(),
             loads: [zero; 2],
-            deep: zero,
+            should: Vector3::zeros(),
+            faster: Vector3::zeros(),
         };
         Self {
             robot,
@@ -206,7 +232,7 @@ impl<S: Real, const N: usize, const F: usize> Feel<S, N, F> {
         }
     }
 
-    /// If the feet are balls, this is their radius, in m, as for [`Sense::with_round_feet`](crate::Sense::with_round_feet). Then, heights are those of their middles.
+    /// If the feet are balls, this is their radius, in m, as for [`Sense::with_round_feet`](crate::Sense::with_round_feet). Heights are still those of their middles, as for `Walk`.
     ///
     /// # Panics
     ///
@@ -221,10 +247,81 @@ impl<S: Real, const N: usize, const F: usize> Feel<S, N, F> {
         self
     }
 
-    /// Whether a point is the first one of its foot.
-    fn is_first(&self, f: usize) -> bool {
-        (0..f).all(|g| self.feet[g].link != self.feet[f].link)
+    /// What it felt last.
+    pub const fn footing(&self) -> Footing<S> {
+        self.memory.footing
     }
+
+    /// How the points of a foot that touch the ground go down. Returns how far the foot has sunk in.
+    fn sinks(&self, deep: &mut [[S; 2]; F], on: &[bool; F], down: impl Fn(usize) -> S) -> S {
+        let (mut least, mut all, mut count) = (<S as FloatCore>::infinity(), S::zero(), S::zero());
+        for (g, [deep, deepest]) in deep.iter_mut().enumerate().filter(|(g, _)| on[*g]) {
+            *deep += down(g);
+            *deepest = FloatCore::max(*deepest, *deep);
+            least = FloatCore::min(least, *deepest);
+            all += *deepest;
+            count += S::one();
+        }
+        // If a foot comes down on its heel and then turns until it is flat, its tip goes down, but its heel does not. So the ground gives way only if all of them go down by more than noise.
+        let least = least * least;
+        all / count * least / (least + self.guess.noise * self.guess.noise)
+    }
+
+    /// Whether a foot holds or slides, and how much the ground pushes it sideways for each N against the ground. `None` if that says nothing.
+    fn grips(&self, sole: &Sole<S>) -> Option<Grip<S>> {
+        let weight = self.robot.total_mass() * self.robot.tree().gravity().norm();
+        let [load, any] = sole.loads;
+        let settled = sole.since.is_some_and(|since| since > real(SETTLES));
+        if !settled || load <= weight * real(LIGHT) {
+            return None;
+        }
+        let wants = sole.wants.norm();
+        let is_missing = wants - any > load * real(MISSING);
+        let is_faster = -sole.faster.dot(&sole.wants) > self.guess.slip * wants;
+        Some(if is_missing && is_faster {
+            // It may slide in a circle, so this counts in any direction.
+            Grip::Slides(any / load)
+        } else {
+            // Here, noise would add up without its direction.
+            Grip::Holds(sole.gets.norm() / load)
+        })
+    }
+}
+
+/// See [`Feel::grips`].
+enum Grip<S> {
+    Slides(S),
+    Holds(S),
+}
+
+impl<S: Real> Footing<S> {
+    /// One more step in which a foot sank in.
+    fn learn(&mut self, deep: S) {
+        // (An exponential mean, and its variance.)
+        let learn: S = real(LEARN);
+        let off = deep - self.sink;
+        self.sink += off * learn;
+        let spread = self.uneven * self.uneven + off * off * learn;
+        self.uneven = ComplexField::sqrt(spread * (S::one() - learn));
+    }
+
+    /// All feet together: the least that a foot had that slid, and the most that one had that held.
+    fn believe(&mut self, slid: Option<S>, held: S, most: S, seconds: S) {
+        let friction = &mut self.friction;
+        if let Some(slid) = slid {
+            *friction = FloatCore::min(*friction, slid);
+        } else if held > *friction {
+            *friction += (held - *friction) * part(SETTLES, seconds);
+        } else if held > *friction * real(USED) {
+            *friction += *friction * real::<S>(BOLDER) * seconds;
+        }
+        *friction = FloatCore::min(*friction, most);
+    }
+}
+
+/// How much the last `step` counts for a mean over so many seconds.
+fn part<S: Real>(seconds: f64, step: S) -> S {
+    step / (real::<S>(seconds) + step)
 }
 
 impl<S: Real, const F: usize> FeelState<S, F> {
@@ -232,27 +329,28 @@ impl<S: Real, const F: usize> FeelState<S, F> {
     fn spot(&self, place: &Vector2<S>, guess: &Guess<S>) -> Option<Spot<S>> {
         let known = || self.soles.iter().filter_map(|sole| sole.plane.as_ref());
         let level = known().next()?.place.z;
-        let place = Vector3::new(place.x, place.y, level);
+        let mut all = Plane::unknown(Vector3::new(place.x, place.y, level));
         // It may be steep, but that is not usual.
         let usual = S::one() / (guess.steep * guess.steep);
-        let mut sure = Matrix3::from_diagonal(&Vector3::new(S::zero(), usual, usual));
-        let mut sum = Vector3::zeros();
+        (all.sure[(1, 1)], all.sure[(2, 2)]) = (usual, usual);
         for plane in known() {
-            let plane = plane.at(&place, guess.bends);
-            sure += plane.sure;
-            sum += plane.sum;
+            let plane = plane.at(&all.place, guess.bends);
+            all.sure += plane.sure;
+            all.sum += plane.sum;
         }
-        let factors = Factors::of::<S>(&sure);
-        let found = factors.solve(&sum);
+        let factors = Factors::of::<S>(&all.sure);
+        let found = factors.solve(&all.sum);
         let unsure = factors.solve::<S>(&Vector3::x()).x;
         let is_known = unsure < real(UNSURE * UNSURE) && all_finite(&found);
         is_known.then(|| Spot {
-            height: level + found.x,
+            // The feet that say this have sunk in, and the next one has not.
+            height: level + found.x + self.footing.sink,
             up: Vector3::new(-found.y, -found.z, S::one()).normalize(),
         })
     }
 }
 
+/// The height is where a foot touches the ground first. In snow, it goes on down from there.
 impl<S: Real, const N: usize, const F: usize> Terrain<S> for Feel<S, N, F> {
     fn spot(&self, place: &Vector2<S>) -> Option<Spot<S>> {
         self.memory.spot(place, &self.guess)
@@ -275,177 +373,156 @@ impl<S: Real, const N: usize, const F: usize> Controller for Feel<S, N, F> {
             pushes,
             corrected,
         } = trodden;
+        let (wanted, speeding) = effort.as_ref().map_or_else(
+            || (*pushes, Whole::zeros()),
+            |effort| (effort.pushes, effort.accelerations),
+        );
         let points = self
             .feet
             .map(|foot| self.robot.moving_point(state, foot.link, &foot.at));
         let is_fine = points
             .iter()
-            .all(|(place, speed)| all_finite(place) && all_finite(speed))
-            && pushes.iter().chain([corrected]).all(all_finite)
-            && effort.iter().all(|effort| {
-                let Whole {
-                    moving,
-                    turning,
-                    joints,
-                } = &effort.accelerations;
-                effort
-                    .pushes
-                    .iter()
-                    .chain([moving, turning])
-                    .all(all_finite)
-                    && all_finite(joints)
-            });
-        let (wanted, speeding) = effort.as_ref().map_or_else(
-            || (pushes, Whole::zeros()),
-            |effort| (&effort.pushes, effort.accelerations),
-        );
+            .flat_map(|(place, speed)| [place, speed])
+            .chain(pushes)
+            .chain(&wanted)
+            .chain([corrected, &speeding.moving, &speeding.turning])
+            .all(all_finite)
+            && all_finite(&speeding.joints);
         if !time.is_valid() || !is_fine {
             return None;
         }
         let (dt, guess) = (time.since_last, &self.guess);
-        let part = |seconds: f64| dt / (real::<S>(seconds) + dt);
-        let weight = self.robot.total_mass() * self.robot.tree().gravity().norm();
         let mut memory = self.memory;
-        let (mut slid, mut proven) = (None::<S>, S::zero());
-        for f in (0..F).filter(|f| self.is_first(*f)) {
-            let on = || {
-                (0..F).filter(|g| {
-                    self.feet[*g].link == self.feet[f].link && planned[*g] && touching[*g]
-                })
+        let (mut slid, mut held) = (None::<S>, S::zero());
+        for f in 0..F {
+            let link = self.feet[f].link;
+            if (0..f).any(|g| self.feet[g].link == link) {
+                continue;
+            }
+            // Its points that are on the ground.
+            let on: [bool; F] =
+                core::array::from_fn(|g| self.feet[g].link == link && planned[g] && touching[g]);
+            let count = on.iter().filter(|on| **on).count();
+            let sum = |of: &dyn Fn(usize) -> Vector3<S>| {
+                let all = (0..F).filter(|g| on[*g]);
+                all.fold(Vector3::zeros(), |sum, g| sum + of(g))
             };
+            let many = real::<S>(count as f64);
+
             let sole = &mut memory.soles[f];
             if !planned[f] {
                 sole.since = None;
             }
-            let count = on().count();
             if count == 0 {
                 continue;
             }
-            // Where it stands. That stays the same, so that heights add up.
-            if sole.since.is_none() {
-                let middle = on().fold(Vector3::zeros(), |sum, g| sum + points[g].0)
-                    / real::<S>(count as f64);
-                sole.plane = Some(sole.plane.map_or_else(
-                    || Plane::nothing(middle),
-                    |plane| plane.at(&middle, guess.bends),
-                ));
-                (sole.wants, sole.gets) = (Vector3::zeros(), Vector3::zeros());
-                sole.loads = [S::zero(); 2];
-                sole.faster = Vector3::zeros();
-                sole.deep = S::zero();
-                for g in on() {
-                    memory.deep[g] = [S::zero(); 2];
+            let middle = sum(&|g| points[g].0) / many;
+            let before = sole.since.unwrap_or_else(|| {
+                // It comes down. What it knew about its last place says something about this one, too.
+                let plane = sole.plane.unwrap_or_else(|| Plane::unknown(middle));
+                *sole = Sole {
+                    plane: Some(plane.at(&middle, guess.bends)),
+                    since: None,
+                    deep: S::zero(),
+                    wants: Vector3::zeros(),
+                    gets: Vector3::zeros(),
+                    loads: [S::zero(); 2],
+                    should: Vector3::zeros(),
+                    faster: Vector3::zeros(),
+                };
+                for (deep, _) in memory.deep.iter_mut().zip(&on).filter(|(_, on)| **on) {
+                    *deep = [S::zero(); 2];
                 }
-            }
-            let sole = &mut memory.soles[f];
-            let before = sole.since.unwrap_or_else(S::zero);
-            sole.since = Some(before + dt);
+                S::zero()
+            });
+            let since = before + dt;
+            sole.since = Some(since);
 
-            // How the ground lies below its points. In snow, a foot tilts, and all of its points are too deep or too high together. So they do not count more than one.
+            // How the ground lies below its points. If they sink in, they do that together, and the foot tilts. So all of them do not say more than one.
             let Footing { sink, uneven, .. } = memory.footing;
             let sink = FloatCore::max(sink.hypot(uneven), sole.deep);
+            let sure = S::one() / (guess.noise * guess.noise + sink * sink * many);
             let Some(plane) = sole.plane.as_mut() else {
                 continue;
             };
-            let many = real::<S>(count as f64);
-            let sure = S::one() / (guess.noise * guess.noise + sink * sink * many);
-            let (mut all, mut sum) = (Matrix3::zeros(), Vector3::zeros());
-            for g in on() {
-                let away = points[g].0 - plane.place;
-                let row = Vector3::new(S::one(), away.x, away.y);
-                all += row * row.transpose() * sure;
-                sum += row * (away.z * sure);
+            let mut now = Plane::unknown(plane.place);
+            for ((place, _), _) in points.iter().zip(&on).filter(|(_, on)| **on) {
+                now.add(place, sure);
             }
-            let share = part(SETTLES);
-            plane.sure += (all - plane.sure) * share;
-            plane.sum += (sum - plane.sum) * share;
+            let share = part(SETTLES, dt);
+            plane.sure += (now.sure - plane.sure) * share;
+            plane.sum += (now.sum - plane.sum) * share;
             let place = plane.place.xy();
             let up = memory
                 .spot(&place, guess)
                 .map_or_else(Vector3::z, |spot| spot.up);
+            let level = |x: Vector3<S>| x - up * x.dot(&up);
 
-            // How the middle of its points moves. That does not move along the ground if it tips, and it is on the ground, so it does not if it rolls.
-            let link = self.feet[f].link;
+            let deep = self.sinks(&mut memory.deep, &on, |g| -points[g].1.dot(&up) * dt);
+            if before < real(SINKS) && since >= real(SINKS) {
+                memory.footing.learn(deep);
+            }
+
+            // How its middle moves, and how it should. That does not move along the ground if it tips, and it is where it touches the ground, so it does not if it rolls.
             let turn = link.map_or(state.pose.turn, |link| {
                 let own = self.robot.tree().turn(&state.positions, link);
                 state.pose.turn * UnitQuaternion::from_rotation_matrix(&own)
             });
-            let at = on().fold(Vector3::zeros(), |sum, g| sum + self.feet[g].at) / many
-                - turn.inverse() * up * self.radius;
+            let at = sum(&|g| self.feet[g].at) / many - turn.inverse() * up * self.radius;
             let (_, speed) = self.robot.moving_point(state, link, &at);
-            // If a foot comes down on its heel and then turns until it is flat, its tip goes down, but its heel does not. So the ground gave way only if all points went down by more than noise.
-            let (mut least, mut all) = (<S as FloatCore>::infinity(), S::zero());
-            for g in on() {
-                let [deep, deepest] = &mut memory.deep[g];
-                *deep -= points[g].1.dot(&up) * dt;
-                *deepest = FloatCore::max(*deepest, *deep);
-                least = FloatCore::min(least, *deepest);
-                all += *deepest;
-            }
-            let least = least * least;
-            let deep = all / many * least / (least + guess.noise * guess.noise);
-            memory.soles[f].deep = deep;
-            if before < real(SUNK) && before + dt >= real(SUNK) {
-                let footing = &mut memory.footing;
-                let off = deep - footing.sink;
-                footing.sink += off * real(LEARN);
-                let spread = footing.uneven * footing.uneven;
-                footing.uneven =
-                    ComplexField::sqrt((spread + off * off * real(LEARN)) * real(1.0 - LEARN));
-            }
-
+            let change = self.robot.speeding_point(state, &speeding, link, &at) * dt + corrected;
             let sole = &mut memory.soles[f];
-            // How it should move if the ground did what it should, and how the ground pushes it.
+            sole.deep = deep;
             if before == S::zero() {
-                sole.should = speed;
+                sole.should = speed - change;
             }
-            sole.should += self.robot.speeding_point(state, &speeding, link, &at) * dt + corrected;
+            sole.should += change;
             let off = speed - sole.should;
-            sole.should += off * part(FORGETS);
-            let share = part(BLINK);
-            sole.faster += (off - up * off.dot(&up) - sole.faster) * share;
-            // Against the ground, and along it.
-            let parts = |pushes: &[Vector3<S>; F]| {
-                let push = on().fold(Vector3::zeros(), |sum, g| sum + pushes[g]);
-                let load = push.dot(&up);
-                (load, push - up * load)
-            };
-            let (_, wants) = parts(wanted);
-            let (load, gets) = parts(pushes);
-            sole.wants += (wants - sole.wants) * share;
+            // It does not take it amiss for long.
+            sole.should += off * share;
+            let share = part(BLINK, dt);
+            sole.faster += (level(off) - sole.faster) * share;
+
+            // How the ground pushes it, and how it should.
+            let push = sum(&|g| pushes[g]);
+            let gets = level(push);
+            sole.wants += (level(sum(&|g| wanted[g])) - sole.wants) * share;
             sole.gets += (gets - sole.gets) * share;
-            for (mean, new) in sole.loads.iter_mut().zip([load, gets.norm()]) {
+            for (mean, new) in sole.loads.iter_mut().zip([push.dot(&up), gets.norm()]) {
                 *mean += (new - *mean) * share;
             }
-            let [load, gets] = sole.loads;
-            if before < real(SETTLES) || load < weight * real(LIGHT) {
-                continue;
-            }
-            // A foot that holds gets what it wants. If it does not, it slides, and then the ground pushes just as much as friction allows.
-            let wants = sole.wants.norm();
-            let is_missing = wants - gets > load * real(MISSING);
-            let is_fast = -sole.faster.dot(&sole.wants) > guess.slip * wants;
-            if is_missing && is_fast {
-                let most = gets / load;
-                slid = Some(slid.map_or(most, |slid| FloatCore::min(slid, most)));
-                // From here on, it has to show that this is still too much.
-                (sole.should, sole.faster) = (speed, Vector3::zeros());
-            } else {
-                // Noise would add up without its direction.
-                proven = FloatCore::max(proven, sole.gets.norm() / load);
+            match self.grips(sole) {
+                Some(Grip::Slides(gets)) => {
+                    slid = Some(slid.map_or(gets, |slid| FloatCore::min(slid, gets)));
+                    // From here on, it has to show that this is still too much.
+                    (sole.should, sole.faster) = (speed, Vector3::zeros());
+                }
+                Some(Grip::Holds(gets)) => held = FloatCore::max(held, gets),
+                None => {}
             }
         }
-        let friction = &mut memory.footing.friction;
-        if let Some(slid) = slid {
-            *friction = FloatCore::min(*friction, slid);
-        } else if proven > *friction {
-            *friction += (proven - *friction) * part(SETTLES);
-        } else if proven > *friction * real(USED) {
-            *friction += *friction * real::<S>(BOLDER) * dt;
-        }
-        *friction = FloatCore::min(*friction, guess.friction);
-        self.memory = memory;
-        Some(memory.footing)
+        memory.footing.believe(slid, held, guess.friction, dt);
+        let Footing {
+            friction,
+            sink,
+            uneven,
+        } = memory.footing;
+        let is_fine = [friction, sink, uneven]
+            .iter()
+            .all(|x| FloatCore::is_finite(*x))
+            && memory.soles.iter().all(|sole| {
+                all_finite(&sole.wants)
+                    && all_finite(&sole.gets)
+                    && all_finite(&sole.should)
+                    && sole
+                        .plane
+                        .iter()
+                        .all(|plane| all_finite(&plane.sure) && all_finite(&plane.sum))
+            });
+        is_fine.then(|| {
+            self.memory = memory;
+            memory.footing
+        })
     }
 
     fn state(&self) -> FeelState<S, F> {
