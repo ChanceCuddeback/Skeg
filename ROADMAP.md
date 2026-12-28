@@ -59,9 +59,8 @@ little to be safe.
   not solved, and the cart went to between 2.3 and 4.2 m. Its docs warn of states that no plan can save, and say
   to set a price, because on real hardware it can happen. With a price of 1 to 10 000, the cart was back to its
   usual plan after 2 steps, and by its docs a state that no input can save then gives `Stuck`. There is a test for
-  the reading now, and
-  the docs name a single reading. But a `LinearMpc` with limits on its outputs still has no price unless you set
-  one. Without one, it says `OutOfTime` where an `ExactMpc` says `Stuck`.
+  the reading now, and the docs name a single reading. But a `LinearMpc` with limits on its outputs still has no
+  price unless you set one. Without one, it says `OutOfTime` where an `ExactMpc` says `Stuck`.
 - **A `SafetyFilter` does not know how much time has passed.** Its model has one fixed step, and `Guarded::step`
   gives the time to the controller only. If a step comes late, more room is gone than the filter counted with.
 - **A `SafetyFilter` lets a command through if the room is NaN now.** `check` promises `None` if a number is not
