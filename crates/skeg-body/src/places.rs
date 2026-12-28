@@ -7,7 +7,7 @@ use skeg::{
 };
 
 use crate::{
-    Joint, Tree,
+    Joint, Joints, Tree,
     small::{out, product},
 };
 
@@ -92,6 +92,31 @@ impl<S: Real, const N: usize> Tree<S, N> {
                 out(&frame.turn, &(speed + own)),
             )
         })
+    }
+
+    /// Where a point of a link is, how fast it moves, and how fast the link turns, all in the axes of the base.
+    pub(crate) fn turning_point(
+        &self,
+        joints: &Joints<S, N>,
+        link: usize,
+        at: &Vector3<S>,
+    ) -> [Vector3<S>; 3] {
+        let start = [*at, Vector3::zeros(), Vector3::zeros()];
+        self.down_from(link)
+            .fold(start, |[place, speed, turning], i| {
+                let link = &self.links[i];
+                let frame = link.frame::<S>(joints.positions[i]);
+                let own = Vector3::new(S::zero(), S::zero(), joints.speeds[i]);
+                let (speed, turning) = match link.joint {
+                    Joint::Hinge => (speed + own.cross(&place), turning + own),
+                    Joint::Slider => (speed + own, turning),
+                };
+                [
+                    frame.turn * place + frame.place,
+                    frame.turn * speed,
+                    frame.turn * turning,
+                ]
+            })
     }
 
     /// Where a point of a link is, how fast it moves, and how that changes, all in the axes of the base.

@@ -130,6 +130,7 @@ pub struct Sense<S: Real, const N: usize, const F: usize> {
     feet: [Foot<S>; F],
     inertial: Inertial<S>,
     slip: S,
+    radius: S,
     memory: SenseState<S, F>,
 }
 
@@ -169,12 +170,30 @@ impl<S: Real, const N: usize, const F: usize> Sense<S, N, F> {
             feet,
             inertial,
             slip,
+            radius: S::zero(),
             memory: SenseState {
                 known: None,
                 place: Vector3::zeros(),
                 holds: [None; F],
             },
         }
+    }
+
+    /// The feet are balls with this radius in m, and [`Foot::at`] is where their middle is. They roll on ground that is about level.
+    ///
+    /// That matters more than it seems. If a leg swings by 0.5 rad while it stands on a ball of 2 cm, the robot gets 1 cm further than the leg says.
+    ///
+    /// # Panics
+    ///
+    /// If the radius is not finite, or negative.
+    #[must_use]
+    pub fn with_round_feet(mut self, radius: S) -> Self {
+        assert!(
+            FloatCore::is_finite(radius) && radius >= S::zero(),
+            "the radius must be finite and not negative"
+        );
+        self.radius = radius;
+        self
     }
 
     /// What it knows about its motion, and how well. `None` before the first reading.
@@ -252,19 +271,37 @@ impl<S: Real, const N: usize, const F: usize> Sense<S, N, F> {
         }
     }
 
-    /// Where a foot is from the sensor, and how fast the joints move it, in the axes of the sensor.
-    fn leg(&self, foot: &Foot<S>, joints: &Joints<S, N>) -> [Vector3<S>; 2] {
-        let (place, speed) = foot.link.map_or_else(
-            || (foot.at, Vector3::zeros()),
-            |link| {
-                self.robot
-                    .tree()
-                    .moving_point(&joints.positions, &joints.speeds, link, &foot.at)
-            },
+    /// What a leg says while its foot stands, all in the axes of the sensor. `up` is so too, and `turning` is how fast the sensor turns.
+    fn leg(
+        &self,
+        foot: &Foot<S>,
+        joints: &Joints<S, N>,
+        up: &Vector3<S>,
+        turning: &Vector3<S>,
+    ) -> Leg<S> {
+        let [middle, speed, turns] = foot.link.map_or_else(
+            || [foot.at, Vector3::zeros(), Vector3::zeros()],
+            |link| self.robot.tree().turning_point(joints, link, &foot.at),
         );
         let back = self.inertial.pose.turn.inverse();
-        [back * (place - self.inertial.pose.place), back * speed]
+        let above = up * self.radius;
+        let turns = back * turns;
+        Leg {
+            touches: back * (middle - self.inertial.pose.place) - above,
+            speed: back * speed - turns.cross(&above),
+            rolls: (turning + turns).cross(&above),
+        }
     }
+}
+
+/// See [`Sense::leg`].
+struct Leg<S> {
+    /// Where the foot touches the ground, from the sensor.
+    touches: Vector3<S>,
+    /// How fast the joints move the part of the foot that is there now.
+    speed: Vector3<S>,
+    /// How fast the place at which it touches the ground moves on, because the foot rolls.
+    rolls: Vector3<S>,
 }
 
 impl<S: Real, const N: usize, const F: usize> Controller for Sense<S, N, F> {
@@ -287,17 +324,20 @@ impl<S: Real, const N: usize, const F: usize> Controller for Sense<S, N, F> {
             || self.start(felt),
             |known| known.moved(&self.go_on(&known.estimate().mean, felt, time.since_last)),
         );
-        let legs = self.feet.map(|foot| self.leg(&foot, &felt.joints));
+        let Moving { turn, offset, .. } = known.estimate().mean;
+        let up = turn.inverse() * Vector3::z();
+        let legs = self
+            .feet
+            .map(|foot| self.leg(&foot, &felt.joints, &up, &(felt.turning - offset)));
         let mut stands = felt.standing;
-        for ([place, speed], stands) in legs.iter().zip(&mut stands).filter(|(_, stands)| **stands)
-        {
+        for (leg, stands) in legs.iter().zip(&mut stands).filter(|(_, stands)| **stands) {
             // A foot that stands does not move.
             let Moving {
                 turn,
                 speed: moves,
                 offset,
             } = known.estimate().mean;
-            let around = (felt.turning - offset).cross(place) + speed;
+            let around = (felt.turning - offset).cross(&leg.touches) + leg.speed;
             let matrix = turn.to_rotation_matrix().into_inner();
             let mut slopes = SMatrix::<S, 3, 9>::zeros();
             slopes
@@ -308,7 +348,7 @@ impl<S: Real, const N: usize, const F: usize> Controller for Sense<S, N, F> {
                 .copy_from(&Matrix3::identity());
             slopes
                 .fixed_view_mut::<3, 3>(0, 6)
-                .copy_from(&(matrix * place.cross_matrix()));
+                .copy_from(&(matrix * leg.touches.cross_matrix()));
             let correction = Prediction::from_root(&known)
                 .with_gate(Some(real(GATE)))
                 .correct(
@@ -326,17 +366,22 @@ impl<S: Real, const N: usize, const F: usize> Controller for Sense<S, N, F> {
             speed,
             offset,
         } = known.estimate().mean;
-        // Where it is, from the feet that stood before and still do.
+        // Where it is, from the feet that stood before and still do. By now, they have rolled on.
+        let mut holds = before.holds;
+        for (hold, leg) in holds.iter_mut().zip(&legs) {
+            if let Some(hold) = hold {
+                *hold += turn * leg.rolls * time.since_last;
+            }
+        }
         let (mut sum, mut count) = (Vector3::zeros(), S::zero());
-        for ((hold, [place, _]), _) in before
-            .holds
+        for ((hold, leg), _) in holds
             .iter()
             .zip(&legs)
             .zip(&stands)
             .filter(|(_, stands)| **stands)
         {
             if let Some(hold) = hold {
-                sum += hold - turn * place;
+                sum += hold - turn * leg.touches;
                 count += S::one();
             }
         }
@@ -346,7 +391,7 @@ impl<S: Real, const N: usize, const F: usize> Controller for Sense<S, N, F> {
             // On the ground, which has a height of 0.
             let lowest = legs
                 .iter()
-                .map(|[place, _]| (turn * place).z)
+                .map(|leg| (turn * leg.touches).z)
                 .fold(S::zero(), FloatCore::min);
             // And the origin of the base is above that of the room.
             let own = turn * (self.inertial.pose.turn.inverse() * self.inertial.pose.place);
@@ -354,10 +399,9 @@ impl<S: Real, const N: usize, const F: usize> Controller for Sense<S, N, F> {
         } else {
             before.place + speed * time.since_last
         };
-        let mut holds = before.holds;
-        for ((hold, [place, _]), stands) in holds.iter_mut().zip(&legs).zip(&stands) {
+        for ((hold, leg), stands) in holds.iter_mut().zip(&legs).zip(&stands) {
             *hold = if *stands {
-                Some(hold.unwrap_or_else(|| middle + turn * place))
+                Some(hold.unwrap_or_else(|| middle + turn * leg.touches))
             } else {
                 None
             };

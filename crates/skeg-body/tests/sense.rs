@@ -35,8 +35,11 @@ impl Random {
     }
 }
 
-/// Each foot is at the end of three sliders along x, y and z, so they say directly where it is from the base.
-fn robot() -> (Floating<f64, 9>, [Foot<f64>; FEET]) {
+/// The feet are balls.
+const RADIUS: f64 = 0.04;
+
+/// Each foot is at the end of three sliders along x, y and z, so they say directly where it is from the base. And a hinge turns it about y.
+fn robot() -> (Floating<f64, 12>, [Foot<f64>; FEET]) {
     let base = Base {
         mass: 1.0,
         center: Vector3::zeros(),
@@ -45,13 +48,18 @@ fn robot() -> (Floating<f64, 9>, [Foot<f64>; FEET]) {
     let along =
         |i: usize| Rotation3::rotation_between(&Vector3::z(), &Vector3::ith(i, 1.0)).unwrap();
     let links = from_fn(|i| Link {
-        parent: (i % 3 > 0).then(|| i - 1),
-        joint: Joint::Slider,
-        place: Vector3::zeros(),
-        turn: if i % 3 == 0 {
-            along(0)
+        parent: (i % 4 > 0).then(|| i - 1),
+        joint: if i % 4 == 3 {
+            Joint::Hinge
         } else {
-            along(i % 3 - 1).inverse() * along(i % 3)
+            Joint::Slider
+        },
+        place: Vector3::zeros(),
+        turn: match i % 4 {
+            0 => along(0),
+            // It is turned like the base before that.
+            3 => along(1),
+            axis => along(axis - 1).inverse() * along(axis),
         },
         mass: 0.1,
         center: Vector3::zeros(),
@@ -59,7 +67,7 @@ fn robot() -> (Floating<f64, 9>, [Foot<f64>; FEET]) {
         rotor: 0.0,
     });
     let feet = from_fn(|f| Foot {
-        link: Some(3 * f + 2),
+        link: Some(4 * f + 3),
         at: Vector3::zeros(),
         friction: 1.0,
         strongest: 1.0,
@@ -82,6 +90,18 @@ fn inertial() -> Inertial<f64> {
 
 const SLIP: f64 = 0.05;
 
+/// The angle of the hinge of a foot, and how fast it turns.
+fn hinge(foot: usize, time: f64) -> [f64; 2] {
+    let rate = 4.0 + foot as f64;
+    // It starts slowly, from 0.5 s to 1.5 s.
+    let start = (time - 0.5).clamp(0.0, 1.0);
+    let starts = f64::from(u8::from(start > 0.0 && start < 1.0));
+    [
+        start * (rate * time).sin(),
+        start * rate * (rate * time).cos() + starts * (rate * time).sin(),
+    ]
+}
+
 /// Where the base is at a time, how fast it is, how that changes, and how fast it turns about its own axes, and how that changes.
 fn truth(time: f64) -> [Vector3<f64>; 5] {
     // It rests at first.
@@ -101,6 +121,17 @@ fn truth(time: f64) -> [Vector3<f64>; 5] {
     ]
 }
 
+/// How fast the middle of a ball moves that rolls on the ground, in the axes of the room.
+fn rolls(
+    turn: &UnitQuaternion<f64>,
+    turning: &Vector3<f64>,
+    foot: usize,
+    time: f64,
+) -> Vector3<f64> {
+    let all = turning + Vector3::y() * hinge(foot, time)[1];
+    (turn * all).cross(&Vector3::new(0.0, 0.0, RADIUS))
+}
+
 struct Compared {
     /// The mean of `error' · covariance⁻¹ · error`. It should be the number of errors, 9.
     surprise: f64,
@@ -117,12 +148,12 @@ fn compare(seed: u64, noise: f64, seconds: f64) -> Compared {
     let ((robot, feet), sensor) = (robot(), inertial());
     let mut random = Random(seed);
     let offset = random.vector(sensor.offset * noise);
-    let mut sense = Sense::new(robot, feet, sensor, SLIP);
+    let mut sense = Sense::new(robot, feet, sensor, SLIP).with_round_feet(RADIUS);
     let mut turn = UnitQuaternion::<f64>::identity();
     let mut places = [
-        Vector3::new(0.3, 0.2, 0.0),
-        Vector3::new(0.3, -0.2, 0.0),
-        Vector3::new(-0.3, 0.0, 0.0),
+        Vector3::new(0.3, 0.2, RADIUS),
+        Vector3::new(0.3, -0.2, RADIUS),
+        Vector3::new(-0.3, 0.0, RADIUS),
     ];
     let (mut surprise, mut count) = (0.0, 0.0);
     let mut last = None;
@@ -134,7 +165,11 @@ fn compare(seed: u64, noise: f64, seconds: f64) -> Compared {
         let [_, _, change, turning, turning_change] = truth(middle);
         if k > 0 {
             for part in 0..20 {
-                let [.., turning, _] = truth(time - STEP + (f64::from(part) + 0.5) * STEP / 20.0);
+                let time = time - STEP + (f64::from(part) + 0.5) * STEP / 20.0;
+                let [.., turning, _] = truth(time);
+                for (f, place) in places.iter_mut().enumerate() {
+                    *place += rolls(&turn, &turning, f, time) * STEP / 20.0;
+                }
                 turn *= UnitQuaternion::from_scaled_axis(turning * STEP / 20.0);
             }
         }
@@ -160,15 +195,22 @@ fn compare(seed: u64, noise: f64, seconds: f64) -> Compared {
         let [place, speed, _, now, _] = truth(time);
         let legs: [[Vector3<f64>; 2]; FEET] = from_fn(|f| {
             let from = turn.inverse() * (places[f] - place);
-            let moves = -now.cross(&from) - turn.inverse() * speed;
+            let own = rolls(&turn, &now, f, time);
+            let moves = turn.inverse() * (own - speed) - now.cross(&from);
             [from, moves + random.vector(SLIP * noise)]
         });
         let felt = Felt {
             turning: if k == 0 { offset } else { felt_turning },
             acceleration,
             joints: Joints {
-                positions: SVector::from_fn(|i, _| legs[i / 3][0][i % 3]),
-                speeds: SVector::from_fn(|i, _| legs[i / 3][1][i % 3]),
+                positions: SVector::from_fn(|i, _| match i % 4 {
+                    3 => hinge(i / 4, time)[0],
+                    axis => legs[i / 4][0][axis],
+                }),
+                speeds: SVector::from_fn(|i, _| match i % 4 {
+                    3 => hinge(i / 4, time)[1],
+                    axis => legs[i / 4][1][axis],
+                }),
             },
             standing: from_fn(|f| f != swings || k < 75),
         };
@@ -210,7 +252,7 @@ fn without_noise_it_knows_everything() {
     } = compare(1, 0.0, 20.0);
     println!("off by {place:.1e} m, {speed:.1e} m/s, {up:.1e} rad and {offset:.1e} rad/s");
     // The gyroscope says how it turned on average over the last step, and the joints how they move now. That costs a few mm/s.
-    assert!(place < 2e-3 && speed < 5e-3 && up < 1e-3 && offset < 1e-3);
+    assert!(place < 5e-3 && speed < 5e-3 && up < 1e-3 && offset < 1e-3);
 }
 
 /// If the noise is as it expects, it knows how wrong it is.

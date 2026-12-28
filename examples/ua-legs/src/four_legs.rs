@@ -219,7 +219,7 @@ pub fn sense<S: Real>() -> Sense<S, JOINTS, FEET> {
         offset: real(0.02),
         drift: real(1e-4),
     };
-    Sense::new(robot().cast(), feet(1.0), inertial, real(0.05))
+    Sense::new(robot().cast(), feet(1.0), inertial, real(0.05)).with_round_feet(real(0.02))
 }
 
 /// How it takes steps: a trot, with 0.16 s for each step.
