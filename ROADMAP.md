@@ -86,6 +86,8 @@ measures neither stack nor flash. And some costs are easy to see in the code:
 - `Lqg::step` copies its whole state each time, only to be able to go back.
 - Solvers are `Copy`. An `ExactMpc` for 12 states, 4 inputs and 20 steps has 69 kB, and one careless line copies it
   onto the stack.
+- Some copies are part of the interface. `Controller::state` returns all that a controller remembers by value, and
+  `plan` a whole plan. A solver is built on the stack and then moved to where it stays.
 
 **What we add**
 
@@ -94,12 +96,32 @@ measures neither stack nor flash. And some costs are easy to see in the code:
   because scenes in one program share code.
 - A CI job that runs them and fails if a budget is broken.
 - Then the savings, one by one, each with its count before and after: reuse for equal time steps, a covariance on
-  demand, no copy in `Lqg`. And a decision whether large solvers should stay `Copy`.
+  demand, no copy in `Lqg`.
+- Solvers that are `Clone` and no longer `Copy`, see below.
+- A way to save what a controller remembers into memory that the caller has, next to the one that returns it.
+- A way to build a solver where it stays, such as in a `static`, without it passing over the stack. Where a
+  constructor has to compute, that can be an empty solver that is filled in place.
+
+**Decided: solvers are not `Copy`.** `Mpc`, `Mhe`, `Ilqr`, `LinearMpc`, `ExactMpc`, `TubeMpc`, `SamplingMpc`,
+`SafetyFilter`, `Panoc` and `Optimizer` keep `Clone` and lose `Copy`. What is a value keeps it: gains, estimates,
+verdicts, sets, plans, a `Tube`, and what `Manifold`, `Number` and `Shared` ask for. The filters are small and keep
+it for now.
+
+- **It costs little.** `Copy` makes nothing faster, because a move copies the same bytes. About 14 tests copy a
+  solver to compare two runs, and write `.clone()` then. Surf only asks for a `Controller`.
+- **It catches mistakes.** A second solver by accident compiles without a word now. Without `Copy`, the compiler
+  says that the first one was moved. The danger is not time but a stack that is too small.
+- **It keeps doors open.** A type that is `Copy` can never hold memory that it borrows from the caller, a flag that
+  an interrupt can set to stop it, a list that grows, or anything that cleans up after itself. Taking `Copy` away
+  later breaks programs, and giving it back never does.
 
 **Done when**
 
 - A pull request that makes a scene more expensive than its budget fails, and we have seen that happen on purpose.
 - The size of `Mpc`, `Mhe`, `ExactMpc` and the filters is pinned in tests.
+- A test shows that no solver is `Copy`, and the tests that compared two copies still pass with `.clone()`.
+- On the emulated chip, building the largest solver of the scenes and saving what it remembers stay below a stated
+  number of bytes of stack.
 - The README of `skeg` has a table with cycles, stack and flash for each controller, and says how it was made.
 - Reusing the work for equal time steps gives the same results, down to the last bit.
 
