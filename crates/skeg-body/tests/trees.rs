@@ -366,3 +366,35 @@ fn a_response_gives_the_same_slopes() {
         }
     });
 }
+
+/// The same if it is only rounding that leaves a bit of mass: two hinges on the same axis, with nothing in between.
+#[test]
+fn two_hinges_on_one_axis_give_no_numbers_either() {
+    each::<5>(&answers(), |case, _| {
+        let mut links = *case.tree.links();
+        links[3] = Link {
+            parent: links[3].parent,
+            place: links[3].place,
+            turn: links[3].turn,
+            ..blank()
+        };
+        links[4] = Link {
+            parent: Some(3),
+            joint: Joint::Hinge,
+            place: Vector3::new(0.0, 0.0, 0.1),
+            turn: Rotation3::from_euler_angles(0.0, 0.0, 0.7),
+            rotor: 0.0,
+            ..links[4]
+        };
+        let Case { q, v, a, .. } = case;
+        let fine = Tree::new(links).unwrap().accelerations(q, v, a);
+        assert!(!fine.iter().all(|x| x.is_finite()), "{fine}");
+        let tree = Tree::new(links).unwrap().cast::<f32>();
+        let rough = tree.accelerations(&q.cast::<f32>(), &v.cast(), &a.cast());
+        assert!(!rough.iter().all(|x| x.is_finite()), "{rough}");
+        // A small motor is enough.
+        links[3].rotor = 1e-3;
+        let ours = Tree::new(links).unwrap().accelerations(q, v, a);
+        assert!(ours.iter().all(|x| x.is_finite()), "{ours}");
+    });
+}

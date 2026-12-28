@@ -2,11 +2,11 @@
 
 use core::ops::{Div, Mul, Sub};
 
-use num_traits::Zero;
+use num_traits::float::FloatCore;
 use skeg::{
     nalgebra::{Matrix3, SMatrix, SVector, Scalar, Vector3},
     optimize::Number,
-    real::Real,
+    real::{Real, real},
 };
 
 pub(crate) fn cross<S: Real, T: Number<S>>(a: &Vector3<T>, b: &Vector3<T>) -> Vector3<T> {
@@ -53,23 +53,24 @@ pub(crate) struct Factors<T, const N: usize> {
     pivots: SVector<T, N>,
 }
 
-impl<T, const N: usize> Factors<T, N>
-where
-    T: Scalar + Copy + Zero + Sub<Output = T> + Mul<Output = T> + Div<Output = T>,
-{
-    /// If the matrix is not positive definite, solving gives numbers that are not finite.
-    pub(crate) fn of(matrix: &SMatrix<T, N, N>) -> Self {
+impl<T: Scalar + Copy, const N: usize> Factors<T, N> {
+    /// If the matrix is not positive definite, or only because of rounding, solving gives numbers that are not finite.
+    pub(crate) fn of<S: Real>(matrix: &SMatrix<T, N, N>) -> Self
+    where
+        T: Number<S>,
+    {
         let (mut lower, mut pivots) = (*matrix, SVector::<T, N>::zeros());
+        let noise = <S as FloatCore>::epsilon() * real(100.0);
         for j in 0..N {
             for i in j..N {
                 let mut left = lower[(i, j)];
                 for k in 0..j {
-                    left = left - lower[(i, k)] * lower[(j, k)] * pivots[k];
+                    left -= lower[(i, k)] * lower[(j, k)] * pivots[k];
                 }
-                if i == j {
-                    pivots[j] = left;
-                } else {
+                if i > j {
                     lower[(i, j)] = left / pivots[j];
+                } else if left.value() > matrix[(j, j)].value() * noise {
+                    pivots[j] = left;
                 }
             }
         }
