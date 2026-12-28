@@ -187,7 +187,7 @@ impl<T: Real, const N: usize, X: Copy> RootEstimate<T, N, X> {
         Self {
             estimate: Estimate {
                 mean,
-                covariance: root * root.transpose(),
+                covariance: root::square(&root),
             },
             root,
         }
@@ -206,7 +206,10 @@ impl<T: Real, const N: usize, X: Copy> RootEstimate<T, N, X> {
     /// What is known after a [`Step`] of the state.
     #[must_use]
     pub fn moved(&self, step: &Step<T, N, X>) -> Self {
-        let root = root::sum(step.transition * self.root, root::root(&step.noise));
+        let root = root::sum(
+            root::product(&step.transition, &self.root),
+            root::root(&step.noise),
+        );
         Self::from_root(step.state, root)
     }
 }
@@ -490,7 +493,8 @@ struct Slip<T, const N: usize> {
 pub struct Prediction<'a, T, const N: usize, X = SVector<T, N>> {
     estimate: &'a Estimate<T, N, X>,
     root: SMatrix<T, N, N>,
-    slip: Slip<T, N>,
+    /// `None` if the time is exact.
+    slip: Option<Slip<T, N>>,
     gate: Option<T>,
     /// How many elements of the state a reading may change. Those after it keep their value and
     /// their uncertainty, but the filter still knows that their errors affect the others.
@@ -546,10 +550,7 @@ impl<'a, T: Real, const N: usize, X: Manifold<T, N>> Prediction<'a, T, N, X> {
         Self {
             estimate,
             root,
-            slip: Slip {
-                shift: SVector::zeros(),
-                spread: SMatrix::zeros(),
-            },
+            slip: None,
             gate: None,
             open: N,
         }
@@ -607,15 +608,18 @@ impl<'a, T: Real, const N: usize, X: Manifold<T, N>> Prediction<'a, T, N, X> {
 
         // The reading is `jacobian * state + push * share + noise`, where the share of the
         // timing error is unknown, never changes and is never estimated.
-        let push = jacobian * self.slip.shift;
-        let noise = noise + jacobian * self.slip.spread * jacobian.transpose();
-        let seen = jacobian * self.root;
-        let shared = seen * self.root.transpose() + push * offset.0.transpose();
-        let tied = jacobian * offset.0;
-        let expected = seen * seen.transpose()
-            + push * tied.transpose()
-            + (tied + push * share::<T>()) * push.transpose()
-            + noise;
+        let (mut push, mut noise) = (SVector::<T, M>::zeros(), noise);
+        let seen = root::product(&jacobian, &self.root);
+        let mut shared = root::product(&self.root, &seen.transpose()).transpose();
+        let mut expected = seen * seen.transpose();
+        if let Some(slip) = &self.slip {
+            push = jacobian * slip.shift;
+            noise += jacobian * slip.spread * jacobian.transpose();
+            shared += push * offset.0.transpose();
+            let tied = jacobian * offset.0;
+            expected += push * tied.transpose() + (tied + push * share::<T>()) * push.transpose();
+        }
+        expected += noise;
         // Fails if the noise or the covariance is not a valid one, or contains NaN.
         let Some(expected) = symmetric(expected).cholesky() else {
             return reject(T::infinity());
@@ -639,17 +643,19 @@ impl<'a, T: Real, const N: usize, X: Manifold<T, N>> Prediction<'a, T, N, X> {
         for row in self.open..N {
             gain.row_mut(row).fill(T::zero());
         }
-        let mut kept = SMatrix::<T, N, N>::identity() - gain * jacobian;
+        let back = -gain;
+        let mut kept = SMatrix::<T, N, N>::identity();
+        root::add(&mut kept, &back, &jacobian);
         // The same as `kept * root`. But that one rounds the same way each time, and in the long run, what was never
         // measured would seem to become known.
-        let mut root = self.root - gain * seen;
+        let mut root = self.root;
+        root::add(&mut root, &back, &seen);
         let step = gain * residual;
         if !X::FLAT {
             // Errors are steps from the mean, which moves now. So they have to be seen from there.
-            let transport = mean.transport(&step);
-            gain = transport * gain;
-            kept = transport * kept;
-            root = transport * root;
+            mean.carry(&step, &mut gain);
+            mean.carry(&step, &mut kept);
+            mean.carry(&step, &mut root);
         }
         // The new error is `kept * error - gain * noise - pushed * share`. Each of them gets into the root on its own, and
         // nothing is ever subtracted from a variance. (This is the Joseph form, for roots.) It holds for any gain.
@@ -669,7 +675,7 @@ impl<'a, T: Real, const N: usize, X: Manifold<T, N>> Prediction<'a, T, N, X> {
             fused: Fused {
                 estimate: Estimate {
                     mean: mean.plus(&step),
-                    covariance: root * root.transpose(),
+                    covariance: root::square(&root),
                 },
                 verdict: Verdict {
                     sensor: 0,
@@ -942,12 +948,9 @@ where
     }
 
     /// How far the state can move during the largest possible timing error, in seconds.
-    fn slip(&self, known: &RootEstimate<T, N, X>, error: T) -> Slip<T, N> {
+    fn slip(&self, known: &RootEstimate<T, N, X>, error: T) -> Option<Slip<T, N>> {
         if error == T::zero() {
-            return Slip {
-                shift: SVector::zeros(),
-                spread: SMatrix::zeros(),
-            };
+            return None;
         }
         let mean = &known.estimate.mean;
         let step = self.motion.step(mean, error);
@@ -955,11 +958,11 @@ where
         // How an error grows. That it is seen from another state is no change.
         let change = (step.transition - mean.transport(&shift)) * known.root;
         let unforeseen = change * change.transpose() * share::<T>();
-        Slip {
+        Some(Slip {
             shift,
             // Randomness builds up over half the error on average.
             spread: unforeseen + step.noise * real::<T>(0.5),
-        }
+        })
     }
 }
 

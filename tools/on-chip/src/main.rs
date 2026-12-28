@@ -24,7 +24,7 @@ use skeg::{
     sim::rk4,
 };
 
-use skeg_body::{Floating, Follow, Joints, Pose, Seen, State, Tree, Wanted, Whole, Wish};
+use skeg_body::{Felt, Floating, Follow, Joints, Pose, Seen, State, Tree, Wanted, Whole, Wish};
 use skeg_ur::{Ur, ur5e};
 
 #[path = "../../../crates/skeg/examples/cart_pole/model.rs"]
@@ -882,6 +882,33 @@ extern "C" fn legs_walk(steps: u32, _: u32) {
 #[unsafe(no_mangle)]
 extern "C" fn legs_decide(steps: u32, _: u32) {
     walk_with(steps, false);
+}
+
+/// It trots, and works out how it moves from its own sensors. They shake.
+#[unsafe(no_mangle)]
+extern "C" fn legs_sense(steps: u32, _: u32) {
+    let mut sense = four_legs::sense::<f32>();
+    let home = four_legs::standing::<f32>();
+    let mut random = Random(9);
+    for step in 0..steps {
+        let mut some = |most: f64| (most * random.next()) as f32;
+        let turning = Vector3::from_fn(|_, _| some(0.02));
+        let acceleration = Vector3::from_fn(|_, _| some(0.2)) + Vector3::new(0.0, 0.0, 9.81);
+        let felt = Felt {
+            turning,
+            acceleration,
+            joints: Joints {
+                positions: home.positions.map(|x| x + some(0.001)),
+                speeds: home.positions.map(|_| some(0.05)),
+            },
+            // Two feet at a time, and all of them in between.
+            standing: core::array::from_fn(|f| step % 8 > 5 || (f == 0 || f == 3) == (step % 16 < 8)),
+        };
+        start();
+        let state = black_box(&mut sense).step(black_box(&felt), Elapsed::seconds(0.002));
+        let Some(state) = black_box(state) else { failed() };
+        stop(1, 0, state.speeds.moving.x.to_bits());
+    }
 }
 
 fn walk_with(steps: u32, all: bool) {

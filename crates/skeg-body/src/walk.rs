@@ -8,7 +8,7 @@ use skeg::{
     real::{Real, all_finite, real},
 };
 
-use crate::{Aim, Floating, Foot, Pose, State, Step, Whole};
+use crate::{Aim, Floating, Foot, Pose, State, Step, Whole, pose::turned};
 
 /// A foot in the air gets no less time than this for the rest of its way, in s. Otherwise, it would have to be infinitely fast at the end.
 const LEAST: f64 = 0.03;
@@ -312,7 +312,7 @@ impl<S: Real, const N: usize, const F: usize> Controller for Walk<S, N, F> {
 
         let upright = Pose {
             place: state.pose.place,
-            turn: UnitQuaternion::from_scaled_axis(Vector3::z() * ahead),
+            turn: turned(&(Vector3::z() * ahead)),
         };
         let off = upright.minus(&state.pose);
         let speeds = &state.speeds;
@@ -439,7 +439,7 @@ fn heading<S: Real>(pose: &Pose<S>) -> S {
 }
 
 fn about_z<S: Real>(angle: S) -> UnitQuaternion<S> {
-    UnitQuaternion::from_scaled_axis(Vector3::z() * angle)
+    turned(&(Vector3::z() * angle))
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@ use skeg::{
     real::{Real, all_finite, real},
 };
 
-use crate::{Floating, Foot, Joints, Pose, State, Whole, places::carried};
+use crate::{Floating, Foot, Joints, Pose, State, Whole, places::carried, pose::turned};
 
 /// A gyroscope and an accelerometer in one place on the base (an IMU), and how good they are.
 ///
@@ -56,8 +56,7 @@ pub struct Moving<S: Real> {
 impl<S: Real> Manifold<S, 9> for Moving<S> {
     fn plus(&self, step: &SVector<S, 9>) -> Self {
         Self {
-            turn: self.turn
-                * UnitQuaternion::from_scaled_axis(step.fixed_rows::<3>(0).into_owned()),
+            turn: self.turn * turned(&step.fixed_rows::<3>(0).into_owned()),
             speed: self.speed + step.fixed_rows::<3>(3),
             offset: self.offset + step.fixed_rows::<3>(6),
         }
@@ -84,6 +83,14 @@ impl<S: Real> Manifold<S, 9> for Moving<S> {
         let back = back(&step.fixed_rows::<3>(0).into_owned());
         matrix.fixed_view_mut::<3, 3>(0, 0).copy_from(&back);
         matrix
+    }
+
+    fn carry<const K: usize>(&self, step: &SVector<S, 9>, errors: &mut SMatrix<S, 9, K>) {
+        let back = back(&step.fixed_rows::<3>(0).into_owned());
+        for mut error in errors.column_iter_mut() {
+            let turned = back * error.fixed_rows::<3>(0);
+            error.fixed_rows_mut::<3>(0).copy_from(&turned);
+        }
     }
 }
 
@@ -200,12 +207,15 @@ impl<S: Real, const N: usize, const F: usize> Sense<S, N, F> {
         felt: &Felt<S, N, F>,
         seconds: S,
     ) -> Moved<S, 9, Moving<S>> {
-        let turned = (felt.turning - motion.offset) * seconds;
+        let change = (felt.turning - motion.offset) * seconds;
         // On average, it is turned as in the middle of the step.
-        let half = motion.turn * UnitQuaternion::from_scaled_axis(turned * real::<S>(0.5));
+        let half = motion.turn * turned(&(change * real::<S>(0.5)));
         let faster = half * felt.acceleration + self.robot.tree().gravity();
+        // Rounding adds up over the hours.
+        let mut turn = motion.turn * turned(&change);
+        turn.renormalize_fast();
         let state = Moving {
-            turn: motion.turn * UnitQuaternion::from_scaled_axis(turned),
+            turn,
             speed: motion.speed + faster * seconds,
             offset: motion.offset,
         };
@@ -213,7 +223,7 @@ impl<S: Real, const N: usize, const F: usize> Sense<S, N, F> {
         let mut transition = SMatrix::<S, 9, 9>::identity();
         transition
             .fixed_view_mut::<3, 3>(0, 0)
-            .copy_from(&back(&turned));
+            .copy_from(&back(&change));
         transition
             .fixed_view_mut::<3, 3>(0, 6)
             .copy_from(&Matrix3::from_diagonal_element(-seconds));
@@ -272,9 +282,8 @@ impl<S: Real, const N: usize, const F: usize> Controller for Sense<S, N, F> {
         if !time.is_valid() || !is_fine {
             return None;
         }
-        let mut memory = self.memory;
-        let is_first = memory.known.is_none();
-        let mut known = memory.known.map_or_else(
+        let before = &self.memory;
+        let mut known = before.known.as_ref().map_or_else(
             || self.start(felt),
             |known| known.moved(&self.go_on(&known.estimate().mean, felt, time.since_last)),
         );
@@ -319,7 +328,7 @@ impl<S: Real, const N: usize, const F: usize> Controller for Sense<S, N, F> {
         } = known.estimate().mean;
         // Where it is, from the feet that stood before and still do.
         let (mut sum, mut count) = (Vector3::zeros(), S::zero());
-        for ((hold, [place, _]), _) in memory
+        for ((hold, [place, _]), _) in before
             .holds
             .iter()
             .zip(&legs)
@@ -331,9 +340,9 @@ impl<S: Real, const N: usize, const F: usize> Controller for Sense<S, N, F> {
                 count += S::one();
             }
         }
-        if count > S::zero() {
-            memory.place = sum / count;
-        } else if is_first {
+        let middle = if count > S::zero() {
+            sum / count
+        } else if before.known.is_none() {
             // On the ground, which has a height of 0.
             let lowest = legs
                 .iter()
@@ -341,13 +350,14 @@ impl<S: Real, const N: usize, const F: usize> Controller for Sense<S, N, F> {
                 .fold(S::zero(), FloatCore::min);
             // And the origin of the base is above that of the room.
             let own = turn * (self.inertial.pose.turn.inverse() * self.inertial.pose.place);
-            memory.place = Vector3::new(own.x, own.y, -lowest);
+            Vector3::new(own.x, own.y, -lowest)
         } else {
-            memory.place += speed * time.since_last;
-        }
-        for ((hold, [place, _]), stands) in memory.holds.iter_mut().zip(&legs).zip(&stands) {
+            before.place + speed * time.since_last
+        };
+        let mut holds = before.holds;
+        for ((hold, [place, _]), stands) in holds.iter_mut().zip(&legs).zip(&stands) {
             *hold = if *stands {
-                Some(hold.unwrap_or_else(|| memory.place + turn * place))
+                Some(hold.unwrap_or_else(|| middle + turn * place))
             } else {
                 None
             };
@@ -368,7 +378,7 @@ impl<S: Real, const N: usize, const F: usize> Controller for Sense<S, N, F> {
         );
         let state = State {
             pose: Pose {
-                place: memory.place + turn * away,
+                place: middle + turn * away,
                 turn,
             },
             positions: *positions,
@@ -378,12 +388,15 @@ impl<S: Real, const N: usize, const F: usize> Controller for Sense<S, N, F> {
                 joints: *speeds,
             },
         };
-        memory.known = Some(known);
         let is_fine = all_finite(&state.pose.place)
             && all_finite(&state.speeds.moving)
             && all_finite(&turn.coords);
         is_fine.then(|| {
-            self.memory = memory;
+            self.memory = SenseState {
+                known: Some(known),
+                place: middle,
+                holds,
+            };
             state
         })
     }
@@ -398,8 +411,6 @@ impl<S: Real, const N: usize, const F: usize> Controller for Sense<S, N, F> {
 }
 
 /// How the axes look afterwards from before a turn.
-fn back<S: Real>(turned: &Vector3<S>) -> Matrix3<S> {
-    UnitQuaternion::from_scaled_axis(-turned)
-        .to_rotation_matrix()
-        .into_inner()
+fn back<S: Real>(change: &Vector3<S>) -> Matrix3<S> {
+    turned(&-change).to_rotation_matrix().into_inner()
 }
