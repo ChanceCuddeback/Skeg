@@ -264,14 +264,26 @@ pub(crate) fn solve<T: Real, const K: usize, const M: usize>(
     tiny: T,
     held: &[bool; M],
 ) -> SVector<T, M> {
-    let mut above = SMatrix::<T, M, M>::from_diagonal_element(tiny);
-    let (mut left, mut right, mut rest) = (*effect, *away, *missing);
+    let (mut effect, mut away) = (*effect, *away);
     for j in 0..M {
         if held[j] {
-            left.column_mut(j).fill(T::zero());
-            right[j] = T::zero();
+            effect.column_mut(j).fill(T::zero());
+            away[j] = T::zero();
         }
     }
+    let (above, right) = triangle(&effect, missing, &away, &SVector::repeat(tiny));
+    solve_triangle(&above, &right)
+}
+
+/// Turns the squares `|effect * x - demand|² + |pull ∘ x - away|²` into `|above * x - right|²` with a triangle. (What is left over does not depend on `x`.)
+pub(crate) fn triangle<T: Real, const K: usize, const M: usize>(
+    effect: &SMatrix<T, K, M>,
+    demand: &SVector<T, K>,
+    away: &SVector<T, M>,
+    pull: &SVector<T, M>,
+) -> (SMatrix<T, M, M>, SVector<T, M>) {
+    let mut above = SMatrix::<T, M, M>::from_diagonal(pull);
+    let (mut left, mut right, mut rest) = (*effect, *away, *demand);
     for j in 0..M {
         let square = left.column(j).norm_squared();
         if square <= T::zero() {
@@ -292,10 +304,20 @@ pub(crate) fn solve<T: Real, const K: usize, const M: usize>(
         right[j] += first * along;
         rest += mirror * along;
     }
-    let mut step = SVector::<T, M>::zeros();
+    (above, right)
+}
+
+/// The `x` with `above * x = right`.
+pub(crate) fn solve_triangle<T: Real, const M: usize>(
+    above: &SMatrix<T, M, M>,
+    right: &SVector<T, M>,
+) -> SVector<T, M> {
+    let mut x = *right;
     for j in (0..M).rev() {
-        let known = (j + 1..M).fold(T::zero(), |sum, k| sum + above[(j, k)] * step[k]);
-        step[j] = (right[j] - known) / above[(j, j)];
+        let now = x[j] / above[(j, j)];
+        x[j] = now;
+        x.rows_mut(0, j)
+            .axpy(-now, &above.column(j).rows(0, j), T::one());
     }
-    step
+    x
 }

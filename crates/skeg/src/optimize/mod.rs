@@ -3,6 +3,7 @@
 //! - [`Mpc`] plans ahead and steers something along its plan, within limits. (Model predictive control.)
 //! - [`exact`], [`linear`], [`ilqr`] and [`sampling`] have other ways to plan ahead. The first two are for linear models.
 //! - [`tube`] keeps limits also in gusts.
+//! - [`squares`] finds the best numbers for a small least-squares problem with limits, exactly.
 //! - [`Optimizer`] finds the best choice for anything else that you can write as a cost with limits.
 //! - [`Panoc`] is the solver behind them, for a cost whose slopes you work out yourself.
 //! - [`Plan`] is what a fast loop follows while a slow one plans on.
@@ -42,6 +43,7 @@ mod plan;
 mod problem;
 pub mod sampling;
 pub mod sets;
+pub mod squares;
 pub mod tube;
 
 pub use limits::{Limit, Status};
