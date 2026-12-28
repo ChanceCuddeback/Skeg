@@ -39,11 +39,9 @@ Clock cycles have been counted on an emulated Cortex-M4F. **Nothing has run on r
 **Problem.** A review found places where the code does less than its docs promise, or where the docs promise too
 little to be safe.
 
-- **`design::lqr` accepts costs that are not valid.** It promises `NoSolution` if `error` is not symmetric or is
-  negative, but it never looks. It gave a stabilizing gain for `diag(1, -0.5)`, and an asymmetric cost became the
-  average with its transpose, without a word. `steady_kalman` does not look at `drift` either. The one such
-  `drift` that was tried, `diag(1, -0.5)`, was refused all the same, because no solution came out.
-  `skeg_lab_optimal::lqr` refuses asymmetric costs, but not negative ones either.
+- **`skeg_lab_optimal::lqr` accepts costs that are negative in some direction.** It refuses asymmetric ones.
+  `design::lqr` and `design::steady_kalman` took both until a check was added, with a test: a cost of
+  `diag(1, -0.5)` gave a stabilizing gain where the docs promise `NoSolution`.
 - **The integral of a `Pid` can get far larger than its output.** It stops growing once the output is at a limit,
   but the other parts count in that. With an output of 0 to 10 and a derivative part of -50, the integral went to
   60. When the other part is gone, the output stays at its limit until an error of the other sign has worn the
@@ -118,8 +116,7 @@ little to be safe.
 - An `Allocator` whose preference for the middle is small compared to what the actuators can really do together,
   or docs that say when a demand is not met.
 
-- A check of both matrices in `lqr` and `steady_kalman`, with a tolerance for rounding, and in
-  `skeg_lab_optimal::lqr` as well.
+- The check of `design::lqr` in `skeg_lab_optimal::lqr` as well.
 - A decision: should limits on the outputs of a `LinearMpc` have a price unless you say otherwise, or should
   `with_outputs` ask for one? Its own docs say that hardware needs it.
 - Docs for `SafetyFilter` that say what a late step costs, and that `with_margin` is for that as well. Whether
@@ -132,7 +129,8 @@ little to be safe.
 
 **Done when**
 
-- Random asymmetric and negative costs all give `NoSolution`, and costs that are 0 in some directions still work.
+- In `skeg_lab_optimal::lqr`, random negative costs are all refused, and costs that are 0 in some directions
+  still work.
 - In a test, the integral stays within its limits for any sequence of inputs, also while a large derivative holds
   the output at the other end.
 - After ten seconds of manual control, the first command of the `Pid` differs from the last manual one by no more
