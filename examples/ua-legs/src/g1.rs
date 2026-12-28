@@ -3,13 +3,14 @@
 //! Nothing here is about how it keeps its balance. This only says what the robot is, how it stands, and how it should walk, and `skeg-body` does the rest, with the same code as for the robot with
 //! [four legs](crate::four_legs).
 
+use num_traits::float::FloatCore;
 use skeg::{
-    nalgebra::{Matrix3, Quaternion, SVector, UnitQuaternion, Vector2, Vector3},
+    nalgebra::{ComplexField, Matrix3, Quaternion, SVector, UnitQuaternion, Vector2, Vector3},
     real::{Real, real},
 };
 use skeg_body::{
     Aim, Base, Effort, Floating, Foot, Found, Gait, Inertial, Joint, Limb, Limbs, Link, Pose,
-    Posture, Reach, Sense, State, Touch, Walk, Weights, Whole, WholeBody, Wish,
+    Posture, Pull, Reach, Sense, Sought, State, Touch, Walk, Weights, Whole, WholeBody, Wish,
 };
 
 pub use crate::g1_links::PARTS;
@@ -22,6 +23,8 @@ use crate::{
 pub const JOINTS: usize = 29;
 /// The four corners of each foot. A flat foot is no more than that.
 pub const CORNERS: usize = 8;
+/// How fast its hand goes round, in rad/s.
+const CIRCLE: f64 = core::f64::consts::TAU / 3.0;
 /// How far the middle of a hand is from the last joint of its arm, in m.
 const HAND: f64 = 0.03;
 /// Where the gyroscope and the accelerometer are in its pelvis, in m.
@@ -122,6 +125,56 @@ pub fn effort<S: Real>(
 ) -> Option<Effort<S, JOINTS, CORNERS>> {
     let bounds = limbs.bounds::<JOINTS, NEAR>(control.robot(), state);
     control.step_within::<NEAR, { 98 + NEAR }>(state, aim, &bounds)
+}
+
+/// The same, and it also moves as somebody else wants, such as with a hand.
+pub fn effort_towards<S: Real>(
+    control: &Control<S>,
+    limbs: &Limbs<S, { LIMBS.len() }, { PAIRS.len() }>,
+    state: &State<S, JOINTS>,
+    aim: &Aim<S, JOINTS, CORNERS>,
+    pulls: &[Option<Pull<S, JOINTS>>; 6],
+) -> Option<Effort<S, JOINTS, CORNERS>> {
+    let bounds = limbs.bounds::<JOINTS, NEAR>(control.robot(), state);
+    control.step_towards::<6, 36, NEAR, { 98 + NEAR }>(state, aim, pulls, &bounds)
+}
+
+/// Its controller if it follows a plan of its whole body. Then its joints matter more, and its center of mass also counts for its height.
+pub fn follower<S: Real>(friction: f64) -> Control<S> {
+    control(friction)
+        .with_center([true; 3])
+        .with_weights(Weights {
+            moving: Vector3::repeat(real(5.0)),
+            turning: real(2.0),
+            joints: real(0.3),
+            feet: real(10.0),
+        })
+}
+
+/// Where its right hand should be: from 1 s on, it goes to a circle in front of it, and round that every 3 s. The circle has a radius of 10 cm and stands upright.
+pub fn circle<S: Real>(time: S) -> Sought<S> {
+    let c = real::<S>;
+    let state = standing::<S>();
+    let hangs = hand::<S>(1).pose(&robot().cast(), &state).place;
+    let around = |time: S| {
+        let (sin, cos) = ComplexField::sin_cos((time - c(3.0)) * c(CIRCLE));
+        let middle = Vector3::new(c(0.3), c(-0.2), c(0.95));
+        middle + Vector3::new(S::zero(), cos, sin) * c(0.1)
+    };
+    // It gets there with a smooth start and a smooth end.
+    let part = FloatCore::max(FloatCore::min((time - S::one()) / c(2.0), S::one()), S::zero());
+    let share = part * part * (c(3.0) - part * c(2.0));
+    let faster = part * (S::one() - part) * c(3.0);
+    let (goal, h) = (around(time), c(1e-2));
+    let moves = (around(time + h) - around(time - h)) / (h + h);
+    Sought {
+        pose: Pose {
+            place: hangs + (goal - hangs) * share,
+            turn: UnitQuaternion::identity(),
+        },
+        moving: moves * share + (goal - hangs) * faster,
+        turning: Vector3::zeros(),
+    }
 }
 
 /// Upright with bent knees and hanging arms, on the ground at a height of 0.

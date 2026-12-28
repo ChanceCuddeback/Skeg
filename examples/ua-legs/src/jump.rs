@@ -26,7 +26,7 @@ const GIVE: f64 = 1e-3;
 
 /// How bad it is if a joint moves with 1 rad/s in a step. Four times as much with twice the speed. Without that, a planner lets a hip kick with 40 rad/s in the last step on the ground. That is so far
 /// for a step of 20 ms that the step makes no sense any more, and the robot gets speed from nowhere.
-const HASTE: f64 = 3e-4;
+const HASTE: f64 = 1e-3;
 /// How long the first hop is, and by how much each one is longer, in s.
 const HOP: f64 = 0.1;
 const MORE: f64 = 0.02;
@@ -478,6 +478,8 @@ impl<const N: usize> Planned<f64, N> {
 
 impl<S: Real, const N: usize> Planned<S, N> {
     /// How the robot should speed up at some time to stay on the plan: as planned, and springs and dampers pull it back. The aim is about its center of mass.
+    ///
+    /// It never lands just where it should. So what counts is where it is compared to its feet while it stands, and where its feet are compared to the rest while it flies.
     pub fn follow<const F: usize>(
         &self,
         robot: &Floating<S, N>,
@@ -488,10 +490,11 @@ impl<S: Real, const N: usize> Planned<S, N> {
         let steps = self.torques.len();
         let k = ((time / STEP) as usize).min(steps);
         let from = &self.states[k];
-        // After the end, it stays there.
-        let to = &self.states[(k + 1).min(steps)];
-        let part: S = real(if k < steps { time / STEP - k as f64 } else { 0.0 });
-        let share: S = real(if k < steps { 1.0 / STEP } else { 0.0 });
+        // Before the start and after the end, it stays there.
+        let moves_on = time >= 0.0 && k < steps;
+        let to = &self.states[if moves_on { k + 1 } else { k }];
+        let part: S = real(if moves_on { time / STEP - k as f64 } else { 0.0 });
+        let share: S = real(if moves_on { 1.0 / STEP } else { 0.0 });
         let between = |a: Vector3<S>, b: Vector3<S>| a + (b - a) * part;
         let moves = |state: &State<S, N>| robot.momentum(state)[0] / robot.total_mass();
         let lands = |state: &State<S, N>| {
@@ -500,9 +503,22 @@ impl<S: Real, const N: usize> Planned<S, N> {
 
         let (spring, damper): (S, S) = (real(200.0), real(28.0));
         let (first, last) = (moves(from), moves(to));
-        let center = between(robot.center_of_mass(from), robot.center_of_mass(to));
+        let flies = self.air[0] <= k && k < self.air[1];
+        let (now, start, end) = (lands(state), lands(from), lands(to));
+        let own = robot.center_of_mass(state);
+        let planned = between(robot.center_of_mass(from), robot.center_of_mass(to));
+        let shift = if flies {
+            own - planned
+        } else {
+            let sum = (0..F).fold(Vector3::zeros(), |sum, f| {
+                sum + now[f].0 - between(start[f].0, end[f].0)
+            });
+            sum / real::<S>(F as f64)
+        };
+        let shift = Vector3::new(shift.x, shift.y, S::zero());
+        let center = planned + shift;
         let moving = (last - first) * share
-            + (center - robot.center_of_mass(state)) * spring
+            + (center - own) * spring
             + (between(first, last) - moves(state)) * damper;
         let way = to.pose.minus(&from.pose).fixed_rows::<3>(3) * part;
         let turn = from.pose.turn * UnitQuaternion::from_scaled_axis(way);
@@ -518,8 +534,6 @@ impl<S: Real, const N: usize> Planned<S, N> {
         let joints = (b.joints - a.joints) * share
             + (from.positions + (to.positions - from.positions) * part - state.positions) * spring
             + (a.joints + (b.joints - a.joints) * part - state.speeds.joints) * damper;
-        let flies = self.air[0] <= k && k < self.air[1];
-        let (now, start, end) = (lands(state), lands(from), lands(to));
         let feet = core::array::from_fn(|f| {
             if !flies {
                 return Step::Stands(Vector3::z());
@@ -527,7 +541,7 @@ impl<S: Real, const N: usize> Planned<S, N> {
             let speed = between(start[f].1, end[f].1);
             Step::Swings(
                 (end[f].1 - start[f].1) * share
-                    + (between(start[f].0, end[f].0) - now[f].0) * spring
+                    + (between(start[f].0, end[f].0) + shift - now[f].0) * spring
                     + (speed - now[f].1) * damper,
             )
         });
