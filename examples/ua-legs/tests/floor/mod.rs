@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use skeg::nalgebra::{SVector, Vector3};
-use skeg_body::{Floating, Foot, State, Whole};
+use skeg::nalgebra::{SVector, Vector2, Vector3};
+use skeg_body::{Floating, Foot, Spot, State, Terrain, Whole};
 
 /// How long a step of the controller is, in s.
 pub const STEP: f64 = 0.002;
@@ -44,6 +44,18 @@ impl Ground {
         let slope = if ahead > EDGE { self.slope } else { 0.0 };
         let (sin, cos) = slope.to_radians().sin_cos();
         Vector3::new(-sin, 0.0, cos)
+    }
+}
+
+/// Somebody who knows the ground exactly, but not that it gives way.
+impl Terrain<f32> for Ground {
+    fn spot(&self, place: &Vector2<f32>) -> Option<Spot<f32>> {
+        let ahead = f64::from(place.x);
+        #[expect(clippy::cast_possible_truncation, reason = "f32 is enough")]
+        Some(Spot {
+            height: self.height(ahead) as f32,
+            up: self.up(ahead).cast(),
+        })
     }
 }
 

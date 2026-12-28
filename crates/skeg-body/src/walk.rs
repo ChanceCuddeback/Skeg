@@ -8,7 +8,7 @@ use skeg::{
     real::{Real, all_finite, real},
 };
 
-use crate::{Aim, Floating, Foot, Pose, State, Step, Whole, pose::turned};
+use crate::{Aim, Floating, Foot, Pose, State, Step, Terrain, Unknown, Whole, pose::turned};
 
 /// A foot in the air gets no less time than this for the rest of its way, in s. Otherwise, it would have to be infinitely fast at the end.
 const LEAST: f64 = 0.03;
@@ -329,7 +329,28 @@ impl<S: Real, const N: usize, const F: usize> Controller for Walk<S, N, F> {
     type Output = Aim<S, N, F>;
     type State = WalkState<S, F>;
 
+    /// On ground that nobody knows. See [`step_on`](Self::step_on).
     fn step(&mut self, seen: &Seen<S, N, F>, time: Elapsed<S>) -> Option<Aim<S, N, F>> {
+        self.step_on(seen, &Unknown, time)
+    }
+
+    fn state(&self) -> WalkState<S, F> {
+        self.memory
+    }
+
+    fn restore(&mut self, state: WalkState<S, F>) {
+        self.memory = state;
+    }
+}
+
+impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
+    /// The same as [`Controller::step`], but it knows something about the ground. `None` if a number makes no sense.
+    pub fn step_on(
+        &mut self,
+        seen: &Seen<S, N, F>,
+        ground: &impl Terrain<S>,
+        time: Elapsed<S>,
+    ) -> Option<Aim<S, N, F>> {
         let Seen {
             state,
             touching,
@@ -484,7 +505,12 @@ impl<S: Real, const N: usize, const F: usize> Controller for Walk<S, N, F> {
             }
         }
 
-        let mut steps = [Step::Stands(Vector3::z()); F];
+        let mut steps = places.map(|place| {
+            let up = ground
+                .spot(&place.xy())
+                .map_or_else(Vector3::z, |spot| spot.up);
+            Step::Stands(up)
+        });
         let left =
             |memory: &WalkState<S, F>, since: S| FloatCore::max(memory.seconds - since, S::zero());
         // If a step would be too long, it has to come earlier. But not at once, because a foot needs some time to get there.
@@ -508,7 +534,10 @@ impl<S: Real, const N: usize, const F: usize> Controller for Walk<S, N, F> {
         let now = now(&memory, left);
         let support = middle(&places, |f| carries(&memory, f));
         if let Some(since) = memory.since {
-            let (goals, _) = self.landing(&now, memory.group, left);
+            let (mut goals, _) = self.landing(&now, memory.group, left);
+            for goal in &mut goals {
+                goal.z = ground.spot(&goal.xy()).map_or(goal.z, |spot| spot.height);
+            }
             for (f, step) in steps.iter_mut().enumerate() {
                 if !memory.landed[f] {
                     *step = Step::Swings(self.swing(&feet[f], &goals[f], since, memory.seconds));
@@ -582,16 +611,6 @@ impl<S: Real, const N: usize, const F: usize> Controller for Walk<S, N, F> {
         })
     }
 
-    fn state(&self) -> WalkState<S, F> {
-        self.memory
-    }
-
-    fn restore(&mut self, state: WalkState<S, F>) {
-        self.memory = state;
-    }
-}
-
-impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
     /// How a foot speeds up on its way to a goal on the ground.
     ///
     /// In each direction, that is what brings it there in time and at rest with the least effort, from wherever it is. So it needs no path that it has to stay on, and
