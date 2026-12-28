@@ -1,5 +1,7 @@
 //! What the ground is like, from nothing but the feet that stand on it.
 
+use core::array::from_fn;
+
 use num_traits::float::FloatCore;
 use skeg::{
     Controller, Elapsed,
@@ -68,7 +70,7 @@ const LIGHT: f64 = 0.1;
 /// If a foot slides, the ground pushes it sideways by more than this part of its load less than it should. Otherwise, that is only noise.
 const MISSING: f64 = 0.05;
 /// If feet use more than this part of the friction that it believes in, there may be more.
-const USED: f64 = 0.8;
+const USED: f64 = 0.9;
 /// By which part it believes in more after 1 s of that.
 const BOLDER: f64 = 0.1;
 
@@ -252,12 +254,10 @@ impl<S: Real, const N: usize, const F: usize> Feel<S, N, F> {
         self.memory.footing
     }
 
-    /// How the points of a foot that touch the ground go down. Returns how far the foot has sunk in.
-    fn sinks(&self, deep: &mut [[S; 2]; F], on: &[bool; F], down: impl Fn(usize) -> S) -> S {
+    /// How far a foot has sunk in, from how deep all of its points are.
+    fn sunk(&self, deep: &[[S; 2]; F], own: &[bool; F]) -> S {
         let (mut least, mut all, mut count) = (<S as FloatCore>::infinity(), S::zero(), S::zero());
-        for (g, [deep, deepest]) in deep.iter_mut().enumerate().filter(|(g, _)| on[*g]) {
-            *deep += down(g);
-            *deepest = FloatCore::max(*deepest, *deep);
+        for ([_, deepest], _) in deep.iter().zip(own).filter(|(_, own)| **own) {
             least = FloatCore::min(least, *deepest);
             all += *deepest;
             count += S::one();
@@ -310,10 +310,10 @@ impl<S: Real> Footing<S> {
         let friction = &mut self.friction;
         if let Some(slid) = slid {
             *friction = FloatCore::min(*friction, slid);
-        } else if held > *friction {
-            *friction += (held - *friction) * part(SETTLES, seconds);
         } else if held > *friction * real(USED) {
-            *friction += *friction * real::<S>(BOLDER) * seconds;
+            // What it proved at once, and a bit more.
+            let proven = (held - *friction) * part(SETTLES, seconds);
+            *friction += FloatCore::max(proven, *friction * real::<S>(BOLDER) * seconds);
         }
         *friction = FloatCore::min(*friction, most);
     }
@@ -399,9 +399,9 @@ impl<S: Real, const N: usize, const F: usize> Controller for Feel<S, N, F> {
             if (0..f).any(|g| self.feet[g].link == link) {
                 continue;
             }
-            // Its points that are on the ground.
-            let on: [bool; F] =
-                core::array::from_fn(|g| self.feet[g].link == link && planned[g] && touching[g]);
+            // Its points, and those that are on the ground.
+            let own: [bool; F] = from_fn(|g| self.feet[g].link == link);
+            let on: [bool; F] = from_fn(|g| own[g] && planned[g] && touching[g]);
             let count = on.iter().filter(|on| **on).count();
             let sum = |of: &dyn Fn(usize) -> Vector3<S>| {
                 let all = (0..F).filter(|g| on[*g]);
@@ -413,7 +413,8 @@ impl<S: Real, const N: usize, const F: usize> Controller for Feel<S, N, F> {
             if !planned[f] {
                 sole.since = None;
             }
-            if count == 0 {
+            // It may lose the ground for a moment after it came down.
+            if count == 0 && sole.since.is_none() {
                 continue;
             }
             let middle = sum(&|g| points[g].0) / many;
@@ -430,7 +431,7 @@ impl<S: Real, const N: usize, const F: usize> Controller for Feel<S, N, F> {
                     should: Vector3::zeros(),
                     faster: Vector3::zeros(),
                 };
-                for (deep, _) in memory.deep.iter_mut().zip(&on).filter(|(_, on)| **on) {
+                for (deep, _) in memory.deep.iter_mut().zip(&own).filter(|(_, own)| **own) {
                     *deep = [S::zero(); 2];
                 }
                 S::zero()
@@ -449,7 +450,11 @@ impl<S: Real, const N: usize, const F: usize> Controller for Feel<S, N, F> {
             for ((place, _), _) in points.iter().zip(&on).filter(|(_, on)| **on) {
                 now.add(place, sure);
             }
-            let share = part(SETTLES, dt);
+            let share = if count > 0 {
+                part(SETTLES, dt)
+            } else {
+                S::zero()
+            };
             plane.sure += (now.sure - plane.sure) * share;
             plane.sum += (now.sum - plane.sum) * share;
             let place = plane.place.xy();
@@ -458,7 +463,20 @@ impl<S: Real, const N: usize, const F: usize> Controller for Feel<S, N, F> {
                 .map_or_else(Vector3::z, |spot| spot.up);
             let level = |x: Vector3<S>| x - up * x.dot(&up);
 
-            let deep = self.sinks(&mut memory.deep, &on, |g| -points[g].1.dot(&up) * dt);
+            for (([deep, deepest], (_, speed)), _) in memory
+                .deep
+                .iter_mut()
+                .zip(&points)
+                .zip(&own)
+                .filter(|(_, own)| **own)
+            {
+                *deep -= speed.dot(&up) * dt;
+                *deepest = FloatCore::max(*deepest, *deep);
+            }
+            if count == 0 {
+                continue;
+            }
+            let deep = self.sunk(&memory.deep, &own);
             if before < real(SINKS) && since >= real(SINKS) {
                 memory.footing.learn(deep);
             }

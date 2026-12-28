@@ -27,6 +27,29 @@ fn write(name: &str, numbers: impl IntoIterator<Item = f64>) {
     println!("{name} {}", numbers.join(" "));
 }
 
+/// Says what to do at a time, from where the robot is, which feet touch the ground, and what they feel.
+trait Plan<const N: usize, const F: usize>:
+    FnMut(
+    f32,
+    State<f32, N>,
+    [bool; F],
+    Option<&Feel<f32, N, F>>,
+    Elapsed<f32>,
+) -> Option<Aim<f32, N, F>>
+{
+}
+
+impl<const N: usize, const F: usize, T> Plan<N, F> for T where
+    T: FnMut(
+        f32,
+        State<f32, N>,
+        [bool; F],
+        Option<&Feel<f32, N, F>>,
+        Elapsed<f32>,
+    ) -> Option<Aim<f32, N, F>>
+{
+}
+
 /// What the simulation has to know about a robot.
 struct Machine<const N: usize, const F: usize> {
     robot: Floating<f64, N>,
@@ -91,13 +114,7 @@ impl<const N: usize, const F: usize> Machine<N, F> {
         mut sense: Option<Sense<f32, N, F>>,
         mut touch: Option<Touch<f32, N, F, U>>,
         mut feel: Option<Feel<f32, N, F>>,
-        mut aim: impl FnMut(
-            f32,
-            State<f32, N>,
-            [bool; F],
-            Option<&Feel<f32, N, F>>,
-            Elapsed<f32>,
-        ) -> Option<Aim<f32, N, F>>,
+        mut aim: impl Plan<N, F>,
         effort: impl Fn(&State<f32, N>, &Aim<f32, N, F>, Option<f32>) -> Option<Effort<f32, N, F>>,
     ) -> anyhow::Result<()> {
         self.describe();
@@ -209,13 +226,7 @@ impl<const N: usize, const F: usize> Machine<N, F> {
 fn walks<const N: usize, const F: usize>(
     mut walk: Walk<f32, N, F>,
     wish: impl Fn(f32) -> Wish<f32>,
-) -> impl FnMut(
-    f32,
-    State<f32, N>,
-    [bool; F],
-    Option<&Feel<f32, N, F>>,
-    Elapsed<f32>,
-) -> Option<Aim<f32, N, F>> {
+) -> impl Plan<N, F> {
     move |now, state, touching, feel, time| {
         let seen = Seen {
             state,
