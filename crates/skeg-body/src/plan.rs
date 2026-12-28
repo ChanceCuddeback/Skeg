@@ -482,6 +482,6 @@ mod tests {
     fn it_steps_where_clarabel_says() {
         let (long, short) = (largest_error::<f64>(), largest_error::<f32>());
         std::println!("off by {long:e}, and by {short:e} in f32");
-        assert!(long < 1e-5 && short < 1e-2);
+        assert!(long < 1e-5 && short < 1e-3);
     }
 }

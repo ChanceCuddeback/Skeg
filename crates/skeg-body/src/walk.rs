@@ -1001,7 +1001,7 @@ mod tests {
             let (least, end) = swung(|x| x * steep);
             assert!(least > 0.0 && (end.z - 0.3 * steep).abs() < 0.005, "{end}");
         }
-        for (rise, at) in [(0.1, 0.15), (0.1, 0.2), (-0.1, 0.1), (-0.1, 0.2)] {
+        for (rise, at) in [(0.1, 0.15), (0.1, 0.2), (-0.1, 0.1), (-0.1, 0.24)] {
             let (least, end) = swung(|x| if x > at { rise } else { 0.0 });
             assert!(least > 0.0, "{rise} m at {at} m: {least} m");
             assert!(
