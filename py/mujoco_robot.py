@@ -19,9 +19,9 @@ def inertial(mass, center, inertia):
     return f'<inertial pos="{text(center)}" mass="{mass!r}" fullinertia="{text([xx, yy, zz, xy, xz, yz])}"/>'
 
 
-def describe(links, base, gravity, extra=lambda link: "", options="", world="", ends=None, sensors="", sticky=0.0, assets=""):
+def describe(links, base, gravity, extra=lambda link: "", options="", world="", ends=None, sensors="", sticky=0.0, assets="", after=""):
     """The robot as MJCF. `links`: rows of 25 numbers, `base`: 10 numbers, as in `floating.txt`. `extra` adds something to a link, and -1 is the base.
-    `ends`: how far each joint can go."""
+    `ends`: how far each joint can go. `world` is what stands still around it, and `after` what moves: it comes last, so that the robot has the first places and speeds."""
     children = {i: [] for i in range(-1, len(links))}
     for i, link in enumerate(links):
         children[int(link[0])].append(i)
@@ -36,7 +36,7 @@ def describe(links, base, gravity, extra=lambda link: "", options="", world="", 
 
     return (f'<mujoco><compiler angle="radian" autolimits="false"/><option gravity="{text(gravity)}" {options}/><asset>{assets}</asset><worldbody>{world}'
             f'<body name="base"><freejoint name="base"/>{inertial(float(base[0]), base[1:4], base[4:10])}{extra(-1)}'
-            + "".join(map(write, children[-1])) + f"</body></worldbody><sensor>{sensors}</sensor></mujoco>")
+            + "".join(map(write, children[-1])) + f"</body>{after}</worldbody><sensor>{sensors}</sensor></mujoco>")
 
 
 class Robot:
