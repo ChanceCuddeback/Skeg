@@ -96,7 +96,7 @@ pub fn control<S: Real>(friction: f64) -> Control<S> {
 }
 
 /// How many pairs of limbs may be close to each other at the same time.
-pub const NEAR: usize = 8;
+pub const NEAR: usize = 16;
 
 /// Its shape, so that it does not hit itself. It keeps 5 mm between its parts.
 pub fn limbs<S: Real>() -> Limbs<S, { LIMBS.len() }, { PAIRS.len() }> {
