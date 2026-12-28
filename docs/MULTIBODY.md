@@ -124,7 +124,8 @@ Two things went wrong on the way. A base without mass gave accelerations of 1e17
   to 3.8 ms if something hit it, at 168 MHz. The goal was 1 ms, so we missed that. It is enough for 500 steps per second while it stands, but not after a hard bump.
 - **In MuJoCo, it stands.** The robot sways, lifts a leg, and takes shoves of 50 to 80 N for 0.1 s, with a controller in `f32` that runs 500 times per second. What the ground
   does to each foot is within 4 N of what the controller wanted.
-- **Friction is not a detail.** The same controller slides 12 cm if it believes in 0.5 where 0.6 is true. If it ignores friction, it falls. If it believes in 0.3, nothing slides.
+- **Friction is not a detail.** The same controller slid 12 cm if it believed in 0.5 where 0.6 was true. If it ignored friction, it fell. If it believed in 0.3, nothing slid. (Now feet that stand
+  also brake. With that, 0.5 is fine, and it slides 15 cm if it ignores friction.)
 
 MuJoCo found a mistake that no other test had shown. Feet can push against each other without moving anything, and nearly nothing said how much. In `f32`, rounding decided that, and pushes
 jumped by up to 34 N from step to step. All accelerations were right, so the comparison with Clarabel was fine. Now small pushes count a bit more, there is a test for it, and
@@ -160,11 +161,31 @@ Each fall in MuJoCo showed something, and most of that was not about steps:
 - **With 250 steps per second, it is worse now:** 54 of 60 shoves with 150 N, instead of all. And all three together take about 2.5 ms typically and 5 ms at most on the chip with 168 MHz. So 250 per second is
   possible most of the time there, but not always. A chip that is twice as fast has enough time for that, and one that is three times as fast for 500.
 
+## What came after that: a humanoid, and nothing special for it
+
+- **The same code walks on two legs.** `Walk` used to expect that the feet that carry the robot are below it. Now it works out how the robot has to sway from where the feet of each group are. That covers a
+  trot, a pace, one leg at a time and two legs, and each goes at the speed that it should, to 0.02 m/s.
+- The G1 of Unitree, with 29 joints and 33 kg, walks in MuJoCo with its own sensors only. With a delay, an unknown load, rough ground and friction in its joints, it survives 236 of 240 shoves of 90 to 180 N.
+- **The robot with four legs got better, too,** without any new number: 29 of 30 shoves with 240 N instead of 14.
+- `Touch` feels which feet stand, from the torques of the motors. `Sense::see` takes a place and a heading from outside.
+- **Its arms and legs are solid, and it knows that.** At first, they went through each other in the simulation, and in 14 % of a run a hand was inside a hip. With the published shapes, they stop each other.
+  `Limbs` keeps them apart before that. In 18 runs with shoves of 180 N, nothing touches, and in 2 of 18 with 240 N something does for a moment. It is for any robot, also for two arms.
+- The chip with 168 MHz is too slow for the humanoid: all parts together take up to 23 ms for a step, and it needs one every 2 ms. A PC takes about 0.1 ms. For the robot with four legs, nothing changed.
+
+Again, each fall showed something that was wrong for all robots:
+
+- A corner of a foot that carried nothing was taken for one that had lost the ground, so it hesitated between two feet.
+- The hips stayed at the same height on wide steps, until a knee was straight.
+- A push that is not possible was made shorter, and not moved to the closest point of the feet.
+- Feet that stood were told not to speed up, but not to stop. So a foot that had begun to tip went on. This one change brought it from 6 to 29 of 30 on rough ground.
+
 ## What to do next
 
 - **Part 4,** fast slopes. Plans for the whole robot need them, such as for a jump or a climb.
 - **Rougher ground:** where to step if some places are not possible, and slopes. So far, `Walk` expects the ground where the other feet are.
-- **Which feet stand,** without a switch in each foot. So far, the robot is told. The torques of a leg say it too, but later and with doubt.
+- **Feeling the ground with two legs.** `Touch` is good enough for four legs, but a humanoid on rough ground falls more often than not with it. It could learn from how fast a foot moves, and not only
+  from forces.
+- **Fewer numbers for a flat foot.** Four corners have 12 numbers, but only 6 of them matter. That would help the most with the time of a humanoid.
 
 If a real arm comes first: friction and the inertia of the motors, from measurements. `skeg-lab-optimal` can already
 [fit](../crates/skeg-lab-optimal/src/identify.rs) such numbers for two links.

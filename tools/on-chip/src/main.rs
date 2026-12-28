@@ -24,7 +24,7 @@ use skeg::{
     sim::rk4,
 };
 
-use skeg_body::{Felt, Floating, Follow, Joints, Pose, Seen, State, Tree, Wanted, Whole, Wish};
+use skeg_body::{Aim, Effort, Felt, Floating, Follow, Joints, Pose, Seen, Sense, State, Strained, Touch, Tree, Walk, Wanted, Whole, WholeBody, Wish};
 use skeg_ur::{Ur, ur5e};
 
 #[path = "../../../crates/skeg/examples/cart_pole/model.rs"]
@@ -761,6 +761,12 @@ extern "C" fn ur5e_guarded(steps: u32, _: u32) {
 #[path = "../../../examples/ua-legs/src/four_legs.rs"]
 mod four_legs;
 
+#[path = "../../../examples/ua-legs/src/g1.rs"]
+mod g1;
+
+#[path = "../../../examples/ua-legs/src/g1_links.rs"]
+mod g1_links;
+
 /// Asks it something in random states.
 fn ask_on_legs(
     steps: u32,
@@ -875,35 +881,112 @@ extern "C" fn legs_bumped(steps: u32, _: u32) {
 /// It walks and gets hit all the time: `Walk` decides, and `WholeBody` finds the torques for that. The state is one that could be, but it does not follow from the last one.
 #[unsafe(no_mangle)]
 extern "C" fn legs_walk(steps: u32, _: u32) {
-    walk_with(steps, true);
+    let control = four_legs::control(0.3);
+    walk_with(
+        steps,
+        |state, aim| black_box(&control).step(state, aim),
+        four_legs::walk(),
+        &four_legs::standing(),
+        1.0,
+        true,
+    );
 }
 
 /// `Walk` alone.
 #[unsafe(no_mangle)]
 extern "C" fn legs_decide(steps: u32, _: u32) {
-    walk_with(steps, false);
+    let control = four_legs::control(0.3);
+    walk_with(
+        steps,
+        |state, aim| black_box(&control).step(state, aim),
+        four_legs::walk(),
+        &four_legs::standing(),
+        1.0,
+        false,
+    );
 }
 
 /// It trots, and works out how it moves from its own sensors. They shake.
 #[unsafe(no_mangle)]
 extern "C" fn legs_sense(steps: u32, _: u32) {
-    let mut sense = four_legs::sense::<f32>();
-    let home = four_legs::standing::<f32>();
+    // Two feet at a time, and all of them in between.
+    let standing = |step: u32, f: usize| step % 8 > 5 || (f == 0 || f == 3) == (step % 16 < 8);
+    sense_with(steps, four_legs::sense(), &four_legs::standing(), standing);
+}
+
+/// It finds out which feet stand from its motors.
+#[unsafe(no_mangle)]
+extern "C" fn legs_touch(steps: u32, _: u32) {
+    touch_with(steps, four_legs::touch(), &four_legs::standing());
+}
+
+/// The same for a humanoid with 29 joints. A foot has four corners.
+#[unsafe(no_mangle)]
+extern "C" fn human_sense(steps: u32, _: u32) {
+    let standing = |step: u32, f: usize| step % 8 > 5 || (f < 4) == (step % 16 < 8);
+    sense_with(steps, g1::sense(), &g1::standing(), standing);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn human_touch(steps: u32, _: u32) {
+    touch_with(steps, g1::touch(), &g1::standing());
+}
+
+/// It looks for limbs that could hit each other, and how to keep them apart.
+#[unsafe(no_mangle)]
+extern "C" fn human_limbs(steps: u32, _: u32) {
+    let (control, limbs) = (g1::control::<f32>(0.4), g1::limbs());
+    let mut random = Random(11);
+    for _ in 0..steps {
+        let mut state = g1::standing::<f32>();
+        state.positions = state.positions.map(|x| x + (0.1 * random.next()) as f32);
+        state.speeds.joints = state.positions.map(|_| random.next() as f32);
+        start();
+        let bounds = black_box(&limbs).bounds::<{ g1::JOINTS }, { g1::NEAR }>(control.robot(), black_box(&state));
+        let Some(first) = black_box(bounds)[0] else { failed() };
+        stop(1, 0, first.least.to_bits());
+    }
+}
+
+/// It walks and gets hit all the time.
+#[unsafe(no_mangle)]
+extern "C" fn human_walk(steps: u32, _: u32) {
+    // If it walks, its solver needs 5 to 22 rounds. That is about as much as here.
+    let (control, limbs) = (g1::control(0.4), g1::limbs());
+    walk_with(
+        steps,
+        |state, aim| g1::effort(black_box(&control), &limbs, state, aim),
+        g1::walk(),
+        &g1::standing(),
+        0.1,
+        true,
+    );
+}
+
+/// What a robot feels that hardly moves.
+fn shaking<const N: usize, const F: usize>(random: &mut Random, home: &State<f32, N>) -> Felt<f32, N, F> {
+    let mut some = |most: f64| (most * random.next()) as f32;
+    Felt {
+        turning: Vector3::from_fn(|_, _| some(0.02)),
+        acceleration: Vector3::from_fn(|_, _| some(0.2)) + Vector3::new(0.0, 0.0, 9.81),
+        joints: Joints {
+            positions: home.positions.map(|x| x + some(0.001)),
+            speeds: home.positions.map(|_| some(0.05)),
+        },
+        standing: [true; F],
+    }
+}
+
+fn sense_with<const N: usize, const F: usize>(
+    steps: u32,
+    mut sense: Sense<f32, N, F>,
+    home: &State<f32, N>,
+    standing: impl Fn(u32, usize) -> bool,
+) {
     let mut random = Random(9);
     for step in 0..steps {
-        let mut some = |most: f64| (most * random.next()) as f32;
-        let turning = Vector3::from_fn(|_, _| some(0.02));
-        let acceleration = Vector3::from_fn(|_, _| some(0.2)) + Vector3::new(0.0, 0.0, 9.81);
-        let felt = Felt {
-            turning,
-            acceleration,
-            joints: Joints {
-                positions: home.positions.map(|x| x + some(0.001)),
-                speeds: home.positions.map(|_| some(0.05)),
-            },
-            // Two feet at a time, and all of them in between.
-            standing: core::array::from_fn(|f| step % 8 > 5 || (f == 0 || f == 3) == (step % 16 < 8)),
-        };
+        let mut felt = shaking::<N, F>(&mut random, home);
+        felt.standing = core::array::from_fn(|f| standing(step, f));
         start();
         let state = black_box(&mut sense).step(black_box(&felt), Elapsed::seconds(0.002));
         let Some(state) = black_box(state) else { failed() };
@@ -911,20 +994,43 @@ extern "C" fn legs_sense(steps: u32, _: u32) {
     }
 }
 
-fn walk_with(steps: u32, all: bool) {
-    let control = four_legs::control::<f32>(0.3);
-    let mut walk = four_legs::walk::<f32>();
-    let home = four_legs::standing::<f32>();
+fn touch_with<const N: usize, const F: usize, const U: usize>(
+    steps: u32,
+    mut touch: Touch<f32, N, F, U>,
+    home: &State<f32, N>,
+) {
+    let mut random = Random(10);
+    for _ in 0..steps {
+        let strained = Strained {
+            felt: shaking::<N, F>(&mut random, home),
+            torques: home.positions.map(|_| (5.0 * random.next()) as f32),
+            planned: [true; F],
+        };
+        start();
+        let touched = black_box(&mut touch).step(black_box(&strained), Elapsed::seconds(0.002));
+        let Some(touched) = black_box(touched) else { failed() };
+        stop(1, 0, touched.pushes[0].x.to_bits());
+    }
+}
+
+fn walk_with<const N: usize, const F: usize>(
+    steps: u32,
+    effort: impl Fn(&State<f32, N>, &Aim<f32, N, F>) -> Option<Effort<f32, N, F>>,
+    mut walk: Walk<f32, N, F>,
+    home: &State<f32, N>,
+    shaken: f64,
+    all: bool,
+) {
     let mut random = Random(8);
     for _ in 0..steps {
-        let mut some = |most: f64| Vector3::from_fn(|_, _| (most * random.next()) as f32);
-        let mut state = home;
+        let mut some = |most: f64| Vector3::from_fn(|_, _| (shaken * most * random.next()) as f32);
+        let mut state = *home;
         state.pose = state.pose.moved(&some(0.02), &some(0.03), 1.0);
         state.speeds.moving = some(0.4);
         state.speeds.turning = some(0.3);
         let seen = Seen {
             state,
-            touching: [true; 4],
+            touching: [true; F],
             wish: Wish {
                 moving: Vector2::new(0.5, 0.0),
                 turning: 0.2,
@@ -934,7 +1040,7 @@ fn walk_with(steps: u32, all: bool) {
         let aim = black_box(&mut walk).step(black_box(&seen), Elapsed::seconds(0.002));
         let Some(aim) = black_box(aim) else { failed() };
         if all {
-            let Some(effort) = black_box(&control).step(&seen.state, &aim) else {
+            let Some(effort) = effort(&seen.state, &aim) else {
                 failed()
             };
             stop(

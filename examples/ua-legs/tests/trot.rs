@@ -1,25 +1,14 @@
 //! The robot with four legs takes steps, on a simple floor of springs. (`MuJoCo` has a better one, but that does not run here.)
 
+mod floor;
+
+use floor::{STEP, World};
 use skeg::{
     Controller, Elapsed,
     nalgebra::{Quaternion, SVector, UnitQuaternion, Vector2, Vector3},
 };
-use skeg_body::{Effort, Felt, Joints, Seen, Sense, State, Step, Whole, Wish};
+use skeg_body::{Effort, Felt, Joints, Seen, Sense, Sight, State, Step, Wish};
 use ua_legs::four_legs::{control, feet, robot, sense, standing, walk};
-
-const STEP: f64 = 0.002;
-const PARTS: u32 = 4;
-
-/// What the floor does to a foot: a spring and a damper up, and friction that holds it as long as it can.
-fn floor(place: &Vector3<f64>, speed: &Vector3<f64>) -> Vector3<f64> {
-    if place.z >= 0.0 {
-        return Vector3::zeros();
-    }
-    let up = (-place.z * 2e4 - speed.z * 200.0).max(0.0);
-    let hold = Vector3::new(-speed.x, -speed.y, 0.0) * 1e3;
-    let most = 0.6 * up;
-    hold * (most / hold.norm().max(most).max(1e-9)) + Vector3::z() * up
-}
 
 struct Run {
     states: Vec<State<f64, 12>>,
@@ -40,6 +29,9 @@ struct Sensors {
     joint_offsets: SVector<f64, 12>,
     /// The state one step ago.
     last: State<f64, 12>,
+    /// Whether a camera tells it 10 times per second where it is and which way it looks. That has noise, too.
+    is_seen: bool,
+    steps: u32,
 }
 
 impl Sensors {
@@ -52,6 +44,8 @@ impl Sensors {
             acceleration_offset: Vector3::zeros(),
             joint_offsets: SVector::zeros(),
             last: *state,
+            is_seen: false,
+            steps: 0,
         };
         sensors.turning_offset = sensors.noise(0.01);
         sensors.acceleration_offset = sensors.noise(0.05);
@@ -102,6 +96,16 @@ impl Sensors {
             },
             standing,
         };
+        self.steps += 1;
+        if self.is_seen && self.steps.is_multiple_of(50) {
+            let ahead = state.pose.turn * Vector3::x();
+            let heading = ahead.y.atan2(ahead.x) + self.noise::<1>(0.05).x;
+            let sight = Sight {
+                place: Some(((state.pose.place + self.noise(0.03)).cast(), 0.03)),
+                heading: Some((heading as f32, 0.05)),
+            };
+            assert!(self.sense.see(&sight));
+        }
         self.sense
             .step(&felt, Elapsed::seconds(STEP as f32))
             .unwrap()
@@ -110,17 +114,17 @@ impl Sensors {
 
 /// `shove` is when, and a force on its body that lasts for 0.1 s.
 fn run(seconds: f64, wish: impl Fn(f64) -> Wish<f64>, shove: (f64, Vector3<f64>)) -> Run {
-    run_from(standing(), seconds, wish, shove, None)
+    run_from(&standing(), seconds, wish, shove, None)
 }
 
 fn run_from(
-    mut state: State<f64, 12>,
+    start: &State<f64, 12>,
     seconds: f64,
     wish: impl Fn(f64) -> Wish<f64>,
     shove: (f64, Vector3<f64>),
     mut sensors: Option<Sensors>,
 ) -> Run {
-    let (robot, feet) = (robot(), feet::<f64>(1.0));
+    let mut world = World::new(robot(), feet(1.0), *start);
     let (control, mut walk) = (control::<f32>(0.3), walk::<f32>());
     let mut all = Run {
         states: Vec::new(),
@@ -130,19 +134,14 @@ fn run_from(
     };
     for k in 0..(seconds / STEP) as u32 {
         let time = f64::from(k) * STEP;
-        let pushes = |state: &State<f64, 12>| {
-            feet.map(|foot| {
-                let (place, speed) = robot.moving_point(state, foot.link, &foot.at);
-                floor(&place, &speed)
-            })
-        };
-        let touching = pushes(&state).map(|push| push.z > 1.0);
+        let touching = world.touching();
         all.in_air += usize::from(k > 50 && touching.contains(&false));
         let Wish { moving, turning } = wish(time);
         let seen = Seen {
-            state: sensors
-                .as_mut()
-                .map_or_else(|| state.cast(), |sensors| sensors.thinks(&state, touching)),
+            state: sensors.as_mut().map_or_else(
+                || world.state.cast(),
+                |sensors| sensors.thinks(&world.state, touching),
+            ),
             touching,
             wish: Wish {
                 moving: moving.cast(),
@@ -151,27 +150,18 @@ fn run_from(
         };
         let aim = walk.step(&seen, Elapsed::seconds(STEP as f32)).unwrap();
         let Effort { torques, .. } = control.step(&seen.state, &aim).unwrap();
-        for _ in 0..PARTS {
-            let mut forces = Whole {
-                joints: torques.cast::<f64>(),
-                ..Whole::zeros()
-            };
-            for (foot, push) in feet.iter().zip(pushes(&state)) {
-                forces = forces + robot.push(&state, foot.link, &foot.at, &push);
-            }
-            if time >= shove.0 && time < shove.0 + 0.1 {
-                forces.moving += shove.1;
-            }
-            state = robot.step(&state, &forces, STEP / f64::from(PARTS));
-        }
+        let is_shoved = time >= shove.0 && time < shove.0 + 0.1;
+        world.step(
+            &torques,
+            &if is_shoved { shove.1 } else { Vector3::zeros() },
+        );
+        let state = world.state;
         all.thought.push(seen.state.cast());
         all.states.push(state);
         // Left feet stay to the left of right ones.
-        let sides = feet.map(|foot| {
-            (state.pose.turn.inverse()
-                * (robot.point(&state, foot.link, &foot.at) - state.pose.place))
-                .y
-        });
+        let sides = world
+            .places()
+            .map(|place| (state.pose.turn.inverse() * (place - state.pose.place)).y);
         all.narrowest = all
             .narrowest
             .min(sides[0] - sides[1])
@@ -232,7 +222,7 @@ fn feet_go_home() {
     state.positions[1] += 0.45;
     state.positions[2] -= 0.1;
     let off = |state: &State<f64, 12>| (state.positions - standing::<f64>().positions).amax();
-    let done = run_from(state, 2.0, |_| NOWHERE, (9.0, Vector3::zeros()), None);
+    let done = run_from(&state, 2.0, |_| NOWHERE, (9.0, Vector3::zeros()), None);
     let last = done.states.last().unwrap();
     assert!(off(last) < 0.2 && speed(last) < 0.02, "{}", last.positions);
 }
@@ -245,7 +235,10 @@ fn a_foot_without_ground_looks_for_it() {
         touching: [true, true, false, true],
         wish: NOWHERE_AT_ALL,
     };
+    // A sensor may miss a moment.
     let aim = walk.step(&seen, Elapsed::START).unwrap();
+    assert!(aim.feet.iter().all(|step| matches!(step, Step::Stands(_))));
+    let aim = walk.step(&seen, Elapsed::seconds(0.025)).unwrap();
     for (foot, step) in aim.feet.iter().enumerate() {
         match step {
             Step::Swings(change) => {
@@ -309,7 +302,7 @@ fn it_walks_with_its_own_sensors() {
     for (seed, x, y) in [(1, -120.0, 0.0), (2, 0.0, 120.0), (3, 90.0, -90.0)] {
         let sensors = Sensors::new(seed, &standing());
         let shove = (1.5, Vector3::new(x, y, 0.0));
-        let done = run_from(standing(), 4.0, |_| wish, shove, Some(sensors));
+        let done = run_from(&standing(), 4.0, |_| wish, shove, Some(sensors));
         // What it thought was about the state before the step.
         let pairs = || done.states.iter().zip(&done.thought[1..]);
         let count = (done.states.len() - 1) as f64;
@@ -331,12 +324,40 @@ fn it_walks_with_its_own_sensors() {
             "off by {speed:.3} m/s, {up:.4} rad, and {place:.3} m after {:.1} m",
             is.pose.place.x
         );
-        // This floor holds a foot like honey, so all feet slide a bit. In `MuJoCo`, the speed is off by 0.02 m/s.
-        assert!(speed < 0.08 && up < 0.03 && place < 0.15);
+        assert!(speed < 0.04 && up < 0.03 && place < 0.05);
         let from = &done.states[done.states.len() - 321];
         let ahead = (is.pose.place.x - from.pose.place.x) / (320.0 * STEP);
         assert!((ahead - 0.5).abs() < 0.1, "{ahead} after {x} {y}");
     }
+}
+
+/// Somebody put it down 1 m away from where it thinks that it is, and it looks somewhere else. A camera tells it while it walks.
+#[test]
+fn it_finds_out_where_it_really_is() {
+    let mut start = standing::<f64>();
+    start.pose.place += Vector3::new(1.0, -0.5, 0.0);
+    start.pose.turn = UnitQuaternion::from_scaled_axis(Vector3::z() * 0.6);
+    let mut sensors = Sensors::new(4, &start);
+    sensors.is_seen = true;
+    let wish = Wish {
+        moving: Vector2::new(0.4, 0.0),
+        turning: 0.0,
+    };
+    let done = run_from(
+        &start,
+        8.0,
+        |_| wish,
+        (9.0, Vector3::zeros()),
+        Some(sensors),
+    );
+    let (is, thinks) = (
+        done.states[done.states.len() - 2],
+        done.thought.last().unwrap(),
+    );
+    let off = (is.pose.place - thinks.pose.place).norm();
+    let turned = (is.pose.turn.inverse() * thinks.pose.turn).angle();
+    println!("off by {off:.3} m and {turned:.3} rad");
+    assert!(off < 0.05 && turned < 0.05);
 }
 
 #[test]

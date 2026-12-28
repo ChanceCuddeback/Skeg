@@ -16,6 +16,8 @@ use crate::{
 /// Feet can push against each other without moving anything, so it takes the smallest pushes that do the job. This is how much a push of `mass · 1 m/s²`
 /// counts, compared to 1 m/s² of the base. With less, rounding in `f32` would decide, and pushes would jump by many N from step to step.
 const TINY: f64 = 0.05;
+/// How soon a foot that stands stops if it still moves, such as a flat one that tips, in 1/s.
+const HOLD: f64 = 50.0;
 /// How soon a joint slows down before its end, in 1/s: from about `speed / BRAKE` before it.
 const BRAKE: f64 = 50.0;
 
@@ -65,6 +67,20 @@ pub struct Weights<S> {
     pub feet: S,
 }
 
+/// Something that must not happen, whatever the aim is: a direction in which the robot has to speed up at least this much.
+///
+/// All ways to move get multiplied with `along` and added up. That should be at least `least`.
+///
+/// [`Limbs`](crate::Limbs) makes such bounds, so that the robot does not hit itself. You can also make your own, such as for a hand that has to stay above a table: [`Floating::push`] with a
+/// force of 1 N upwards says how each motion raises the hand.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bound<S, const N: usize> {
+    /// How much each way to move counts.
+    pub along: Whole<S, N>,
+    /// The least that is fine.
+    pub least: S,
+}
+
 /// What to do now. From [`WholeBody::step`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Effort<S, const N: usize, const F: usize> {
@@ -111,6 +127,8 @@ pub struct WholeBody<
     low: SVector<S, N>,
     high: SVector<S, N>,
     weights: Weights<S>,
+    /// Along which axes the center of mass counts instead of the base.
+    of_center: [bool; 3],
 }
 
 impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, const C: usize>
@@ -158,6 +176,7 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
                 joints: real(0.01),
                 feet: real(10.0),
             },
+            of_center: [false; 3],
         }
     }
 
@@ -202,6 +221,16 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
         self
     }
 
+    /// Along which axes of the room [`Aim::accelerations`]`.moving` is about the center of mass of the whole robot, instead of its base.
+    ///
+    /// For the balance, only the center of mass matters. If most of the mass is in the base, that is almost the same. But a humanoid has half of it in its arms and legs, so choose the center for
+    /// the two axes along the ground. For its height, the base is better, or it would bob up and down with each leg that it lifts.
+    #[must_use]
+    pub const fn with_center(mut self, along: [bool; 3]) -> Self {
+        self.of_center = along;
+        self
+    }
+
     /// The robot that it knows.
     pub const fn robot(&self) -> &Floating<S, N> {
         &self.robot
@@ -210,6 +239,20 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
     /// The best torques. `None` if a number makes no sense.
     #[must_use]
     pub fn step(&self, state: &State<S, N>, aim: &Aim<S, N, F>) -> Option<Effort<S, N, F>> {
+        self.step_within::<0, C>(state, aim, &[])
+    }
+
+    /// The same, but within some more bounds. `P` is how many, and `D = C + P`.
+    ///
+    /// The motors and the ground come first. If a bound is not possible with these, it gives way as little as possible, like the end of a joint.
+    #[must_use]
+    pub fn step_within<const P: usize, const D: usize>(
+        &self,
+        state: &State<S, N>,
+        aim: &Aim<S, N, F>,
+        bounds: &[Option<Bound<S, N>>; P],
+    ) -> Option<Effort<S, N, F>> {
+        const { assert!(D == C + P, "D is one limit more than C for each bound") };
         let WholeMass {
             base,
             coupling,
@@ -225,12 +268,12 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
             demand: SVector::zeros(),
             pull: SVector::repeat(self.weights.joints),
             preferred: SVector::from_fn(|i, _| if i < N { wanted.joints[i] } else { S::zero() }),
-            limited: SMatrix::<S, U, C>::zeros(),
+            limited: SMatrix::<S, U, D>::zeros(),
             low: SVector::repeat(-<S as FloatCore>::infinity()),
             high: SVector::zeros(),
-            // Only an end of a joint may give way, because all the others can always be kept. It is worth about as much as a foot.
+            // Only an end of a joint or a bound may give way, because all the others can always be kept. It is worth about as much as a foot.
             prices: SVector::from_fn(|i, _| {
-                if i >= N && i < 2 * N {
+                if i >= N && i < 2 * N || i >= C {
                     self.weights.feet * self.weights.feet
                 } else {
                     <S as FloatCore>::infinity()
@@ -300,6 +343,20 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
             problem.pull.fixed_rows_mut::<3>(N + 3 * f).copy_from(&pull);
         }
 
+        for (p, bound) in bounds.iter().enumerate() {
+            problem.high[C + p] = <S as FloatCore>::infinity();
+            let Some(Bound { along, least }) = bound else {
+                continue;
+            };
+            // How the base speeds up follows from the numbers.
+            let on_base = joined(&along.moving, &along.turning);
+            let mut column = speeding.tr_mul(&on_base);
+            let mut own = column.fixed_rows_mut::<N>(0);
+            own += along.joints;
+            problem.limited.set_column(C + p, &column);
+            problem.low[C + p] = *least - on_base.dot(&anyway);
+        }
+
         let best = problem.solve_in_place()?;
         let joints = best.x.fixed_rows::<N>(0).into_owned();
         let of_base = speeding * best.x + anyway;
@@ -325,9 +382,9 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
     }
 
     /// What we want beyond what happens anyway, and what each number does for that.
-    fn ask(
+    fn ask<const D: usize>(
         &self,
-        problem: &mut Squares<S, U, K, C>,
+        problem: &mut Squares<S, U, K, D>,
         state: &State<S, N>,
         aim: &Aim<S, N, F>,
         feet: &[Contact<S, N>; F],
@@ -343,7 +400,10 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
         };
         for (f, (foot, contact)) in self.feet.iter().zip(feet).enumerate() {
             let wanted = match aim.feet[f] {
-                Step::Stands(_) => Vector3::zeros(),
+                Step::Stands(_) => {
+                    let (_, speed) = self.robot.moving_point(state, foot.link, &foot.at);
+                    speed * -real::<S>(HOLD)
+                }
                 Step::Swings(wanted) => wanted,
             };
             let missing = wanted
@@ -377,6 +437,18 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
             rows.copy_from(&speeding.fixed_rows::<3>(row));
             for mut column in rows.column_iter_mut() {
                 column.component_mul_assign(&weight);
+            }
+        }
+        // Only gravity and the ground move the center of mass, whatever the joints do.
+        let (gravity, share) = (self.robot.tree().gravity(), self.robot.total_mass());
+        for axis in (0..3).filter(|axis| self.of_center[*axis]) {
+            let (row, weight) = (3 * F + axis, weights.moving[axis]);
+            demand[row] = (wanted.moving[axis] - gravity[axis]) * weight;
+            effect.row_mut(row).fill(S::zero());
+            for (f, contact) in feet.iter().enumerate() {
+                for i in 0..3 {
+                    effect[(row, N + 3 * f + i)] = contact.grip[(axis, i)] / share * weight;
+                }
             }
         }
     }
