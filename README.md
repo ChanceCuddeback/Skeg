@@ -170,7 +170,7 @@ examples/
                        tune_online
     ua-robust/         hinf_vs_lqr, tube_mpc, quadrotor_in_wind, acrobot_with_encoders,
                        metastable, identify_cart_pole, adaptive_pendulum, iterative_learning
-    ua-arm/            follow_path, keep_distance (a UR5e with `skeg-body`)
+    ua-arm/            follow_path, keep_distance, in_space (a UR5e with `skeg-body`)
     ua-legs/           rimless_wheel, compass_gait, slip, van_der_pol_orbit, zmp_walking
 reference/
   databook_python/  git submodule: the book's Python notebooks and DATA/
