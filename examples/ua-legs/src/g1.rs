@@ -8,12 +8,12 @@ use skeg::{
     real::{Real, real},
 };
 use skeg_body::{
-    Base, Floating, Foot, Gait, Inertial, Joint, Link, Pose, Sense, State, Touch, Walk, Weights,
-    Whole, WholeBody, Wish,
+    Aim, Base, Effort, Floating, Foot, Gait, Inertial, Joint, Limb, Limbs, Link, Pose, Sense,
+    State, Touch, Walk, Weights, Whole, WholeBody, Wish,
 };
 
 pub use crate::g1_links::PARTS;
-use crate::g1_links::{PELVIS, ROTOR};
+use crate::g1_links::{LIMBS, PAIRS, PELVIS, ROTOR};
 
 /// 6 for each leg, 3 for the waist and 7 for each arm.
 pub const JOINTS: usize = 29;
@@ -95,10 +95,34 @@ pub fn control<S: Real>(friction: f64) -> Control<S> {
     })
 }
 
+/// How many pairs of limbs may be close to each other at the same time.
+pub const NEAR: usize = 8;
+
+/// Its shape, so that it does not hit itself. It keeps 5 mm between its parts.
+pub fn limbs<S: Real>() -> Limbs<S, { LIMBS.len() }, { PAIRS.len() }> {
+    let shapes = LIMBS.map(|(link, ends, radius)| Limb {
+        link,
+        ends: ends.map(|end| Vector3::from(end).map(real)),
+        radius: real(radius),
+    });
+    Limbs::new(shapes, PAIRS, real(0.005), real(20.0))
+}
+
+/// What its motors have to do, without hitting itself.
+pub fn effort<S: Real>(
+    control: &Control<S>,
+    limbs: &Limbs<S, { LIMBS.len() }, { PAIRS.len() }>,
+    state: &State<S, JOINTS>,
+    aim: &Aim<S, JOINTS, CORNERS>,
+) -> Option<Effort<S, JOINTS, CORNERS>> {
+    let bounds = limbs.bounds::<JOINTS, NEAR>(control.robot(), state);
+    control.step_within::<NEAR, { 98 + NEAR }>(state, aim, &bounds)
+}
+
 /// Upright with bent knees and hanging arms, on the ground at a height of 0.
 pub fn standing<S: Real>() -> State<S, JOINTS> {
     let leg = [-0.33, 0.0, 0.0, 0.66, -0.33, 0.0];
-    let arm = |side: f64| [0.2, 0.2 * side, 0.0, 1.28, 0.0, 0.0, 0.0];
+    let arm = |side: f64| [0.2, 0.25 * side, 0.0, 1.28, 0.0, 0.0, 0.0];
     let positions = SVector::from_fn(|i, _| {
         real(match i {
             0..12 => leg[i % 6],

@@ -5,7 +5,7 @@ use skeg::{
     nalgebra::{Quaternion, SVector, UnitQuaternion, Vector2, Vector3},
 };
 use skeg_body::{Aim, Pose, Seen, State, Walk, Whole, Wish};
-use ua_legs::g1::{CORNERS, JOINTS, feet, robot, standing, walk};
+use ua_legs::g1::{CORNERS, JOINTS, feet, limbs, robot, standing, walk};
 
 fn numbers(text: &str, name: &str) -> Vec<f64> {
     let line = text
@@ -158,4 +158,12 @@ fn it_goes_down_if_its_legs_are_stretched() {
     state.positions[1] = 0.3;
     state.positions[7] = 0.3;
     assert!(up(&state) < -1.0, "{}", up(&state));
+}
+/// Its parts have some space if it only stands.
+#[test]
+fn it_does_not_touch_itself() {
+    let near = limbs::<f64>().urgent::<JOINTS, 1>(&robot(), &standing());
+    let gap = near[0].unwrap().gap;
+    println!("the closest parts are {:.1} mm apart", gap * 1000.0);
+    assert!(gap > 0.005);
 }

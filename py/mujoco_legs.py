@@ -30,8 +30,8 @@ SHOVES = [(6.8, 0.1, (0, 50, 0)), (8.0, 0.1, (80, 0, 0)), (9.2, 0.1, (-40, -40, 
 
 
 class Controller:
-    def __init__(self, friction, what="stand", alone=False):
-        self.program = subprocess.Popen([ROOT / "target/release/in_mujoco", what, str(friction), alone if isinstance(alone, str) else "alone" if alone else "told"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    def __init__(self, friction, what="stand", alone=False, careless=False):
+        self.program = subprocess.Popen([ROOT / "target/release/in_mujoco", what, str(friction), alone if isinstance(alone, str) else "alone" if alone else "told", "careless" if careless else "careful"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.links, self.base, self.feet, self.ends, self.start = (self.read(name) for name in ("links", "base", "feet", "ends", "start"))
         self.radius, self.sticky, *self.sensor = self.read("more")
         self.feet = self.feet.reshape(-1, 4)
@@ -47,20 +47,42 @@ class Controller:
         return self.read("do")
 
 
-def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, noise=0.0, load=0.0, rough=0.0, late=0, alone=False, seed=4):
+def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, noise=0.0, load=0.0, rough=0.0, late=0, alone=False, seed=4, solid=True, careless=False):
     """Returns one row for each step: the time, what the controller saw, what it answered, and the real forces and places of the feet.
 
     The controller knows nothing of these: `noise` in what it sees (1 is like sensors that you can buy), a `load` in kg on its back, plates on the floor
     that are up to `rough` m high, and that it sees everything so many steps too `late`.
     If it is `alone`, nobody tells it where it is and how it moves. It only has a gyroscope and an accelerometer with noise and with constant errors, its joints, which are not
     calibrated perfectly, and its feet. If `alone` is "numb", there are no switches in its feet either.
+    If it is not `solid`, its limbs go through each other. If it is `careless`, its controller does not know that they are solid.
     """
     rng = np.random.default_rng(3)
-    control = Controller(believed, what, alone)
+    control = Controller(believed, what, alone, careless)
     n, f = len(control.links) // 25, len(control.feet)
     radius = control.radius
 
+    # What can hit something, other than the feet: for each shape, its link and points around it.
+    hulls = []
+    if what == "walk" and solid:
+        lines = (Path(__file__).parent / "g1_shapes.txt").read_text().splitlines()[1:]
+        hulls = [(int(link), " ".join(points)) for link, *points in map(str.split, lines)]
+    assets = "".join(f'<mesh name="hull{i}" vertex="{points}"/>' for i, (_, points) in enumerate(hulls))
+
     def shapes(link):
+        hits = "".join(f'<geom name="limb{i}" type="mesh" mesh="hull{i}" mass="0" friction="0.4"/>' for i, (its, _) in enumerate(hulls) if its == link)
+        if radius > 0 and solid:
+            # Thin legs: from each knee to its foot, and from the joint above to the knee. And a trunk between the hips.
+            for foot in control.feet:
+                shin = int(foot[0])
+                thigh = int(control.links[25 * shin])
+                line = {shin: 0.85 * foot[1:], thigh: control.links[25 * shin + 2 : 25 * shin + 5]}.get(link)
+                if line is not None:
+                    hits += f'<geom name="limb{link}" type="capsule" size="0.015" fromto="0 0 0 {" ".join(map(str, line))}" mass="0" friction="0.4"/>'
+            if link < 0:
+                hits += '<geom name="trunk" type="box" size="0.2 0.05 0.05" mass="0" friction="0.4"/>'
+        return hits + feet_and_sensor(link)
+
+    def feet_and_sensor(link):
         if link < 0:
             return f'<site name="sensor" pos="{" ".join(map(str, control.sensor))}"/>' + carries()
         ball = f'friction="{friction} 0.005 0.0001"'
@@ -91,7 +113,7 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, n
             place = np.array([x - 9.5, y - 13.5]) * 0.1
             if high > 1e-4 and np.abs(place).max() > 0.35:
                 world += f'<geom type="box" size="0.05 0.05 {high}" pos="{place[0]} {place[1]} {high}" {ground}/>'
-    robot = Robot(control.links, control.base, [0, 0, -9.81], extra=shapes, world=world, ends=control.ends.reshape(-1, 2), sticky=control.sticky, sensors='<gyro site="sensor"/><accelerometer site="sensor"/>',
+    robot = Robot(control.links, control.base, [0, 0, -9.81], extra=shapes, world=world, ends=control.ends.reshape(-1, 2), sticky=control.sticky, assets=assets, sensors='<gyro site="sensor"/><accelerometer site="sensor"/>',
                   options=f'timestep="{STEP}" cone="elliptic" impratio="10" integrator="implicitfast"')
     model, data = robot.model, robot.data
     robot.put(control.start[:3] + [0, 0, radius], [1, 0, 0, 0], control.start[3:], np.zeros(6 + n))
@@ -157,15 +179,16 @@ def survives(job):
     return run[-1, 0] > moment + 2.4 and run[-1, 3] > 0.8 * run[0, 3]
 
 
-def table():
-    """How many shoves they survive: 15 each in five directions and at three moments, and 60 each in six directions while everything is hard."""
+def table(which=""):
+    """How many shoves they survive: 15 each in five directions and at three moments, and 60 each in six directions while everything is hard.
+    Only the rows that begin with `which`."""
     from multiprocessing import Pool
     ways, more_ways = [(1, 0), (-1, 0), (0, 1), (0, -1), (0.7071, 0.7071)], [(np.cos(a), np.sin(a)) for a in 0.3 + np.arange(6) * np.pi / 3]
     alone = dict(alone=True)
     robots = dict(trot=("four legs", (1.0, 1.1, 1.2), (4.0, 4.05, 4.1), np.linspace(1, 11.5, 10)), walk=("humanoid", (1.0, 1.1, 1.2), (5.0, 5.1, 5.2), np.linspace(1, 14.5, 10)))
     with Pool() as pool:
         def count(name, what, forces, moments, ways, how):
-            for force in forces:
+            for force in forces if name.startswith(which) else ():
                 jobs = [(what, moment, (force * x, force * y, 0), dict(how, seed=10 * i + j)) for i, moment in enumerate(moments) for j, (x, y) in enumerate(ways)]
                 print(f"{name}: {force} N: {sum(pool.map(survives, jobs))} of {len(jobs)}", flush=True)
 
@@ -188,7 +211,7 @@ def record(answers, name, run, parts):
 
 if __name__ == "__main__":
     if "--table" in sys.argv:
-        sys.exit(table())
+        sys.exit(table(*sys.argv[2:]))
     answers = Answers("stand", __file__)
     answers.file = ROOT / "examples/ua-legs/tests/reference/stand.txt"
     # It is 0.6. Somebody who is careful, somebody who believes the measurement almost, and somebody who does not care.

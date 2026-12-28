@@ -24,7 +24,7 @@ use skeg::{
     sim::rk4,
 };
 
-use skeg_body::{Felt, Floating, Follow, Joints, Pose, Seen, Sense, State, Strained, Touch, Tree, Walk, Wanted, Whole, WholeBody, Wish};
+use skeg_body::{Aim, Effort, Felt, Floating, Follow, Joints, Pose, Seen, Sense, State, Strained, Touch, Tree, Walk, Wanted, Whole, WholeBody, Wish};
 use skeg_ur::{Ur, ur5e};
 
 #[path = "../../../crates/skeg/examples/cart_pole/model.rs"]
@@ -881,9 +881,10 @@ extern "C" fn legs_bumped(steps: u32, _: u32) {
 /// It walks and gets hit all the time: `Walk` decides, and `WholeBody` finds the torques for that. The state is one that could be, but it does not follow from the last one.
 #[unsafe(no_mangle)]
 extern "C" fn legs_walk(steps: u32, _: u32) {
+    let control = four_legs::control(0.3);
     walk_with(
         steps,
-        &four_legs::control(0.3),
+        |state, aim| black_box(&control).step(state, aim),
         four_legs::walk(),
         &four_legs::standing(),
         1.0,
@@ -894,9 +895,10 @@ extern "C" fn legs_walk(steps: u32, _: u32) {
 /// `Walk` alone.
 #[unsafe(no_mangle)]
 extern "C" fn legs_decide(steps: u32, _: u32) {
+    let control = four_legs::control(0.3);
     walk_with(
         steps,
-        &four_legs::control(0.3),
+        |state, aim| black_box(&control).step(state, aim),
         four_legs::walk(),
         &four_legs::standing(),
         1.0,
@@ -930,13 +932,30 @@ extern "C" fn human_touch(steps: u32, _: u32) {
     touch_with(steps, g1::touch(), &g1::standing());
 }
 
+/// It looks for limbs that could hit each other, and how to keep them apart.
+#[unsafe(no_mangle)]
+extern "C" fn human_limbs(steps: u32, _: u32) {
+    let (control, limbs) = (g1::control::<f32>(0.4), g1::limbs());
+    let mut random = Random(11);
+    for _ in 0..steps {
+        let mut state = g1::standing::<f32>();
+        state.positions = state.positions.map(|x| x + (0.1 * random.next()) as f32);
+        state.speeds.joints = state.positions.map(|_| random.next() as f32);
+        start();
+        let bounds = black_box(&limbs).bounds::<{ g1::JOINTS }, { g1::NEAR }>(control.robot(), black_box(&state));
+        let Some(first) = black_box(bounds)[0] else { failed() };
+        stop(1, 0, first.least.to_bits());
+    }
+}
+
 /// It walks and gets hit all the time.
 #[unsafe(no_mangle)]
 extern "C" fn human_walk(steps: u32, _: u32) {
     // If it walks, its solver needs 5 to 22 rounds. That is about as much as here.
+    let (control, limbs) = (g1::control(0.4), g1::limbs());
     walk_with(
         steps,
-        &g1::control(0.4),
+        |state, aim| g1::effort(black_box(&control), &limbs, state, aim),
         g1::walk(),
         &g1::standing(),
         0.1,
@@ -994,9 +1013,9 @@ fn touch_with<const N: usize, const F: usize, const U: usize>(
     }
 }
 
-fn walk_with<const N: usize, const F: usize, const U: usize, const K: usize, const C: usize>(
+fn walk_with<const N: usize, const F: usize>(
     steps: u32,
-    control: &WholeBody<f32, N, F, U, K, C>,
+    effort: impl Fn(&State<f32, N>, &Aim<f32, N, F>) -> Option<Effort<f32, N, F>>,
     mut walk: Walk<f32, N, F>,
     home: &State<f32, N>,
     shaken: f64,
@@ -1021,7 +1040,7 @@ fn walk_with<const N: usize, const F: usize, const U: usize, const K: usize, con
         let aim = black_box(&mut walk).step(black_box(&seen), Elapsed::seconds(0.002));
         let Some(aim) = black_box(aim) else { failed() };
         if all {
-            let Some(effort) = black_box(control).step(&seen.state, &aim) else {
+            let Some(effort) = effort(&seen.state, &aim) else {
                 failed()
             };
             stop(

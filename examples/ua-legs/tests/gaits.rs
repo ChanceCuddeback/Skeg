@@ -9,8 +9,24 @@ use skeg::{
     Controller, Elapsed,
     nalgebra::{UnitQuaternion, Vector2, Vector3},
 };
-use skeg_body::{Floating, Foot, Gait, Seen, State, Walk, WholeBody, Wish};
+use skeg_body::{Aim, Effort, Floating, Foot, Gait, Seen, State, Walk, Wish};
 use ua_legs::{four_legs, g1};
+
+/// What the motors of the humanoid do. It must not hit itself.
+fn humanoid() -> impl Fn(&State<f32, 29>, &Aim<f32, 29, 8>) -> Option<Effort<f32, 29, 8>> + Copy {
+    |state, aim| {
+        let (control, limbs) = (g1::control(0.4), g1::limbs());
+        let near = limbs.urgent::<29, 90>(control.robot(), state);
+        let least = near
+            .iter()
+            .flatten()
+            .map(|near| near.gap)
+            .fold(f32::INFINITY, f32::min);
+        // These shapes are a bit larger than its parts.
+        assert!(least > -0.002, "it hits itself: {least} m");
+        g1::effort(&control, &limbs, state, aim)
+    }
+}
 
 /// What happens to a robot while it walks.
 #[derive(Clone, Copy)]
@@ -27,11 +43,11 @@ const NONE: Trouble = Trouble {
 };
 
 /// How it moves on average, ahead and to the left, how fast it turns, and how far ahead of home its feet are, after some time to start. It must not fall.
-fn walks<const N: usize, const F: usize, const U: usize, const K: usize, const C: usize>(
+fn walks<const N: usize, const F: usize>(
     robot: Floating<f64, N>,
     feet: [Foot<f64>; F],
     start: State<f64, N>,
-    control: &WholeBody<f32, N, F, U, K, C>,
+    effort: impl Fn(&State<f32, N>, &Aim<f32, N, F>) -> Option<Effort<f32, N, F>>,
     mut walk: Walk<f32, N, F>,
     wish: Wish<f32>,
     trouble: Trouble,
@@ -76,7 +92,7 @@ fn walks<const N: usize, const F: usize, const U: usize, const K: usize, const C
             },
         };
         let aim = walk.step(&seen, Elapsed::seconds(STEP as f32)).unwrap();
-        let effort = control.step(&seen.state, &aim).unwrap();
+        let effort = effort(&seen.state, &aim).unwrap();
         let is_pushed = time > from && time < from + 0.1;
         world.step(
             &effort.torques,
@@ -120,11 +136,12 @@ fn on_four_legs(groups: [usize; 4], seconds: f32, inwards: f64, wish: Wish<f32>)
     };
     let feet = four_legs::feet::<f32>(1.0);
     let walk = Walk::new(four_legs::robot().cast(), feet, gait, &standing.cast());
+    let control = four_legs::control(0.4);
     walks(
         four_legs::robot(),
         four_legs::feet(1.0),
         standing,
-        &four_legs::control(0.4),
+        |state, aim| control.step(state, aim),
         walk,
         wish,
         NONE,
@@ -166,7 +183,7 @@ fn a_humanoid_goes_where_it_should() {
             g1::robot(),
             g1::feet(1.0),
             g1::standing(),
-            &g1::control(0.4),
+            humanoid(),
             g1::walk(),
             wish,
             NONE,
@@ -191,7 +208,7 @@ fn a_humanoid_catches_itself() {
             g1::robot(),
             g1::feet(1.0),
             g1::standing(),
-            &g1::control(0.4),
+            humanoid(),
             g1::walk(),
             AHEAD,
             trouble,
@@ -210,7 +227,7 @@ fn a_corner_in_the_air_does_not_stop_it() {
         g1::robot(),
         g1::feet(1.0),
         g1::standing(),
-        &g1::control(0.4),
+        humanoid(),
         g1::walk(),
         AHEAD,
         trouble,

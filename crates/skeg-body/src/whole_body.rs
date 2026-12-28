@@ -67,6 +67,20 @@ pub struct Weights<S> {
     pub feet: S,
 }
 
+/// Something that must not happen, whatever the aim is: a direction in which the robot has to speed up at least this much.
+///
+/// All ways to move get multiplied with `along` and added up. That should be at least `least`.
+///
+/// [`Limbs`](crate::Limbs) makes such bounds, so that the robot does not hit itself. You can also make your own, such as for a hand that has to stay above a table: [`Floating::push`] with a
+/// force of 1 N upwards says how each motion raises the hand.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bound<S, const N: usize> {
+    /// How much each way to move counts.
+    pub along: Whole<S, N>,
+    /// The least that is fine.
+    pub least: S,
+}
+
 /// What to do now. From [`WholeBody::step`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Effort<S, const N: usize, const F: usize> {
@@ -225,6 +239,20 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
     /// The best torques. `None` if a number makes no sense.
     #[must_use]
     pub fn step(&self, state: &State<S, N>, aim: &Aim<S, N, F>) -> Option<Effort<S, N, F>> {
+        self.step_within::<0, C>(state, aim, &[])
+    }
+
+    /// The same, but within some more bounds. `P` is how many, and `D = C + P`.
+    ///
+    /// The motors and the ground come first. If a bound is not possible with these, it gives way as little as possible, like the end of a joint.
+    #[must_use]
+    pub fn step_within<const P: usize, const D: usize>(
+        &self,
+        state: &State<S, N>,
+        aim: &Aim<S, N, F>,
+        bounds: &[Option<Bound<S, N>>; P],
+    ) -> Option<Effort<S, N, F>> {
+        const { assert!(D == C + P, "D is one limit more than C for each bound") };
         let WholeMass {
             base,
             coupling,
@@ -240,12 +268,12 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
             demand: SVector::zeros(),
             pull: SVector::repeat(self.weights.joints),
             preferred: SVector::from_fn(|i, _| if i < N { wanted.joints[i] } else { S::zero() }),
-            limited: SMatrix::<S, U, C>::zeros(),
+            limited: SMatrix::<S, U, D>::zeros(),
             low: SVector::repeat(-<S as FloatCore>::infinity()),
             high: SVector::zeros(),
-            // Only an end of a joint may give way, because all the others can always be kept. It is worth about as much as a foot.
+            // Only an end of a joint or a bound may give way, because all the others can always be kept. It is worth about as much as a foot.
             prices: SVector::from_fn(|i, _| {
-                if i >= N && i < 2 * N {
+                if i >= N && i < 2 * N || i >= C {
                     self.weights.feet * self.weights.feet
                 } else {
                     <S as FloatCore>::infinity()
@@ -315,6 +343,20 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
             problem.pull.fixed_rows_mut::<3>(N + 3 * f).copy_from(&pull);
         }
 
+        for (p, bound) in bounds.iter().enumerate() {
+            problem.high[C + p] = <S as FloatCore>::infinity();
+            let Some(Bound { along, least }) = bound else {
+                continue;
+            };
+            // How the base speeds up follows from the numbers.
+            let on_base = joined(&along.moving, &along.turning);
+            let mut column = speeding.tr_mul(&on_base);
+            let mut own = column.fixed_rows_mut::<N>(0);
+            own += along.joints;
+            problem.limited.set_column(C + p, &column);
+            problem.low[C + p] = *least - on_base.dot(&anyway);
+        }
+
         let best = problem.solve_in_place()?;
         let joints = best.x.fixed_rows::<N>(0).into_owned();
         let of_base = speeding * best.x + anyway;
@@ -340,9 +382,9 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
     }
 
     /// What we want beyond what happens anyway, and what each number does for that.
-    fn ask(
+    fn ask<const D: usize>(
         &self,
-        problem: &mut Squares<S, U, K, C>,
+        problem: &mut Squares<S, U, K, D>,
         state: &State<S, N>,
         aim: &Aim<S, N, F>,
         feet: &[Contact<S, N>; F],

@@ -184,6 +184,8 @@ fn main() -> anyhow::Result<()> {
     let what = arguments.next().context("what should it do?")?;
     let friction = arguments.next().map_or(Ok(0.3), |x| x.parse())?;
     let how = arguments.next().unwrap_or_default();
+    // It does not care whether its limbs hit each other.
+    let is_careless = arguments.next().is_some_and(|how| how == "careless");
     // Without switches in its feet, it also has to work out which of them stand.
     let (is_alone, is_numb) = (how == "alone" || how == "numb", how == "numb");
     if what == "walk" {
@@ -196,12 +198,18 @@ fn main() -> anyhow::Result<()> {
             sensor: g1::SENSOR,
             sticky: 0.3,
         };
-        let control = g1::control::<f32>(friction);
+        let (control, limbs) = (g1::control::<f32>(friction), g1::limbs());
         return robot.run(
             is_alone.then(g1::sense),
             is_numb.then(g1::touch),
             walks(g1::walk(), g1::stroll),
-            |state, aim| control.step(state, aim),
+            |state, aim| {
+                if is_careless {
+                    control.step(state, aim)
+                } else {
+                    g1::effort(&control, &limbs, state, aim)
+                }
+            },
         );
     }
     let robot = Machine {

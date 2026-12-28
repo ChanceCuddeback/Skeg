@@ -145,11 +145,16 @@ for n in (3, 12):
         ends_low, ends_high = q - rng.uniform(-0.01, 0.3, size=n), q + rng.uniform(0.011, 0.3, size=n)
         rows = np.vstack([rows, np.eye(unknown)[6:size], -np.eye(unknown)[6:size]])
         limits = np.r_[limits, -100 * speeds + 2500 * (ends_high - q), 100 * speeds - 2500 * (ends_low - q)]
+        # And two bounds in any direction, of the base and all joints.
+        along = rng.normal(size=(2, size)) * 0.5
+        least = along @ wanted + rng.uniform(-3, 5, size=2)
+        rows = np.vstack([rows, np.pad(-along, ((0, 0), (0, unknown - size)))])
+        limits = np.r_[limits, -least]
         x = closest(np.vstack(tasks), np.hstack(demands), laws, -rest, rows, limits,
-                    np.r_[np.ones(size), np.full(n + 4 * FEET, mass[0, 0])], (2 * n, WEIGHTS["feet"] ** 2))
-        at_limit = (limits - rows @ x < 1e-6)[np.r_[np.full(2 * n, True), np.repeat(stands, 4), stands, np.full(2 * n, True)]]
-        for name, value in dict(link=links, at=at, up=ups, friction=friction, strongest=strongest, motors=motors, low=ends_low, high=ends_high, stands=stands, center=case % 2, wanted=wanted, swings=swings,
-                                a=x[:size], pushes=np.array([cone(ups[f], friction[f]) @ x[size + n + 4 * f:][:4] for f in range(FEET)]), cost=np.sum((np.vstack(tasks) @ x - np.hstack(demands)) ** 2) + 2 * WEIGHTS["feet"] ** 2 * np.maximum(rows @ x - limits, 0)[-2 * n:].sum(), at_limit=at_limit.sum()).items():
+                    np.r_[np.ones(size), np.full(n + 4 * FEET, mass[0, 0])], (2 * n + 2, WEIGHTS["feet"] ** 2))
+        at_limit = (limits - rows @ x < 1e-6)[np.r_[np.full(2 * n, True), np.repeat(stands, 4), stands, np.full(2 * n + 2, True)]]
+        for name, value in dict(link=links, at=at, up=ups, friction=friction, strongest=strongest, motors=motors, low=ends_low, high=ends_high, stands=stands, center=case % 2, wanted=wanted, swings=swings, along=along, least=least,
+                                a=x[:size], pushes=np.array([cone(ups[f], friction[f]) @ x[size + n + 4 * f:][:4] for f in range(FEET)]), cost=np.sum((np.vstack(tasks) @ x - np.hstack(demands)) ** 2) + 2 * WEIGHTS["feet"] ** 2 * np.maximum(rows @ x - limits, 0)[-2 * n - 2:].sum(), at_limit=at_limit.sum()).items():
             kept.setdefault(name, []).append(np.ravel(np.asarray(value, dtype=float)))
     balance.update({f"{n}.{name}": np.array(value) for name, value in kept.items()})
     print(f"with {n} joints, up to {int(np.max(kept['at_limit']))} numbers are at a limit, {np.mean(kept['at_limit']):.1f} on average")

@@ -8,7 +8,7 @@ mod robots;
 use common::{Answers, Largest, vector};
 use robots::{POINT, each, off};
 use skeg::nalgebra::{Matrix3, Quaternion, SVector, UnitQuaternion, Vector3};
-use skeg_body::{Aim, Base, Floating, Foot, Pose, State, Step, Weights, Whole, WholeBody};
+use skeg_body::{Aim, Base, Bound, Floating, Foot, Pose, State, Step, Weights, Whole, WholeBody};
 
 /// How far accelerations are off if forces push at two points, and how far that of the last point.
 fn pushed<const N: usize>() -> [f64; 2] {
@@ -42,7 +42,8 @@ fn pushes_do_the_same_as_in_mujoco() {
 }
 
 /// How far the accelerations, the cost and the pushes are from the best ones, and how far the laws of motion are off.
-fn balanced<const N: usize, const U: usize, const K: usize, const C: usize>() -> [f64; 4] {
+fn balanced<const N: usize, const U: usize, const K: usize, const C: usize, const D: usize>()
+-> [f64; 4] {
     let mut worst = [0.0_f64; 4];
     let answers = Answers::read(include_str!("reference/balance.txt"));
     each::<N>(&answers, |case, right| {
@@ -82,7 +83,13 @@ fn balanced<const N: usize, const U: usize, const K: usize, const C: usize>() ->
                 }
             }),
         };
-        let effort = control.step(&state, &aim).unwrap();
+        let bounds: [Bound<f64, N>; 2] = from_fn(|i| Bound {
+            along: robots::whole(&right("along")[i * (N + 6)..(i + 1) * (N + 6)]),
+            least: right("least")[i],
+        });
+        let effort = control
+            .step_within::<2, D>(&state, &aim, &bounds.map(Some))
+            .unwrap();
         assert!(effort.is_best);
 
         // The limits, exactly.
@@ -154,6 +161,13 @@ fn balanced<const N: usize, const U: usize, const K: usize, const C: usize>() ->
             let beyond = (now - brake(right("high")[i])).max(brake(right("low")[i]) - now);
             cost += 2.0 * 25.0 * beyond.max(0.0);
         }
+        for Bound { along, least } in &bounds {
+            let now = &effort.accelerations;
+            let is = along.moving.dot(&now.moving)
+                + along.turning.dot(&now.turning)
+                + along.joints.dot(&now.joints);
+            cost += 2.0 * 25.0 * (least - is).max(0.0);
+        }
         let right = right("cost")[0];
         worst[1] = worst[1].max((cost - right).abs() / right);
     });
@@ -162,7 +176,10 @@ fn balanced<const N: usize, const U: usize, const K: usize, const C: usize>() ->
 
 #[test]
 fn no_solver_finds_a_better_way_to_stand() {
-    let worst = [balanced::<3, 15, 18, 26>(), balanced::<12, 24, 18, 44>()];
+    let worst = [
+        balanced::<3, 15, 18, 26, 28>(),
+        balanced::<12, 24, 18, 44, 46>(),
+    ];
     println!("accelerations, costs, laws of motion and pushes are off by {worst:?}");
     // Clarabel stops when the cost is right to 1e-9, and that hardly depends on some of the accelerations.
     for [accelerations, cost, laws, pushes] in worst {
