@@ -2,10 +2,12 @@
 
 use skeg::{
     manifold::Manifold,
-    nalgebra::{Matrix3, Rotation3, SVector, UnitQuaternion, Vector3},
+    nalgebra::{Matrix3, Rotation3, SVector, UnitQuaternion, Vector2, Vector3},
     real::{Real, real},
 };
-use skeg_body::{Aim, Base, Floating, Foot, Joint, Link, Pose, State, Step, Whole, WholeBody};
+use skeg_body::{
+    Aim, Base, Floating, Foot, Gait, Joint, Link, Pose, State, Step, Walk, Whole, WholeBody, Wish,
+};
 
 /// Three for each leg.
 pub const JOINTS: usize = 12;
@@ -188,4 +190,33 @@ pub fn story<S: Real>(time: S, state: &State<S, JOINTS>) -> Aim<S, JOINTS, FEET>
         );
     }
     aim
+}
+
+/// How it takes steps: a trot, with 0.2 s for each step.
+pub fn walk<S: Real>() -> Walk<S, JOINTS, FEET> {
+    let gait = Gait {
+        groups: [0, 1, 1, 0],
+        seconds: real(0.2),
+        lift: real(0.06),
+        reach: real(0.18),
+        calm: real(0.05),
+        stiffness: real(100.0),
+    };
+    Walk::new(robot().cast(), feet(1.0), gait, &standing())
+}
+
+/// Where somebody wants it to go. For 2 s, it may stand. Then it goes ahead, to the left and round a curve, and after 11 s, it may stand again.
+pub fn stroll<S: Real>(time: S) -> Wish<S> {
+    let c = real::<S>;
+    let (ahead, left, turning) = match time {
+        t if t < c(3.0) => (0.0, 0.0, 0.0),
+        t if t < c(6.0) => (0.5, 0.0, 0.0),
+        t if t < c(8.0) => (0.0, 0.3, 0.0),
+        t if t < c(11.0) => (0.4, 0.0, 0.8),
+        _ => (0.0, 0.0, 0.0),
+    };
+    Wish {
+        moving: Vector2::new(c(ahead), c(left)),
+        turning: c(turning),
+    }
 }

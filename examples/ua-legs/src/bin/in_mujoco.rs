@@ -1,17 +1,20 @@
 //! The controller of a robot with four legs, for a simulation by somebody else.
 //!
 //! `py/mujoco_legs.py` starts this, and simulates the robot in `MuJoCo`. First, this writes down the robot: its links, its base, and where its feet are.
-//! Then it reads one line for each step: the time, where everything is and how it moves. It answers with the torques of the motors, what it wants the ground to
-//! do to each foot, and whether that was the best that there is.
+//! Then it reads one line for each step: the time, where everything is, how it moves, and which feet touch the ground. It answers with the torques of the motors, what it wants
+//! the ground to do to each foot, and whether that was the best that there is.
 //!
-//! The first argument is the friction that it believes in.
+//! The first argument is what to do, `stand` or `trot`, and the second one the friction that it believes in.
 
 use std::io::{BufRead, Write, stdin, stdout};
 
 use anyhow::Context;
-use skeg::nalgebra::{Quaternion, SVector, UnitQuaternion, Vector3};
-use skeg_body::{Pose, State, Whole};
-use ua_legs::four_legs::{self, story};
+use skeg::{
+    Controller, Elapsed,
+    nalgebra::{Quaternion, SVector, UnitQuaternion, Vector3},
+};
+use skeg_body::{Pose, Seen, State, Whole};
+use ua_legs::four_legs::{self, story, stroll};
 
 fn write(name: &str, numbers: impl IntoIterator<Item = f64>) {
     let numbers: Vec<String> = numbers.into_iter().map(|x| format!("{x:?}")).collect();
@@ -59,13 +62,16 @@ fn describe() {
 }
 
 fn main() -> anyhow::Result<()> {
-    let friction = std::env::args().nth(1).map_or(Ok(0.5), |x| x.parse())?;
+    let mut arguments = std::env::args().skip(1);
+    let trots = arguments.next().is_some_and(|what| what == "trot");
+    let friction = arguments.next().map_or(Ok(0.3), |x| x.parse())?;
     describe();
     let control = four_legs::control::<f32>(friction);
+    let mut walk = four_legs::walk::<f32>();
     for line in stdin().lock().lines() {
         let numbers: Result<Vec<f32>, _> = line?.split_whitespace().map(str::parse).collect();
         let x = numbers.context("a number is not a number")?;
-        anyhow::ensure!(x.len() == 1 + 7 + 12 + 18, "38 numbers for each step");
+        anyhow::ensure!(x.len() == 1 + 7 + 12 + 18 + 4, "42 numbers for each step");
         let vector = |i: usize| Vector3::new(x[i], x[i + 1], x[i + 2]);
         let turn = Quaternion::new(x[4], x[5], x[6], x[7]);
         let state = State {
@@ -80,7 +86,17 @@ fn main() -> anyhow::Result<()> {
                 joints: SVector::from_column_slice(&x[26..38]),
             },
         };
-        let aim = story(x[0], &state);
+        let aim = if trots {
+            let seen = Seen {
+                state,
+                touching: core::array::from_fn(|f| x[38 + f] > 0.5),
+                wish: stroll(x[0]),
+            };
+            walk.step(&seen, Elapsed::seconds(0.002))
+                .context("it makes no sense")?
+        } else {
+            story(x[0], &state)
+        };
         let effort = control
             .step(&state, &aim)
             .context("a state that makes no sense")?;

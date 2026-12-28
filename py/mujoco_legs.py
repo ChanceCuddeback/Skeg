@@ -1,6 +1,6 @@
 """A robot with four legs in MuJoCo, steered by `skeg-body`.
 
-`cargo run --release -p ua-legs --bin stand` is the controller. It runs in `f32`, 500 times per second. MuJoCo simulates the robot with friction and round feet,
+`cargo run --release -p ua-legs --bin in_mujoco` is the controller. It runs in `f32`, 500 times per second. MuJoCo simulates the robot with friction and round feet,
 and somebody pushes it. The controller does not know that.
 
     pip install mujoco numpy
@@ -28,8 +28,8 @@ SHOVES = [(6.8, 0.1, (0, 50, 0)), (8.0, 0.1, (80, 0, 0)), (9.2, 0.1, (-40, -40, 
 
 
 class Controller:
-    def __init__(self, friction):
-        self.program = subprocess.Popen([ROOT / "target/release/stand", str(friction)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    def __init__(self, friction, what="stand"):
+        self.program = subprocess.Popen([ROOT / "target/release/in_mujoco", what, str(friction)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.links, self.base, self.feet, self.start = (self.read(name) for name in ("links", "base", "feet", "start"))
         self.feet = self.feet.reshape(-1, 4)
 
@@ -44,9 +44,9 @@ class Controller:
         return self.read("do")
 
 
-def simulate(believed, friction):
+def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS):
     """Returns one row for each step: the time, what the controller saw, what it answered, and the real forces and speeds of the feet."""
-    control = Controller(believed)
+    control = Controller(believed, what)
     tip = {int(foot[0]): foot[1:] for foot in control.feet}
 
     def shapes(link):
@@ -58,14 +58,14 @@ def simulate(believed, friction):
     model, data = robot.model, robot.data
     robot.put(control.start[:3] + [0, 0, RADIUS], [1, 0, 0, 0], control.start[3:], np.zeros(18))
     feet = [model.geom(f"foot{int(foot[0])}").id for foot in control.feet]
-    rows = []
-    for k in range(int(SECONDS / STEP)):
+    rows, touching = [], np.zeros(4)
+    for k in range(int(seconds / STEP)):
         time = k * STEP
         if k % EVERY == 0:
             seen = np.r_[time, data.qpos[:7], data.qpos[robot.positions], data.qvel[robot.order]]
-            answer = control.ask(seen)
+            answer = control.ask(np.r_[seen, touching])
         data.qfrc_applied[robot.order[6:]] = answer[:12]
-        data.xfrc_applied[robot.body(-1), :3] = sum(np.array(force) * (start <= time < start + length) for start, length, force in SHOVES)
+        data.xfrc_applied[robot.body(-1), :3] = sum(np.array(force) * (start <= time < start + length) for start, length, force in shoves)
         mujoco.mj_step(model, data)
         if k % EVERY == 0:
             pushes, speeds = np.zeros((4, 3)), np.zeros(4)
@@ -76,6 +76,7 @@ def simulate(believed, friction):
                     if geom in contact.geom:
                         pushes[f] += contact.frame.reshape(3, 3).T @ force[:3] * (1 if contact.geom[1] == geom else -1)
             places = np.array([data.geom_xpos[geom].copy() for geom in feet])
+            touching = pushes[:, 2] > 1.0
             rows.append(np.r_[seen, answer, pushes.ravel(), places.ravel()])
         if data.qpos[2] < 0.1:
             break

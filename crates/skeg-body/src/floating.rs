@@ -526,6 +526,12 @@ impl<S: Real, const N: usize> Floating<S, N> {
         (base, joints)
     }
 
+    /// The mass of all of it.
+    pub fn total_mass(&self) -> S {
+        let links = self.tree.links().iter();
+        links.fold(self.base.mass, |sum, link| sum + link.mass)
+    }
+
     /// The center of mass of the whole robot, in the axes of the room.
     pub fn center_of_mass(&self, state: &State<S, N>) -> Vector3<S> {
         let (rest, mass) = self.tree.weighted_center::<S>(&state.positions);
