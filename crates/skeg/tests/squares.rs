@@ -1,5 +1,7 @@
 //! Least squares with limits. An answer is the best one if and only if it keeps some simple laws, so that is what these tests check.
 
+#![cfg(feature = "nalgebra")]
+
 mod common;
 
 use common::Rng;
