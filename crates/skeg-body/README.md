@@ -206,7 +206,7 @@ with two legs has no other foot that helps if it notices one too late. So give i
 way, and is a `Terrain`. `spot` says how high and how steep the ground is below a foot, and `safe` finds the closest place where a foot can stand: flat, no edge, and nothing unknown.
 
 The eyes do not see what is close to the feet, so the robot has to remember that, and meanwhile what it believes about its own height drifts. So tell the map with `feel` when a foot stands. That
-corrects each height by how long ago somebody saw it. `python py/mujoco_sight.py` compares the map with the ground while robots walk with their own sensors, a simulated Livox MID-360 and a RealSense
+corrects each height by how long ago somebody saw it. `python py/mujoco_sight.py` compares the map with the ground while robots walk with their own sensors, a simulated Livox MID-360 and a `RealSense`
 D435i. The height above the feet that stand is off by, in mm (the median, and what 95 % are below):
 
 | | around the feet, only eyes | around the feet, with `feel` | 0.3 to 1 m ahead |
