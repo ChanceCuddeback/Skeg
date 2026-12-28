@@ -200,6 +200,32 @@ ground. On a simple floor, it is off by 3 N of 118 N for the robot with four leg
 **That is enough for four legs, but not yet for two.** On flat ground, the humanoid survives 23 of 30 shoves of 120 N with it, but on plates and with a load less than half, as you can see above. A robot
 with two legs has no other foot that helps if it notices one too late. So give it a sensor in each foot.
 
+### Seeing the ground
+
+`HeightMap` remembers what a lidar or a camera saw of the ground, as a grid of heights that goes along with the robot. It fuses points that are more or less sure, forgets with time and with the
+way, and is a `Terrain`. `spot` says how high and how steep the ground is below a foot, and `safe` finds the closest place where a foot can stand: flat, no edge, and nothing unknown.
+
+The eyes do not see what is close to the feet, so the robot has to remember that, and meanwhile what it believes about its own height drifts. So tell the map with `feel` when a foot stands. That
+corrects each height by how long ago somebody saw it. `python py/mujoco_sight.py` compares the map with the ground while robots walk with their own sensors, a simulated Livox MID-360 and a RealSense
+D435i. The height above the feet that stand is off by, in mm (the median, and what 95 % are below):
+
+| | around the feet, only eyes | around the feet, with `feel` | 0.3 to 1 m ahead |
+|---|---|---|---|
+| humanoid, level | 6 and 16 | 2 and 6 | 4 and 11 |
+| humanoid, 5° up | 7 and 66 | 3 and 10 | 4 and 13 |
+| humanoid, 10° up, until it falls | 7 and 32 | 3 and 13 | 3 and 12 |
+| humanoid, in front of stairs of 10 cm, until it falls | 7 and 35 | 3 and 30 | 6 and 39 |
+| humanoid, plates of up to 2 cm | 7 and 24 | 5 and 17 | 5 and 14 |
+| humanoid, snow of 2 cm, until it falls | 7 and 20 | 7 and 19 | 6 and 14 |
+| four legs, 10° up | 4 and 20 | 2 and 17 | 3 and 12 |
+
+On stairs, a safe place can be closer to an edge than the circle of a foot allows, by about a cell. For the humanoid, that was at most 4 cm of its 10 cm, except in less than 1 of 100 places.
+
+**Filter what your camera sees in the air.** Near edges, depth cameras mix what is near and far. The map ignores single points like that where it also sees the ground. But where nobody sees the ground, just
+in front of the feet, some of many agree by chance, and it believes them.
+
+`Walk::step_on` takes the map, but in the examples, nobody gives it one yet.
+
 ## One interface for all robots
 
 This crate knows no robot. It and whatever moves the joints only have to agree on this:
@@ -234,6 +260,12 @@ In `f32`, on an emulated Cortex-M4F at 168 MHz. A real chip is a bit slower, bec
 | both together, typically and at most | | 2.0 and 4.0 |
 | `Sense::step`, with two and with four feet on the ground | | 0.6 and 1.0 |
 | `Touch::step` | | 0.3 |
+| `HeightMap::see`, for 100 points with their way from the camera to the room | | 0.46 |
+| `HeightMap::go`, `spot` | | 0.01, 0.03 |
+| `HeightMap::safe`, if the place is good and at most (0.2 m around) | | 0.05 and 1.7 |
+| `HeightMap::feel`, once for each step of a foot | | 1.1 |
+
+`HeightMap` is for 64 x 64 cells there, which take 49 KB.
 
 The humanoid with 29 joints is too much for that chip: `Walk`, `Limbs` and `WholeBody` take 16 ms typically and 20 ms at most, `Sense` 1.1 to 1.8 ms and `Touch` 1.5 ms. `Limbs` alone is 2.9 ms
 of that, for 90 pairs. On a PC, `Limbs` and `WholeBody` need 0.09 to 0.13 ms for it, so the computer of a real one has time to spare.
@@ -272,5 +304,8 @@ For `WholeBody`, `MuJoCo` provides the numbers of 50 random robots on up to four
 
 For `Sense`, there is a robot whose motion is known exactly. Without noise, it finds that motion to a few mm and mm/s. With noise, its errors are about as large as it says
 (10.4 instead of 9 for the usual measure, NEES, over 20 runs). The rest comes from the gyroscope, which tells the mean over the last step and so is half a step late.
+
+For `HeightMap`, numpy and scipy work out the same in other ways: many readings of a cell as one problem of least squares, what a foot tells as a normal distribution of all cells, and the plane
+below a foot (`py/map_reference.py`). They agree to 1e-7 m or better.
 
 The numbers of the G1 come from `MuJoCo` Menagerie. Its forces, its center of mass and its feet are the same as those of the original there, to 1e-5 N m and 1e-8 m (`py/g1_links.py`).
