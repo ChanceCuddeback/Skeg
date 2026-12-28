@@ -16,7 +16,7 @@ mod walk;
 mod whole_body;
 
 pub use dynamics::Response;
-pub use floating::{Base, Floating, FloatingResponse, State, Whole, WholeMass};
+pub use floating::{Base, Floating, FloatingResponse, Held, Hold, State, Whole, WholeMass};
 pub use follow::{Follow, Wanted};
 pub use limbs::{Limb, Limbs, Near};
 pub use link::{BadTree, Joint, Link};

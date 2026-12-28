@@ -8,7 +8,8 @@ use skeg::{
 
 use crate::{
     Joint, Joints, Tree,
-    small::{out, product},
+    dynamics::Load,
+    small::{back, cross, out, product},
 };
 
 /// Where a link is, in the axes of the base.
@@ -120,28 +121,28 @@ impl<S: Real, const N: usize> Tree<S, N> {
     }
 
     /// Where a point of a link is, how fast it moves, and how that changes, all in the axes of the base.
-    pub(crate) fn speeding_point(
+    pub(crate) fn speeding_point<T: Number<S>>(
         &self,
-        positions: &SVector<S, N>,
-        speeds: &SVector<S, N>,
-        accelerations: &SVector<S, N>,
+        positions: &SVector<T, N>,
+        speeds: &SVector<T, N>,
+        accelerations: &SVector<T, N>,
         link: usize,
         at: &Vector3<S>,
-    ) -> [Vector3<S>; 3] {
-        let start = [*at, Vector3::zeros(), Vector3::zeros()];
+    ) -> [Vector3<T>; 3] {
+        let start = [at.map(Into::into), Vector3::zeros(), Vector3::zeros()];
         self.down_from(link).fold(start, |point, i| {
             let link = &self.links[i];
-            let frame = link.frame::<S>(positions[i]);
-            let along = |x: S| Vector3::new(S::zero(), S::zero(), x);
+            let frame = link.frame(positions[i]);
+            let along = |x: T| Vector3::new(T::zero(), T::zero(), x);
             let (speed, change) = (along(speeds[i]), along(accelerations[i]));
             let [place, speed, change] = match link.joint {
                 Joint::Hinge => carried(&point, &speed, &change),
                 Joint::Slider => [point[0], point[1] + speed, point[2] + change],
             };
             [
-                frame.turn * place + frame.place,
-                frame.turn * speed,
-                frame.turn * change,
+                out(&frame.turn, &place) + frame.place,
+                out(&frame.turn, &speed),
+                out(&frame.turn, &change),
             ]
         })
     }
@@ -185,6 +186,33 @@ impl<S: Real, const N: usize> Tree<S, N> {
             jacobian.fixed_view_mut::<3, 1>(3, i).copy_from(&turning);
         }
         jacobian
+    }
+
+    /// What a force at a point of a link does to the joints, and what the base has to bear of it. The force is in the axes of the base.
+    pub(crate) fn pushed<T: Number<S>>(
+        &self,
+        positions: &SVector<T, N>,
+        link: usize,
+        at: &Vector3<S>,
+        force: &Vector3<T>,
+    ) -> (SVector<T, N>, Load<T>) {
+        // First, how the link sees the force.
+        let mut turn = Matrix3::<T>::identity();
+        for i in self.down_from(link) {
+            turn = product(&self.links[i].frame(positions[i]).turn, &turn);
+        }
+        let force = back(&turn, force);
+        let mut load = Load {
+            force,
+            moment: cross(&at.map(Into::into), &force),
+        };
+        // Then each joint takes its part, down to the base.
+        let mut joints = SVector::zeros();
+        for i in self.down_from(link) {
+            joints[i] = load.along(self.links[i].joint);
+            load = load.seen_from_parent(&self.links[i].frame(positions[i]));
+        }
+        (joints, load)
     }
 
     /// Where a point of a link is, and how fast it moves for each joint, in the axes of the base. It only looks at the joints that hold the link.
@@ -252,17 +280,17 @@ impl<S: Real, const N: usize> Tree<S, N> {
 }
 
 /// Where a point is, how it moves and how that changes, if all of that happens on something that turns at this speed, which changes like that.
-pub(crate) fn carried<S: Real>(
-    [place, speed, acceleration]: &[Vector3<S>; 3],
-    turning: &Vector3<S>,
-    change: &Vector3<S>,
-) -> [Vector3<S>; 3] {
-    let around = turning.cross(place);
+pub(crate) fn carried<S: Real, T: Number<S>>(
+    [place, speed, acceleration]: &[Vector3<T>; 3],
+    turning: &Vector3<T>,
+    change: &Vector3<T>,
+) -> [Vector3<T>; 3] {
+    let around = cross(turning, place);
     // What moves outwards on something that turns gets faster twice: it comes to where all is faster, and its direction turns.
-    let sideways = turning.cross(&(speed + speed + around));
+    let sideways = cross(turning, &(speed + speed + around));
     [
         *place,
         speed + around,
-        acceleration + change.cross(place) + sideways,
+        acceleration + cross(change, place) + sideways,
     ]
 }
