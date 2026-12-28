@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use skeg::nalgebra::{Matrix3, Rotation3, SMatrix, SVector, Vector3};
+use skeg::nalgebra::{Dim, Matrix, Matrix3, RawStorage, Rotation3, SMatrix, SVector, Vector3};
 use skeg_body::{Joint, Link};
 
 /// The answers by name, one row of numbers for each.
@@ -24,6 +24,21 @@ impl Answers {
         let values = &self.0[name];
         let size = values.len() / cases;
         &values[case * size..(case + 1) * size]
+    }
+}
+
+/// The largest number, no matter which sign, and infinity if one of them is not a number. `amax` and `f64::max` would pass over that.
+pub trait Largest {
+    fn largest(&self) -> f64;
+}
+
+impl<R: Dim, C: Dim, M: RawStorage<f64, R, C>> Largest for Matrix<f64, R, C, M> {
+    fn largest(&self) -> f64 {
+        if self.iter().all(|x| x.is_finite()) {
+            self.amax()
+        } else {
+            f64::INFINITY
+        }
     }
 }
 

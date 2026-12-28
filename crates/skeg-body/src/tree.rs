@@ -46,6 +46,11 @@ impl<S: Real, const N: usize> Tree<S, N> {
         self
     }
 
+    /// Where things fall, in the axes of the base, in m/s².
+    pub const fn gravity(&self) -> &Vector3<S> {
+        &self.gravity
+    }
+
     /// Its links.
     pub const fn links(&self) -> &[Link<S>; N] {
         &self.links

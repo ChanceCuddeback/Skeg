@@ -3,7 +3,7 @@
 #[path = "../../skeg-body/tests/common/mod.rs"]
 mod common;
 
-use common::{Answers, matrix, vector};
+use common::{Answers, Largest, matrix, vector};
 use skeg::{
     Controller, Elapsed,
     nalgebra::{Matrix3, SVector, Vector3},
@@ -53,11 +53,11 @@ fn a_ur5e_needs_the_same_torques_as_in_drake() {
     let (mut fine, mut rough) = (0.0_f64, 0.0_f64);
     each(|Case { tree, q, v, a }, drake| {
         let right = vector::<6>(&drake("torques"));
-        fine = fine.max((tree.torques(q, v, a) - right).amax());
+        fine = fine.max((tree.torques(q, v, a) - right).largest());
         let ours = tree
             .cast::<f32>()
             .torques(&q.cast::<f32>(), &v.cast(), &a.cast());
-        rough = rough.max((ours.cast::<f64>() - right).amax());
+        rough = rough.max((ours.cast::<f64>() - right).largest());
     });
     println!("off by {fine:.1e} N m in f64 and {rough:.1e} N m in f32");
     assert!(fine < 1e-9 && rough < 1e-4, "{fine} {rough}");
@@ -67,7 +67,7 @@ fn a_ur5e_needs_the_same_torques_as_in_drake() {
 fn an_arm_that_is_stretched_out_is_heavy() {
     let right = SVector::from([0.0, -59.756, -18.439, 0.0, 0.0, 0.0]);
     let ours = arm().holding(&SVector::<f64, 6>::zeros());
-    assert!((ours - right).amax() < 1e-3, "{ours}");
+    assert!((ours - right).largest() < 1e-3, "{ours}");
 }
 
 #[test]
@@ -75,13 +75,13 @@ fn a_ur5e_weighs_the_same_as_in_drake() {
     let mut worst = [0.0_f64; 3];
     each(|Case { tree, q, v, a }, drake| {
         let right = matrix::<6, 6>(&drake("mass"));
-        worst[0] = worst[0].max((tree.mass(q) - right).amax());
+        worst[0] = worst[0].max((tree.mass(q) - right).largest());
         let torques = vector::<6>(&drake("torques"));
-        worst[1] = worst[1].max((tree.accelerations(q, v, &torques) - a).amax());
+        worst[1] = worst[1].max((tree.accelerations(q, v, &torques) - a).largest());
         let rough = tree
             .cast::<f32>()
             .accelerations(&q.cast::<f32>(), &v.cast(), &torques.cast());
-        worst[2] = worst[2].max((rough.cast::<f64>() - a).amax());
+        worst[2] = worst[2].max((rough.cast::<f64>() - a).largest());
     });
     println!("mass, accelerations and those in f32 are off by {worst:?}");
     assert!(
@@ -95,10 +95,10 @@ fn a_ur5e_is_where_drake_says() {
     const POINT: Vector3<f64> = Vector3::new(0.1, -0.05, 0.2);
     each(|Case { tree, q, v, .. }, drake| {
         let off = [
-            (tree.point(q, 5, &POINT) - vector::<3>(&drake("point"))).amax(),
-            (tree.jacobian(q, 5, &POINT) - matrix::<6, 6>(&drake("jacobian"))).amax(),
-            (tree.center_of_mass(q) - vector::<3>(&drake("center"))).amax(),
-            (SVector::from(tree.energy(q, v)) - vector::<2>(&drake("energy"))).amax(),
+            (tree.point(q, 5, &POINT) - vector::<3>(&drake("point"))).largest(),
+            (tree.jacobian(q, 5, &POINT) - matrix::<6, 6>(&drake("jacobian"))).largest(),
+            (tree.center_of_mass(q) - vector::<3>(&drake("center"))).largest(),
+            (SVector::from(tree.energy(q, v)) - vector::<2>(&drake("energy"))).largest(),
         ];
         assert!(off.iter().all(|off| *off < 1e-9), "{off:?}");
     });
@@ -115,7 +115,7 @@ fn the_tool_of_a_ur5e_is_where_the_maker_says() {
         (upright, [0.0, -0.2329, 1.0794]),
     ] {
         let place = arm.point(&q, 5, &Vector3::<f64>::zeros());
-        assert!((place - Vector3::from(right)).amax() < 1e-9, "{place}");
+        assert!((place - Vector3::from(right)).largest() < 1e-9, "{place}");
     }
 }
 
@@ -142,7 +142,7 @@ fn an_arm_that_swings_freely_keeps_its_energy() {
         };
         state = rk4(rates, &state, 0.0005);
         worst = worst.max((energy(&state) - start).abs());
-        fastest = fastest.max(state.fixed_rows::<6>(6).amax());
+        fastest = fastest.max(state.fixed_rows::<6>(6).largest());
     }
     println!("off by {worst:.1e} J, up to {fastest:.0} rad/s");
     assert!(worst < 1e-5 && fastest > 10.0, "{worst}");
@@ -175,7 +175,7 @@ fn follow(robot: Robot) -> f64 {
     let mut worst = 0.0_f64;
     for k in 0..2500 {
         let wanted = path(f64::from(k) * 0.002);
-        worst = worst.max((wanted.positions - q).amax());
+        worst = worst.max((wanted.positions - q).largest());
         let joints = Joints {
             positions: q.cast::<f32>(),
             speeds: v.cast(),
@@ -252,9 +252,12 @@ fn too_much_is_cut_off_with_gravity_counted() {
     let wanted = SVector::from([0.0, 200.0, -10.0, 0.0, 0.0, -30.0]);
     let command = ur.command(&still, &wanted).unwrap();
     let reached = SVector::from([0.0, 150.0, -10.0, 0.0, 0.0, -28.0]);
-    assert!((command.reached - reached).amax() < 1e-12, "{command:?}");
+    assert!((command.reached - reached).largest() < 1e-12, "{command:?}");
     let sent = SVector::from([0.0, 150.0 + 59.756, -10.0 + 18.439, 0.0, 0.0, -28.0]);
-    assert!((command.direct_torque - sent).amax() < 1e-3, "{command:?}");
+    assert!(
+        (command.direct_torque - sent).largest() < 1e-3,
+        "{command:?}"
+    );
 }
 
 #[test]
@@ -271,5 +274,5 @@ fn nonsense_is_not_sent() {
 #[test]
 fn base_is_turned() {
     let place = Ur::in_base(&Vector3::new(-0.8172, -0.2329, 0.0628));
-    assert!((place - Vector3::new(0.8172, 0.2329, 0.0628)).amax() < 1e-15);
+    assert!((place - Vector3::new(0.8172, 0.2329, 0.0628)).largest() < 1e-15);
 }

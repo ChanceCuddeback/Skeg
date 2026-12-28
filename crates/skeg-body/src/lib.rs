@@ -2,13 +2,17 @@
 #![no_std]
 
 mod dynamics;
+mod floating;
 mod follow;
 mod link;
 mod places;
+mod pose;
 mod small;
 mod tree;
 
 pub use dynamics::Response;
+pub use floating::{Base, Floating, FloatingResponse, State, Whole, WholeMass};
 pub use follow::{Follow, Wanted};
 pub use link::{BadTree, Joint, Link};
+pub use pose::Pose;
 pub use tree::{Joints, Tree};

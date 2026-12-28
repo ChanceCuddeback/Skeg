@@ -44,12 +44,58 @@ impl<S: Real> Link<S> {
 
 /// How a link moves, in its own axes.
 #[derive(Clone, Copy)]
-struct Motion<T> {
+pub(crate) struct Motion<T> {
     /// How fast it turns, and how fast that changes.
-    turning: Vector3<T>,
-    turning_change: Vector3<T>,
+    pub turning: Vector3<T>,
+    pub turning_change: Vector3<T>,
     /// The acceleration of its joint. Gravity counts as one upwards.
-    acceleration: Vector3<T>,
+    pub acceleration: Vector3<T>,
+}
+
+/// A force, and a moment about the joint, in the axes of a link.
+#[derive(Clone, Copy)]
+pub(crate) struct Load<T> {
+    pub force: Vector3<T>,
+    pub moment: Vector3<T>,
+}
+
+impl<T> Load<T> {
+    /// What a body needs to move like this.
+    pub(crate) fn of<S: Real>(
+        (mass, center, inertia): (S, &Vector3<S>, &Matrix3<S>),
+        motion: &Motion<T>,
+    ) -> Self
+    where
+        T: Number<S>,
+    {
+        let center = center.map(Into::into);
+        let force = at(motion, &center).map(|a| a * mass);
+        let moment = fixed(inertia, &motion.turning_change)
+            + cross(&motion.turning, &fixed(inertia, &motion.turning))
+            + cross(&center, &force);
+        Self { force, moment }
+    }
+
+    /// The same for the parent.
+    fn seen_from_parent<S: Real>(&self, frame: &Frame<T>) -> Self
+    where
+        T: Number<S>,
+    {
+        let force = out(&frame.turn, &self.force);
+        let moment = out(&frame.turn, &self.moment) + cross(&frame.place, &force);
+        Self { force, moment }
+    }
+
+    /// What of it a joint has to bear itself.
+    fn along(&self, joint: Joint) -> T
+    where
+        T: Copy,
+    {
+        match joint {
+            Joint::Hinge => self.moment[2],
+            Joint::Slider => self.force[2],
+        }
+    }
 }
 
 impl<S: Real, const N: usize> Tree<S, N> {
@@ -63,48 +109,57 @@ impl<S: Real, const N: usize> Tree<S, N> {
         speeds: &SVector<T, N>,
         accelerations: &SVector<T, N>,
     ) -> SVector<T, N> {
-        let nothing = Vector3::<T>::zeros();
-        // Seen from the ground, everything that is held up accelerates upwards.
-        let base = Motion {
-            turning: nothing,
-            turning_change: nothing,
+        let ground = Motion {
+            turning: Vector3::zeros(),
+            turning_change: Vector3::zeros(),
+            // Seen from the ground, everything that is held up accelerates upwards.
             acceleration: self.gravity.map(|g| (-g).into()),
         };
-        let mut motions = [base; N];
+        self.sweep(&ground, positions, speeds, accelerations).0
+    }
+
+    /// The same for a base that moves, and what that base has to bear of it.
+    pub(crate) fn sweep<T: Number<S>>(
+        &self,
+        base: &Motion<T>,
+        positions: &SVector<T, N>,
+        speeds: &SVector<T, N>,
+        accelerations: &SVector<T, N>,
+    ) -> (SVector<T, N>, Load<T>) {
+        let nothing = Vector3::<T>::zeros();
+        let mut motions = [*base; N];
         let mut frames = [Frame {
             turn: Matrix3::zeros(),
             place: nothing,
         }; N];
-        // What each link needs from its joint: a force, and a moment about the joint.
-        let mut needs = [(nothing, nothing); N];
+        let mut on_base = Load {
+            force: nothing,
+            moment: nothing,
+        };
+        // What each link needs from its joint.
+        let mut needs = [on_base; N];
 
         // From the base to the tips: how everything moves.
         for (i, link) in self.links.iter().enumerate() {
             let frame = link.frame(positions[i]);
-            let before = link.parent.map_or(base, |parent| motions[parent]);
+            let before = link.parent.map_or(*base, |parent| motions[parent]);
             let motion = moved(link.joint, &frame, &before, speeds[i], accelerations[i]);
-            let center = link.center.map(Into::into);
-            let turning_moment = fixed(&link.inertia, &motion.turning);
-            let force = at(&motion, &center).map(|a| a * link.mass);
-            let moment = fixed(&link.inertia, &motion.turning_change)
-                + cross(&motion.turning, &turning_moment)
-                + cross(&center, &force);
-            (motions[i], frames[i], needs[i]) = (motion, frame, (force, moment));
+            let need = Load::of((link.mass, &link.center, &link.inertia), &motion);
+            (motions[i], frames[i], needs[i]) = (motion, frame, need);
         }
 
         // And back: each joint carries all that comes after it.
         let mut torques = SVector::zeros();
         for (i, link) in self.links.iter().enumerate().rev() {
-            let (force, moment) = needs[i];
-            torques[i] = along(link.joint, &force, &moment) + accelerations[i] * link.rotor;
-            if let Some(parent) = link.parent {
-                let Frame { turn, place } = &frames[i];
-                let force = out(turn, &force);
-                needs[parent].0 += force;
-                needs[parent].1 += out(turn, &moment) + cross(place, &force);
-            }
+            torques[i] = needs[i].along(link.joint) + accelerations[i] * link.rotor;
+            let need = needs[i].seen_from_parent(&frames[i]);
+            let before = link
+                .parent
+                .map_or(&mut on_base, |parent| &mut needs[parent]);
+            before.force += need.force;
+            before.moment += need.moment;
         }
-        torques
+        (torques, on_base)
     }
 
     /// What the joints have to do to hold the robot still against gravity. A part of [`torques`](Self::torques).
@@ -115,39 +170,41 @@ impl<S: Real, const N: usize> Tree<S, N> {
     /// How heavy the robot is for its joints: the torques for accelerations `a` are `mass * a`, and some more that does not depend on `a`.
     /// Symmetric. (The mass matrix, by the composite rigid body algorithm.)
     pub fn mass<T: Number<S>>(&self, positions: &SVector<T, N>) -> SMatrix<T, N, N> {
+        self.compose(positions, |_, _, _| ())
+    }
+
+    /// The same, and shows what comes down to the base: for each joint, what it takes there to accelerate it by 1. If a joint is on the base
+    /// itself, also everything that hangs on that joint as one body, and where that is.
+    pub(crate) fn compose<T: Number<S>>(
+        &self,
+        positions: &SVector<T, N>,
+        mut show: impl FnMut(usize, &Load<T>, Option<(&Body<S, T>, &Frame<T>)>),
+    ) -> SMatrix<T, N, N> {
         let mut frames = [Frame {
             turn: Matrix3::zeros(),
             place: Vector3::zeros(),
         }; N];
-        let mut bodies = [Body {
-            mass: S::zero(),
-            moment: Vector3::zeros(),
-            inertia: Matrix3::zeros(),
-        }; N];
+        let mut bodies = [Body::nothing(); N];
         for (i, link) in self.links.iter().enumerate() {
             frames[i] = link.frame(positions[i]);
-            bodies[i] = Body {
-                mass: link.mass,
-                moment: link.center.map(|x| (x * link.mass).into()),
-                inertia: (link.inertia + link::moved(link.mass, &link.center)).map(Into::into),
-            };
+            bodies[i] = Body::of(link.mass, &link.center, &link.inertia);
         }
         let mut mass = SMatrix::zeros();
         for (i, link) in self.links.iter().enumerate().rev() {
             // Everything from this joint on is one body now. What does it take to accelerate that by 1?
             let body = bodies[i];
-            let (mut force, mut moment) = body.needs(link.joint);
-            mass[(i, i)] = along(link.joint, &force, &moment) + link.rotor;
+            let mut load = body.needs(link.joint);
+            mass[(i, i)] = load.along(link.joint) + link.rotor;
             // Each joint before has to bear that.
             let mut child = i;
             while let Some(parent) = self.links[child].parent {
-                let Frame { turn, place } = &frames[child];
-                force = out(turn, &force);
-                moment = out(turn, &moment) + cross(place, &force);
-                let share = along(self.links[parent].joint, &force, &moment);
+                load = load.seen_from_parent(&frames[child]);
+                let share = load.along(self.links[parent].joint);
                 (mass[(parent, i)], mass[(i, parent)]) = (share, share);
                 child = parent;
             }
+            let on_base = link.parent.is_none().then_some((&body, &frames[i]));
+            show(i, &load.seen_from_parent(&frames[child]), on_base);
             if let Some(parent) = link.parent {
                 bodies[parent].add(&body, &frames[i]);
             }
@@ -199,31 +256,47 @@ impl<S: Real, const N: usize> Response<S, N> {
 
 /// Some links that do not move compared to each other, about the joint of the first one.
 #[derive(Clone, Copy)]
-struct Body<S, T> {
-    mass: S,
+pub(crate) struct Body<S, T> {
+    pub mass: S,
     /// The mass times its center.
-    moment: Vector3<T>,
-    inertia: Matrix3<T>,
+    pub moment: Vector3<T>,
+    pub inertia: Matrix3<T>,
 }
 
 impl<S: Real, T: Number<S>> Body<S, T> {
+    fn nothing() -> Self {
+        Self {
+            mass: S::zero(),
+            moment: Vector3::zeros(),
+            inertia: Matrix3::zeros(),
+        }
+    }
+
+    pub(crate) fn of(mass: S, center: &Vector3<S>, inertia: &Matrix3<S>) -> Self {
+        Self {
+            mass,
+            moment: center.map(|x| (x * mass).into()),
+            inertia: (inertia + link::moved(mass, center)).map(Into::into),
+        }
+    }
+
     /// The force and the moment that accelerate it by 1 along or about its z axis.
-    fn needs(&self, joint: Joint) -> (Vector3<T>, Vector3<T>) {
-        let [x, y, _] = self.moment.into();
+    fn needs(&self, joint: Joint) -> Load<T> {
+        let ([x, y, _], zero) = (self.moment.into(), T::zero());
         match joint {
-            Joint::Hinge => (
-                Vector3::new(-y, x, T::zero()),
-                self.inertia.column(2).into_owned(),
-            ),
-            Joint::Slider => (
-                Vector3::new(T::zero(), T::zero(), self.mass.into()),
-                Vector3::new(y, -x, T::zero()),
-            ),
+            Joint::Hinge => Load {
+                force: Vector3::new(-y, x, zero),
+                moment: self.inertia.column(2).into_owned(),
+            },
+            Joint::Slider => Load {
+                force: Vector3::new(zero, zero, self.mass.into()),
+                moment: Vector3::new(y, -x, zero),
+            },
         }
     }
 
     /// Takes in a body with these axes.
-    fn add(&mut self, other: &Self, frame: &Frame<T>) {
+    pub(crate) fn add(&mut self, other: &Self, frame: &Frame<T>) {
         let Frame { turn, place } = frame;
         let moment = out(turn, &other.moment);
         let mass = other.mass;
@@ -240,14 +313,6 @@ impl<S: Real, T: Number<S>> Body<S, T> {
         }
         self.moment += moment + place.map(|x| x * mass);
         self.mass += mass;
-    }
-}
-
-/// What of a force and a moment a joint has to bear itself.
-fn along<T: Copy>(joint: Joint, force: &Vector3<T>, moment: &Vector3<T>) -> T {
-    match joint {
-        Joint::Hinge => moment[2],
-        Joint::Slider => force[2],
     }
 }
 

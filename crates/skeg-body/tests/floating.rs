@@ -1,0 +1,328 @@
+//! Robots whose base is free, against Drake, and in free fall.
+
+mod common;
+
+use common::{Answers, Largest, link, matrix, vector};
+use skeg::{
+    manifold::Manifold,
+    nalgebra::{Matrix3, Quaternion, SMatrix, SVector, UnitQuaternion, Vector3},
+    optimize::Slope,
+};
+use skeg_body::{BadTree, Base, Floating, Pose, State, Whole};
+
+const CASES: usize = 25;
+const POINT: Vector3<f64> = Vector3::new(0.1, -0.05, 0.2);
+
+struct Case<const N: usize> {
+    robot: Floating<f64, N>,
+    state: State<f64, N>,
+    accelerations: Whole<f64, N>,
+}
+
+/// The base, first how it moves and then how it turns, and then the joints.
+fn whole<const N: usize>(x: &[f64]) -> Whole<f64, N> {
+    Whole {
+        moving: vector(&x[0..3]),
+        turning: vector(&x[3..6]),
+        joints: vector(&x[6..]),
+    }
+}
+
+/// How far two are apart at most.
+fn off<const N: usize>(a: &Whole<f64, N>, b: &Whole<f64, N>) -> f64 {
+    let base = (a.moving - b.moving)
+        .largest()
+        .max((a.turning - b.turning).largest());
+    base.max((a.joints - b.joints).largest())
+}
+
+fn each<const N: usize>(mut check: impl FnMut(&Case<N>, &dyn Fn(&str) -> Vec<f64>)) {
+    let answers = Answers::read(include_str!("reference/floating.txt"));
+    for case in 0..CASES {
+        let get = |name: &str| answers.case(&format!("{N}.{name}"), case, CASES).to_vec();
+        let (links, x) = (get("links"), get("base"));
+        let base = Base {
+            mass: x[0],
+            center: vector(&x[1..4]),
+            inertia: Matrix3::new(x[4], x[5], x[6], x[5], x[7], x[8], x[6], x[8], x[9]),
+        };
+        let links = core::array::from_fn(|i| link(&links[25 * i..25 * (i + 1)]));
+        let gravity = vector::<3>(&get("gravity"));
+        let robot = Floating::new(base, links).unwrap().with_gravity(gravity);
+        let turn = get("turn");
+        let turn = Quaternion::new(turn[0], turn[1], turn[2], turn[3]);
+        let state = State {
+            pose: Pose {
+                place: vector(&get("place")),
+                turn: UnitQuaternion::from_quaternion(turn),
+            },
+            positions: vector(&get("q")),
+            speeds: whole(&get("v")),
+        };
+        let accelerations = whole(&get("a"));
+        check(
+            &Case {
+                robot,
+                state,
+                accelerations,
+            },
+            &get,
+        );
+    }
+}
+
+/// How far everything is off, compared to the largest number of each kind.
+fn compare<const N: usize, const D: usize>() -> [f64; 8] {
+    let mut worst = [0.0_f64; 8];
+    each::<N>(|case, drake| {
+        let Case {
+            robot,
+            state,
+            accelerations,
+        } = case;
+        let right = whole::<N>(&drake("forces"));
+        let size = right
+            .moving
+            .largest()
+            .max(right.turning.largest())
+            .max(right.joints.largest());
+        let forces = robot.forces(state, accelerations);
+
+        let mass = robot.mass(state);
+        let right_mass = matrix::<D, D>(&drake("mass"));
+        let ours = SMatrix::<f64, D, D>::from_fn(|i, j| match (i < 6, j < 6) {
+            (true, true) => mass.base[(i, j)],
+            (true, false) => mass.coupling[(i, j - 6)],
+            (false, true) => mass.coupling[(j, i - 6)],
+            (false, false) => mass.joints[(i - 6, j - 6)],
+        });
+
+        let (last, place) = (Some(N - 1), vector::<3>(&drake("point")));
+        let right_jacobian = matrix::<6, D>(&drake("jacobian"));
+        let (base, joints) = robot.jacobian(state, last, &POINT);
+        let jacobian = SMatrix::<f64, 6, D>::from_fn(|i, j| {
+            if j < 6 {
+                base[(i, j)]
+            } else {
+                joints[(i, j - 6)]
+            }
+        });
+        let v = SVector::<f64, D>::from_column_slice(&drake("v"));
+        let (there, speed) = robot.moving_point(state, last, &POINT);
+        let momentum = vector::<6>(&drake("momentum"));
+        let [moving, turning] = robot.momentum(state);
+        let numbers = [
+            off(&forces, &right) / size,
+            (ours - right_mass).largest() / right_mass.largest(),
+            off(&robot.accelerations(state, &right), accelerations) / 10.0,
+            (robot.point(state, last, &POINT) - place)
+                .largest()
+                .max((there - place).largest()),
+            (jacobian - right_jacobian)
+                .largest()
+                .max((speed - (right_jacobian * v).fixed_rows::<3>(0)).largest()),
+            (robot.center_of_mass(state) - vector::<3>(&drake("center"))).largest(),
+            (moving - momentum.fixed_rows::<3>(0))
+                .largest()
+                .max((turning - momentum.fixed_rows::<3>(3)).largest()),
+            (SVector::from(robot.energy(state)) - vector::<2>(&drake("energy"))).largest(),
+        ];
+        for (worst, off) in worst.iter_mut().zip(numbers) {
+            *worst = worst.max(off);
+        }
+    });
+    worst
+}
+
+#[test]
+fn free_trees_do_the_same_as_in_drake() {
+    let worst = [compare::<1, 7>(), compare::<3, 9>(), compare::<12, 18>()];
+    println!(
+        "forces, mass, accelerations, points, jacobians, centers, momenta and energies are off by {worst:?}"
+    );
+    assert!(worst.iter().flatten().all(|off| *off < 1e-9), "{worst:?}");
+}
+
+/// In `f32`, as on a chip.
+#[test]
+fn single_precision_is_enough() {
+    let mut worst = 0.0_f64;
+    each::<12>(|case, drake| {
+        let robot = case.robot.cast::<f32>();
+        let forces = whole::<12>(&drake("forces")).cast::<f32>();
+        let ours = robot.accelerations(&case.state.cast(), &forces);
+        worst = worst.max(off(&ours.cast(), &case.accelerations));
+    });
+    println!("accelerations of up to 10 are off by {worst:.1e}");
+    assert!(worst < 0.02, "{worst}");
+}
+
+/// Forces can carry slopes. They are the inverse of the mass, so slopes times mass is 1.
+#[test]
+fn a_response_carries_slopes() {
+    each::<3>(|case, drake| {
+        let forces = whole::<3>(&drake("forces"));
+        let numbers = SVector::<Slope<f64, 3>, 3>::from(Slope::inputs(forces.joints.into()));
+        let forces = Whole {
+            moving: forces.moving.map(Into::into),
+            turning: forces.turning.map(Into::into),
+            joints: numbers,
+        };
+        let response = case.robot.response(&case.state);
+        let ours = response.accelerations(&forces);
+        let mass = case.robot.mass(&case.state);
+        for j in 0..3 {
+            let base = SVector::<f64, 6>::from_fn(|i, _| {
+                if i < 3 {
+                    ours.moving[i].slopes[j]
+                } else {
+                    ours.turning[i - 3].slopes[j]
+                }
+            });
+            let joints = SVector::<f64, 3>::from_fn(|i, _| ours.joints[i].slopes[j]);
+            let zero = mass.base * base + mass.coupling * joints;
+            let one = mass.coupling.transpose() * base + mass.joints * joints;
+            assert!(zero.largest() < 1e-9 && (one - SVector::ith(j, 1.0)).largest() < 1e-9);
+        }
+    });
+}
+
+/// If the joints should move in a certain way and only some force acts on the base, how does the base answer?
+#[test]
+fn torques_for_wanted_joints_leave_the_base_alone() {
+    each::<12>(|case, _| {
+        let Case {
+            robot,
+            state,
+            accelerations,
+        } = case;
+        let push = [Vector3::new(1.0, -20.0, 30.0), Vector3::new(0.5, 0.1, -2.0)];
+        let (torques, base) = robot.torques(state, &accelerations.joints, &push);
+        let all = Whole {
+            moving: base[0],
+            turning: base[1],
+            joints: accelerations.joints,
+        };
+        let forces = robot.forces(state, &all);
+        let wanted = Whole {
+            moving: push[0],
+            turning: push[1],
+            joints: torques,
+        };
+        assert!(off(&forces, &wanted) < 1e-9, "{forces:?} {wanted:?}");
+    });
+}
+
+/// Nothing pushes in free fall. So the momentum changes only by gravity, whatever the joints do.
+#[test]
+fn nothing_in_free_fall_changes_the_momentum() {
+    each::<3>(|case, _| {
+        let robot = &case.robot;
+        let mut state = case.state;
+        let mass: f64 = robot.base().mass
+            + robot
+                .tree()
+                .links()
+                .iter()
+                .map(|link| link.mass)
+                .sum::<f64>();
+        let start = robot.momentum(&state);
+        let (dt, steps) = (1e-3, 1000);
+        for k in 0..steps {
+            let time = f64::from(k) * dt;
+            let forces = Whole {
+                moving: Vector3::zeros(),
+                turning: Vector3::zeros(),
+                joints: Vector3::new((9.0 * time).sin(), -0.5, (5.0 * time).cos()),
+            };
+            state = robot.step(&state, &forces, dt);
+        }
+        let end = robot.momentum(&state);
+        let fallen = robot.tree().gravity() * mass * dt * f64::from(steps);
+        let size = start[1].norm().max(1.0);
+        assert!(
+            (end[0] - start[0] - fallen).largest() < 1e-6 * mass,
+            "{end:?}"
+        );
+        assert!(
+            (end[1] - start[1]).largest() < 1e-6 * size,
+            "{end:?} {start:?}"
+        );
+        assert!((state.pose.turn.norm() - 1.0).abs() < 1e-12);
+    });
+}
+
+/// Without anybody at the joints, a robot in free fall keeps its energy.
+#[test]
+fn a_robot_that_falls_keeps_its_energy() {
+    each::<3>(|case, _| {
+        let robot = &case.robot;
+        let mut state = case.state;
+        let start: f64 = robot.energy(&state).iter().sum();
+        let size = robot.energy(&state)[0];
+        for _ in 0..1000 {
+            state = robot.step(&state, &Whole::zeros(), 1e-3);
+        }
+        let end: f64 = robot.energy(&state).iter().sum();
+        assert!((end - start).abs() < 1e-5 * size, "{start} {end} {size}");
+    });
+}
+
+/// The laws of a [`Manifold`], which filters rely on.
+#[test]
+fn a_pose_can_be_moved_by_steps() {
+    let mut random = Vec::new();
+    each::<12>(|case, _| random.push((case.state.pose, case.accelerations)));
+    for pair in random.windows(2) {
+        let ((x, _), (y, a)) = (pair[0], pair[1]);
+        let step = SVector::<f64, 6>::from_fn(|i, _| a.joints[i] * 0.1);
+        let small = |a: &Pose<f64>, b: &Pose<f64>| {
+            (a.place - b.place).largest().max(a.turn.angle_to(&b.turn))
+        };
+        assert!(small(&x.plus(&SVector::zeros()), &x) < 1e-12);
+        assert!(small(&x.plus(&y.minus(&x)), &y) < 1e-7);
+        assert!((x.plus(&step).minus(&x) - step).largest() < 1e-9);
+        // An error stays the same in the room.
+        let error = SVector::<f64, 6>::from_fn(|i, _| a.joints[i + 6] * 1e-7);
+        let left = x.plus(&error).plus(&step);
+        let right = x.plus(&step).plus(&(x.transport(&step) * error));
+        assert!((left.minus(&right)).largest() < 1e-11);
+        // And speeds in the terms of this crate are steps per second.
+        let speeds = whole::<0>(&step.as_slice()[..6]);
+        assert!(
+            small(
+                &x.plus(&(step * 1e-3)),
+                &x.moved(&speeds.moving, &speeds.turning, 1e-3)
+            ) < 1e-12
+        );
+    }
+}
+
+#[test]
+fn a_base_has_to_be_a_body() {
+    let base = Base {
+        mass: 1.0,
+        center: Vector3::zeros(),
+        inertia: Matrix3::identity(),
+    };
+    assert!(Floating::<f64, 0>::new(base, []).is_ok());
+    for (base, right) in [
+        (Base { mass: -1.0, ..base }, BadTree::Base),
+        (
+            Base {
+                mass: f64::NAN,
+                ..base
+            },
+            BadTree::Base,
+        ),
+        (
+            Base {
+                inertia: Matrix3::from_diagonal(&Vector3::new(1.0, 1.0, 3.0)),
+                ..base
+            },
+            BadTree::Base,
+        ),
+    ] {
+        assert_eq!(Floating::<f64, 0>::new(base, []).unwrap_err(), right);
+    }
+}

@@ -93,18 +93,22 @@ impl<S: Real> Link<S> {
         if self.mass < S::zero() || self.rotor < S::zero() {
             return Err(BadTree::Negative(i));
         }
-        // Data sheets are rounded, and so is `f32`.
-        let sizes = self.inertia.symmetric_eigenvalues();
-        let small = self.inertia.amax() * real(1e-6);
-        let is_symmetric = (self.inertia - self.inertia.transpose()).amax() <= small;
-        // Mass that is far from one axis is far from at least one of the others. (The triangle inequality.)
-        let is_of_a_body = sizes.min() >= -small && sizes.sum() >= sizes.max() * real(2.0) - small;
-        if is_symmetric && is_of_a_body {
+        if is_of_a_body(&self.inertia) {
             Ok(())
         } else {
             Err(BadTree::Inertia(i))
         }
     }
+}
+
+/// Whether there can be a body with this inertia.
+pub(crate) fn is_of_a_body<S: Real>(inertia: &Matrix3<S>) -> bool {
+    // Data sheets are rounded, and so is `f32`.
+    let small = inertia.amax() * real(1e-6);
+    let is_symmetric = (inertia - inertia.transpose()).amax() <= small;
+    // Mass that is far from one axis is far from at least one of the others. (The triangle inequality.)
+    let sizes = inertia.symmetric_eigenvalues();
+    is_symmetric && sizes.min() >= -small && sizes.sum() >= sizes.max() * real(2.0) - small
 }
 
 /// What a mass adds to an inertia if its center is this far away. (The parallel axis theorem.)
@@ -128,6 +132,9 @@ pub enum BadTree {
     /// It is not symmetric, or it says that there is mass that is far from one axis, but close to both others.
     #[error("no body has the inertia of link {0}")]
     Inertia(usize),
+    /// Something of that is wrong with the free base.
+    #[error("no body has the mass and the inertia of the base")]
+    Base,
 }
 
 #[cfg(test)]
