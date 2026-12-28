@@ -38,10 +38,13 @@ fn check<const M: usize, const K: usize, const C: usize>(
 }
 
 /// The largest error in `f64` and in `f32`, and the most limits and rounds.
-fn random<const M: usize, const K: usize, const C: usize>(seed: u64) -> (f64, f64, usize, u32) {
+fn random<const M: usize, const K: usize, const C: usize>(
+    seed: u64,
+    cases: usize,
+) -> (f64, f64, usize, u32) {
     let mut noise = Rng(seed);
     let (mut fine, mut rough, mut most, mut rounds) = (0.0_f64, 0.0_f64, 0, 0);
-    for case in 0..300 {
+    for case in 0..cases {
         let mut limited = SMatrix::<f64, M, C>::from_fn(|_, _| noise.normal());
         // Something that keeps all limits, so that there is an answer.
         let inside = SVector::<f64, M>::from_fn(|_, _| noise.normal());
@@ -59,6 +62,16 @@ fn random<const M: usize, const K: usize, const C: usize>(seed: u64) -> (f64, f6
                 limited.set_column(3, &(a + b));
                 (room[2], room[3]) = (room[0], room[0] + room[1]);
             }
+            // Some limits are only about the last numbers, and some only about a few in the middle.
+            3 => (0..C).for_each(|i| limited.column_mut(i).rows_mut(0, i % M).fill(0.0)),
+            4 => (0..C).filter(|i| i % 3 > 0).for_each(|i| {
+                let first = M / 2 + i % (M / 2);
+                limited.column_mut(i).rows_mut(0, first).fill(0.0);
+                limited
+                    .column_mut(i)
+                    .rows_mut(first + 1, M - first - 1)
+                    .fill(0.0);
+            }),
             _ => {}
         }
         let middle = limited.tr_mul(&inside);
@@ -116,9 +129,9 @@ fn random<const M: usize, const K: usize, const C: usize>(seed: u64) -> (f64, f6
 #[test]
 fn random_answers_are_the_best_ones() {
     for (fine, rough, most, rounds) in [
-        random::<4, 3, 6>(1),
-        random::<12, 8, 20>(2),
-        random::<24, 18, 32>(3),
+        random::<4, 3, 6>(1, 3000),
+        random::<12, 8, 20>(2, 500),
+        random::<24, 18, 32>(3, 300),
     ] {
         println!(
             "off by {fine:.1e}, and in f32 by {rough:.1e}, with up to {most} limits in {rounds} rounds"
