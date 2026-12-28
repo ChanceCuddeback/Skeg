@@ -55,13 +55,14 @@ fn balanced<const N: usize, const U: usize, const K: usize, const C: usize>() ->
         });
         let motors = vector::<N>(&right("motors"));
         let weights = Weights {
-            moving: 1.0,
+            moving: Vector3::new(1.0, 0.8, 3.0),
             turning: 0.5,
             joints: 0.1,
             feet: 5.0,
         };
-        let control =
-            WholeBody::<f64, N, 4, U, K, C>::new(case.robot, feet, motors).with_weights(weights);
+        let control = WholeBody::<f64, N, 4, U, K, C>::new(case.robot, feet, motors)
+            .with_weights(weights)
+            .with_ends(vector(&right("low")), vector(&right("high")));
         let mut state = case.state;
         state.speeds = Whole {
             moving: state.speeds.moving * 0.3,
@@ -115,8 +116,11 @@ fn balanced<const N: usize, const U: usize, const K: usize, const C: usize>() ->
         let base = effort.accelerations.moving - aim.accelerations.moving;
         let turning = effort.accelerations.turning - aim.accelerations.turning;
         let joints = effort.accelerations.joints - aim.accelerations.joints;
-        let mut cost =
-            base.norm_squared() + 0.25 * turning.norm_squared() + 0.01 * joints.norm_squared();
+        let mut cost = base
+            .component_mul(&Vector3::new(1.0, 0.8, 3.0))
+            .norm_squared()
+            + 0.25 * turning.norm_squared()
+            + 0.01 * joints.norm_squared();
         for (f, foot) in feet.iter().enumerate() {
             let speeding =
                 case.robot
@@ -129,8 +133,16 @@ fn balanced<const N: usize, const U: usize, const K: usize, const C: usize>() ->
         }
         let mass = case.robot.mass(&state).base[(0, 0)];
         for (f, push) in effort.pushes.iter().enumerate() {
-            cost += (0.05 / mass * push).norm_squared();
+            cost += (3.0 * 0.05 / mass * push).norm_squared();
             worst[3] = worst[3].max((push - row("pushes", f)).largest());
+        }
+        for i in 0..N {
+            // An end of a joint may give way, for a price.
+            let brake =
+                |end: f64| -100.0 * state.speeds.joints[i] + 2500.0 * (end - state.positions[i]);
+            let now = effort.accelerations.joints[i];
+            let beyond = (now - brake(right("high")[i])).max(brake(right("low")[i]) - now);
+            cost += 2.0 * 25.0 * beyond.max(0.0);
         }
         let right = right("cost")[0];
         worst[1] = worst[1].max((cost - right).abs() / right);
@@ -140,7 +152,7 @@ fn balanced<const N: usize, const U: usize, const K: usize, const C: usize>() ->
 
 #[test]
 fn no_solver_finds_a_better_way_to_stand() {
-    let worst = [balanced::<3, 15, 18, 23>(), balanced::<12, 24, 18, 32>()];
+    let worst = [balanced::<3, 15, 18, 26>(), balanced::<12, 24, 18, 44>()];
     println!("accelerations, costs, laws of motion and pushes are off by {worst:?}");
     assert!(worst.iter().flatten().all(|off| *off < 1e-3), "{worst:?}");
 }
@@ -236,7 +248,7 @@ fn a_foot_needs_some_strength() {
 #[should_panic(expected = "above 0")]
 fn weights_are_above_0() {
     let weights = Weights {
-        moving: 1.0,
+        moving: Vector3::repeat(1.0),
         turning: 1.0,
         joints: 0.0,
         feet: 1.0,

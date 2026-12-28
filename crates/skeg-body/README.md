@@ -86,13 +86,31 @@ to what you want, in one step (whole-body control). You say
 
 - how the base and the joints should speed up, such as from springs and dampers that pull them to a plan,
 - what each foot does: it `Stands`, or it `Swings` and should speed up in a certain way,
-- how strong each motor is, and how much friction there is.
+- how strong each motor is, how far each joint can turn, and how much friction there is.
 
 It keeps the laws of motion and all limits, and only what you want gives way. A foot can push but not pull, and does not push sideways more than friction allows. **Say
-less friction than you measured.** Half is good. In the example `four_legs` in `examples/ua-legs`, a robot in `MuJoCo` slides 11 cm if its controller believes in 0.5 where 0.6 is
+less friction than you measured.** Half is good. In the example `four_legs` in `examples/ua-legs`, a robot in `MuJoCo` slides 12 cm if its controller believes in 0.5 where 0.6 is
 true, and not at all with 0.3.
 
-It does not find out by itself when a foot touches the ground, and it does not plan steps.
+It has to be told which feet stand. That is what `Walk` is for.
+
+### Taking steps
+
+`Walk` decides when a robot takes a step and where to, and `WholeBody` finds the torques for that. You say how fast it should go and turn, and which feet touch the ground. If nobody
+wants anything, it stands. If somebody pushes it so hard that it would fall over, it takes as many steps as it needs, and stands again.
+
+It works out where the robot would come to rest, from how far its center of mass is away from its feet and how fast it moves (the capture point). It puts its feet there, or a bit short of
+it to keep going. For that, you give it a `Gait`: which feet step together, how long a step takes, and how far and high feet go.
+
+In `MuJoCo`, the example `trot` in `examples/ua-legs` survives these shoves of 0.1 s. The robot weighs 12 kg, so 120 N make it 1 m/s faster. Of 15 in several directions and at several moments:
+
+| | 90 N | 120 N | 150 N | 180 N | 210 N | 240 N | 270 N |
+|---|---|---|---|---|---|---|---|
+| it stands, and may not step | 15 | 6 | 0 | 0 | 0 | 0 | 0 |
+| it stands, and `Walk` may step | 15 | 15 | 15 | 15 | 15 | 7 | 1 |
+| it trots | 15 | 15 | 15 | 12 | 11 | 7 | 4 |
+
+With noise in all sensors, a delay of 2 ms, 2 kg that it does not know about and plates of up to 2 cm on the ground, it survived 179 of 180 shoves with 90 to 150 N.
 
 ## One interface for all robots
 
@@ -123,7 +141,9 @@ In `f32`, on an emulated Cortex-M4F at 168 MHz. A real chip is a bit slower, bec
 | `accelerations` | 0.08 to 0.09 | 0.34 |
 | `Floating::torques` | | 0.21 |
 | `WholeBody::step` with four feet, if it stands | | 1.3 |
-| the same if something hit it and many limits matter, typically and at most | | 2.2 and 3.8 |
+| the same if something hit it and many limits matter, typically and at most | | 2.6 and 4.1 |
+| `Walk::step` | | 0.3 |
+| both together, typically and at most | | 2.0 and 4.0 |
 
 The longer times are for a program with both robots, because the compiler then shares code between them. And for the UR5e:
 
@@ -135,7 +155,9 @@ The longer times are for a program with both robots, because the compiler then s
 ## What it cannot do
 
 - **No friction.** It is in the joints of every real robot, and often the largest error.
-- **No limits of positions, speeds or torques.** For those, there is `skeg::safety`.
+- **`Follow` knows no limits** of positions, speeds or torques. For those, there is `skeg::safety`. `WholeBody` knows positions and torques.
+- **It cannot walk on two legs, run or climb.** `Walk` expects that the feet that carry the robot have their middle below it, and that the ground is about level. On plates of up to
+  4 cm, it gets up to 50 % too fast.
 - **No simulation of contact.** `Floating::step` lets robots fall through the floor, unless you say how the floor pushes. For that, we use `MuJoCo`.
 - **No slopes along the state of a robot with a free base.** Only along forces, from `Floating::response`. The safety filter needs no more than that, but planners do.
 - **No closed loops of links.**

@@ -19,8 +19,9 @@ def inertial(mass, center, inertia):
     return f'<inertial pos="{text(center)}" mass="{mass!r}" fullinertia="{text([xx, yy, zz, xy, xz, yz])}"/>'
 
 
-def describe(links, base, gravity, extra=lambda link: "", options="", world=""):
-    """The robot as MJCF. `links`: rows of 25 numbers, `base`: 10 numbers, as in `floating.txt`. `extra` adds something to a link, and -1 is the base."""
+def describe(links, base, gravity, extra=lambda link: "", options="", world="", ends=None):
+    """The robot as MJCF. `links`: rows of 25 numbers, `base`: 10 numbers, as in `floating.txt`. `extra` adds something to a link, and -1 is the base.
+    `ends`: how far each joint can go."""
     children = {i: [] for i in range(-1, len(links))}
     for i, link in enumerate(links):
         children[int(link[0])].append(i)
@@ -28,8 +29,9 @@ def describe(links, base, gravity, extra=lambda link: "", options="", world=""):
     def write(i):
         x = links[i]
         kind = "slide" if x[1] > 0.5 else "hinge"
+        stops = "" if ends is None else f' limited="true" range="{text(ends[i])}"'
         return (f'<body name="b{i}" pos="{text(x[2:5])}" quat="{text(quaternion(x[5:14]))}">'
-                f'<joint name="j{i}" type="{kind}" axis="0 0 1" armature="{float(x[24])!r}"/>'
+                f'<joint name="j{i}" type="{kind}" axis="0 0 1" armature="{float(x[24])!r}"{stops}/>'
                 + inertial(float(x[14]), x[15:18], x[18:24]) + extra(i) + "".join(map(write, children[i])) + "</body>")
 
     return (f'<mujoco><compiler angle="radian" autolimits="false"/><option gravity="{text(gravity)}" {options}/><worldbody>{world}'

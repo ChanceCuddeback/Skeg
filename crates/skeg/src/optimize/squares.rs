@@ -23,6 +23,7 @@
 //!     limited: Vector2::new(1.0, 0.0),
 //!     low: Vector1::zeros(),
 //!     high: Vector1::new(6.0),
+//!     prices: Vector1::repeat(f32::INFINITY),
 //! }
 //! .solve()
 //! .ok_or("numbers that make no sense")?;
@@ -41,6 +42,12 @@
 //!
 //! So it is fast if only a few limits matter. If some of them are only about the last unknowns, it settles those first, and that takes much less time. So
 //! put the unknowns last that meet the most limits.
+//!
+//! # Limits that may give way
+//!
+//! If two limits exclude each other, nobody can keep both. So say how much a limit is [worth](Squares::prices): it never pushes harder than that, and gives way if that is not
+//! enough. A limit with an infinite price never does. (An exact penalty.) So with prices, there is always an answer as long as the limits without one can be kept, and if a price
+//! is high enough, the limit holds exactly whenever that is possible.
 //!
 //! # What does not work
 //!
@@ -79,6 +86,9 @@ pub struct Squares<S, const M: usize, const K: usize, const C: usize> {
     pub low: SVector<S, C>,
     /// The most that each may be. Can be `∞`.
     pub high: SVector<S, C>,
+    /// How hard each limit pushes at most, or `∞` if it must hold. It is worth it to be beyond a limit by a bit if the sum of squares falls by more than twice this times
+    /// that bit.
+    pub prices: SVector<S, C>,
 }
 
 /// The answer of [`Squares::solve`].
@@ -87,7 +97,7 @@ pub struct Best<S, const M: usize, const C: usize> {
     /// The best numbers.
     pub x: SVector<S, M>,
     /// How hard each limit holds them back: above 0 at an upper limit, below 0 at a lower one, and otherwise 0. If a limit gave way by a bit, the sum of
-    /// squares would fall by twice as much as this times that bit. (The Lagrange multipliers.)
+    /// squares would fall by twice as much as this times that bit. (The Lagrange multipliers.) If it is as hard as its [price](Squares::prices), the limit may have given way.
     pub pushes: SVector<S, C>,
     /// If this is not [`Solved`](Status::Solved), some limits are not kept. For [`Stuck`](Status::Stuck), nobody can keep all of them.
     pub status: Status,
@@ -125,7 +135,8 @@ impl<S: Real, const M: usize, const K: usize, const C: usize> Squares<S, M, K, C
             .iter()
             .zip(&self.high)
             .all(|(low, high)| low <= high)
-            && spans.iter().all(|(_, _, size)| FloatCore::is_finite(*size));
+            && spans.iter().all(|(_, _, size)| FloatCore::is_finite(*size))
+            && self.prices.iter().all(|price| *price >= S::zero());
         if !all_finite(&x) || !all_finite(&self.demand) || !limits_make_sense {
             return None;
         }
@@ -134,6 +145,8 @@ impl<S: Real, const M: usize, const K: usize, const C: usize> Squares<S, M, K, C
             low: &self.low,
             high: &self.high,
             spans,
+            prices: &self.prices,
+            given: [S::zero(); C],
             follows: [Follows::Unknown; C],
         };
         let Some(furthest) = limits.furthest(&x, &[], 0) else {
@@ -159,9 +172,16 @@ impl<S: Real, const M: usize, const K: usize, const C: usize> Squares<S, M, K, C
             rounds: 0,
         };
         let status = search.run(furthest);
-        let mut pushes = SVector::zeros();
+        let given = &search.limits.given;
+        let mut pushes = SVector::from_fn(|i, _| {
+            if given[i] == S::zero() {
+                S::zero()
+            } else {
+                given[i] * self.prices[i]
+            }
+        });
         for ((i, sign), push) in search.active[..search.count].iter().zip(&search.pushes) {
-            pushes[*i] = *push * *sign;
+            pushes[*i] += *push * *sign;
         }
         all_finite(&search.x).then_some(Best {
             x: search.x,
@@ -186,6 +206,9 @@ struct Limits<'a, S, const M: usize, const C: usize> {
     high: &'a SVector<S, C>,
     /// Of each column of what has limits: where the numbers begin and end that are not 0, and its length.
     spans: [(usize, usize, S); C],
+    prices: &'a SVector<S, C>,
+    /// 1 for an upper limit that gave way, -1 for a lower one, and 0 for all others. One that gave way pushes with its full price wherever it is.
+    given: [S; C],
     follows: [Follows; C],
 }
 
@@ -232,16 +255,14 @@ impl<S: Real, const M: usize, const C: usize> Limits<'_, S, M, C> {
             let column = &self.limited.as_slice()[i * M + first..i * M + last];
             let now = dot(column, &x.as_slice()[first..last]);
             let (over, under) = (now - self.high[i], self.low[i] - now);
-            let (beyond, sign) = if over > under {
-                (over, S::one())
-            } else {
-                (under, -S::one())
+            // One that gave way pushes too hard if everything is within it again. Then it has to be met from the other side.
+            let (beyond, sign, is_high) = match self.given[i] {
+                given if given > S::zero() => (-over, -S::one(), true),
+                given if given < S::zero() => (-under, S::one(), false),
+                _ if over > under => (over, S::one(), true),
+                _ => (under, -S::one(), false),
             };
-            let bound = if sign > S::zero() {
-                self.high[i]
-            } else {
-                self.low[i]
-            };
+            let bound = if is_high { self.high[i] } else { self.low[i] };
             let mut rounding =
                 small * size + FloatCore::abs(bound) * <S as FloatCore>::epsilon() * real(8.0);
             // The rounding of all the others adds up in one that follows from them.
@@ -261,8 +282,8 @@ impl<S: Real, const M: usize, const C: usize> Limits<'_, S, M, C> {
 
 impl<S: Real, const M: usize, const C: usize> Search<'_, S, M, C> {
     fn run(&mut self, furthest: (usize, S, S)) -> Status {
-        // Each limit usually comes and goes at most once.
-        let most = 4 * C as u32 + 4;
+        // Each limit usually comes and goes at most once. It never goes in circles, but rounding could make it.
+        let most = 8 * C as u32 + 8;
         let mut next = Some(furthest);
         while let Some((i, sign, beyond)) = next {
             if !self.meet(i, sign, beyond, most) {
@@ -349,11 +370,24 @@ impl<S: Real, const M: usize, const C: usize> Search<'_, S, M, C> {
             } else {
                 <S as FloatCore>::infinity()
             };
+            // Not harder than it is worth.
+            let price = self.limits.prices[i];
+            let mut gives_way = false;
+            if price - push < far {
+                (far, gives_way) = (FloatCore::max(price - push, S::zero()), true);
+            }
             let mut gone = None;
             for k in 0..self.count {
-                if change[k] * far > self.pushes[k] {
-                    far = FloatCore::max(self.pushes[k] / change[k], S::zero());
-                    gone = Some(k);
+                // The first one that would have to pull, or to push harder than it is worth.
+                let most = self.limits.prices[self.active[k].0] - self.pushes[k];
+                let (room, by) = if change[k] > S::zero() {
+                    (self.pushes[k], change[k])
+                } else {
+                    (most, -change[k])
+                };
+                if by * far > room {
+                    far = FloatCore::max(room / by, S::zero());
+                    gone = Some((k, change[k] < S::zero()));
                 }
             }
             if !FloatCore::is_finite(far) {
@@ -374,9 +408,16 @@ impl<S: Real, const M: usize, const C: usize> Search<'_, S, M, C> {
                 );
                 beyond -= square * far;
             }
-            if let Some(k) = gone {
+            if let Some((k, gives_way)) = gone {
+                if gives_way {
+                    self.give_way(self.active[k]);
+                }
                 self.let_go(k);
                 continue;
+            }
+            if gives_way {
+                self.give_way((i, sign));
+                return true;
             }
             // A free direction is left, so there is room for one more.
             let (k, length) = (self.count, ComplexField::sqrt(square));
@@ -390,6 +431,12 @@ impl<S: Real, const M: usize, const C: usize> Search<'_, S, M, C> {
             return true;
         }
         false
+    }
+
+    /// It pushes with its full price from now on. Or if it did that already and something pushed against it as hard, not at all any more.
+    fn give_way(&mut self, (i, sign): (usize, S)) {
+        self.limits.given[i] += sign;
+        self.limits.follows[i] = Follows::Unknown;
     }
 
     fn let_go(&mut self, gone: usize) {

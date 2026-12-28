@@ -2,10 +2,13 @@
 
 use skeg::{
     manifold::Manifold,
-    nalgebra::{Matrix3, Rotation3, SVector, UnitQuaternion, Vector3},
+    nalgebra::{Matrix3, Rotation3, SVector, UnitQuaternion, Vector2, Vector3},
     real::{Real, real},
 };
-use skeg_body::{Aim, Base, Floating, Foot, Joint, Link, Pose, State, Step, Whole, WholeBody};
+use skeg_body::{
+    Aim, Base, Floating, Foot, Gait, Joint, Link, Pose, State, Step, Walk, Weights, Whole,
+    WholeBody, Wish,
+};
 
 /// Three for each leg.
 pub const JOINTS: usize = 12;
@@ -20,8 +23,11 @@ const HEIGHT: f64 = 2.0 * THIGH * 0.764_842_187_284_488_4;
 /// The most that each motor can do, in N m.
 const STRONGEST: f64 = 24.0;
 
+/// How far each joint of a leg can turn, in rad. A knee cannot become straight.
+pub const ENDS: [[f64; 2]; 3] = [[-0.9, 0.9], [-1.0, 2.8], [-2.7, -0.5]];
+
 /// Its controller.
-pub type Control<S> = WholeBody<S, JOINTS, FEET, 24, 18, 32>;
+pub type Control<S> = WholeBody<S, JOINTS, FEET, 24, 18, 44>;
 
 /// Each leg has a hip that moves sideways, a hip that swings, and a knee. First the two in front, and first the left ones.
 ///
@@ -82,6 +88,17 @@ pub fn control<S: Real>(friction: f64) -> Control<S> {
         feet(friction),
         SVector::repeat(real(STRONGEST)),
     )
+    .with_ends(
+        SVector::from_fn(|i, _| real(ENDS[i % 3][0])),
+        SVector::from_fn(|i, _| real(ENDS[i % 3][1])),
+    )
+    .with_weights(Weights {
+        // Rather drift to the side than fall down.
+        moving: Vector3::new(S::one(), S::one(), real(3.0)),
+        turning: S::one(),
+        joints: real(0.01),
+        feet: real(10.0),
+    })
 }
 
 /// On its feet with bent knees, on the ground at a height of 0.
@@ -188,4 +205,37 @@ pub fn story<S: Real>(time: S, state: &State<S, JOINTS>) -> Aim<S, JOINTS, FEET>
         );
     }
     aim
+}
+
+/// How it takes steps: a trot, with 0.16 s for each step.
+///
+/// These numbers survived the most shoves. With longer steps, its body hangs so far from its feet that friction cannot hold it, and with shorter or slower ones, it does
+/// not get its feet below itself in time.
+pub fn walk<S: Real>() -> Walk<S, JOINTS, FEET> {
+    let gait = Gait {
+        groups: [0, 1, 1, 0],
+        seconds: real(0.16),
+        lift: real(0.06),
+        reach: real(0.18),
+        apart: real(0.06),
+        calm: real(0.05),
+        stiffness: real(200.0),
+    };
+    Walk::new(robot().cast(), feet(1.0), gait, &standing())
+}
+
+/// Where somebody wants it to go. For 2 s, it may stand. Then it goes ahead, to the left and round a curve, and after 11 s, it may stand again.
+pub fn stroll<S: Real>(time: S) -> Wish<S> {
+    let c = real::<S>;
+    let (ahead, left, turning) = match time {
+        t if t < c(3.0) => (0.0, 0.0, 0.0),
+        t if t < c(6.0) => (0.5, 0.0, 0.0),
+        t if t < c(8.0) => (0.0, 0.3, 0.0),
+        t if t < c(11.0) => (0.4, 0.0, 0.8),
+        _ => (0.0, 0.0, 0.0),
+    };
+    Wish {
+        moving: Vector2::new(c(ahead), c(left)),
+        turning: c(turning),
+    }
 }

@@ -16,6 +16,8 @@ use crate::{
 /// Feet can push against each other without moving anything, so it takes the smallest pushes that do the job. This is how much a push of `mass · 1 m/s²`
 /// counts, compared to 1 m/s² of the base. With less, rounding in `f32` would decide, and pushes would jump by many N from step to step.
 const TINY: f64 = 0.05;
+/// How soon a joint slows down before its end, in 1/s: from about `speed / BRAKE` before it.
+const BRAKE: f64 = 50.0;
 
 /// Where a robot can stand or hold on, such as the tip of a leg. It can push there, but not turn.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,8 +54,9 @@ pub struct Aim<S, const N: usize, const F: usize> {
 /// How bad it is to be off by 1 m/s² or 1 rad/s². Twice as much counts four times.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Weights<S> {
-    /// For how the base moves.
-    pub moving: S,
+    /// For how the base moves, along each axis of the room. If not everything is possible, a robot should rather drift to the side than fall down, so up
+    /// should count more.
+    pub moving: Vector3<S>,
     /// For how the base turns.
     pub turning: S,
     /// For each joint. A little is enough to choose among all ways that are as good.
@@ -82,7 +85,7 @@ pub struct Effort<S, const N: usize, const F: usize> {
 ///
 /// It knows how heavy everything is, how strong each motor is, and that feet can push but not pull, and slide if they push too much sideways.
 ///
-/// `N` is the number of joints and `F` that of the feet. The others follow from these: `U = N + 3 * F`, `K = 3 * F + 6` and `C = N + 5 * F`.
+/// `N` is the number of joints and `F` that of the feet. The others follow from these: `U = N + 3 * F`, `K = 3 * F + 6` and `C = 2 * N + 5 * F`.
 ///
 /// # How it works
 ///
@@ -105,6 +108,8 @@ pub struct WholeBody<
     robot: Floating<S, N>,
     feet: [Foot<S>; F],
     strongest: SVector<S, N>,
+    low: SVector<S, N>,
+    high: SVector<S, N>,
     weights: Weights<S>,
 }
 
@@ -128,8 +133,8 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
                 "K is 3 numbers for each foot and 6 for the base"
             );
             assert!(
-                C == N + 5 * F,
-                "C is one limit for each joint and 5 for each foot"
+                C == 2 * N + 5 * F,
+                "C is two limits for each joint and 5 for each foot"
             );
         };
         let is_fine = |foot: &Foot<S>| {
@@ -145,8 +150,10 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
             robot,
             feet,
             strongest,
+            low: SVector::repeat(-<S as FloatCore>::infinity()),
+            high: SVector::repeat(<S as FloatCore>::infinity()),
             weights: Weights {
-                moving: S::one(),
+                moving: Vector3::repeat(S::one()),
                 turning: S::one(),
                 joints: real(0.01),
                 feet: real(10.0),
@@ -168,12 +175,30 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
             feet,
         } = weights;
         assert!(
-            [moving, turning, joints, feet]
+            [turning, joints, feet]
                 .iter()
+                .chain(&moving)
                 .all(|x| FloatCore::is_finite(*x) && *x > S::zero()),
             "a weight must be finite and above 0"
         );
         self.weights = weights;
+        self
+    }
+
+    /// The joints have ends. It never lets one move towards its end faster than it can still slow down gently, and brings it back if it is beyond.
+    ///
+    /// Without that, a knee can become straight and bend the wrong way. If the motors are too weak for it, it does what it can.
+    ///
+    /// # Panics
+    ///
+    /// If a lower end is not below the upper one.
+    #[must_use]
+    pub fn with_ends(mut self, low: SVector<S, N>, high: SVector<S, N>) -> Self {
+        assert!(
+            low.iter().zip(&high).all(|(low, high)| low < high),
+            "the lower end must be below the upper one"
+        );
+        (self.low, self.high) = (low, high);
         self
     }
 
@@ -203,6 +228,14 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
             limited: SMatrix::<S, U, C>::zeros(),
             low: SVector::repeat(-<S as FloatCore>::infinity()),
             high: SVector::zeros(),
+            // Only an end of a joint may give way, because all the others can always be kept. It is worth about as much as a foot.
+            prices: SVector::from_fn(|i, _| {
+                if i >= N && i < 2 * N {
+                    self.weights.feet * self.weights.feet
+                } else {
+                    <S as FloatCore>::infinity()
+                }
+            }),
         };
 
         // What moves the base: the joints that swing, and the feet.
@@ -250,11 +283,19 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
             (problem.low[i], problem.high[i]) =
                 (-self.strongest[i] - idle[i], self.strongest[i] - idle[i]);
         }
+        // At its end, a joint must not go on. Before that, it may, as long as a spring and a damper that end there would let it. (An exponential control barrier function.)
+        for i in 0..N {
+            let brake: S = real(BRAKE);
+            let slower = -state.speeds.joints[i] * brake * real(2.0);
+            let to = |end: S| slower + (end - state.positions[i]) * brake * brake;
+            problem.limited[(i, N + i)] = S::one();
+            (problem.low[N + i], problem.high[N + i]) = (to(self.low[i]), to(self.high[i]));
+        }
         for (f, foot) in self.feet.iter().enumerate() {
-            limit_foot(&mut problem.limited, N + 5 * f, N + 3 * f);
-            problem.high[N + 5 * f + 4] = foot.strongest / share;
+            limit_foot(&mut problem.limited, 2 * N + 5 * f, N + 3 * f);
+            problem.high[2 * N + 5 * f + 4] = foot.strongest / share;
             // Sideways numbers count in terms of friction. Without that, feet that hold well would push hard against each other for nothing.
-            let tiny = self.weights.moving * real(TINY);
+            let tiny = self.weights.moving.amax() * real(TINY);
             let pull = Vector3::new(foot.friction, foot.friction, S::one()) * tiny;
             problem.pull.fixed_rows_mut::<3>(N + 3 * f).copy_from(&pull);
         }
@@ -322,15 +363,21 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
         let wanted = &aim.accelerations;
         let parts = [
             (0, weights.moving, wanted.moving - alone.moving),
-            (3, weights.turning, wanted.turning - alone.turning),
+            (
+                3,
+                Vector3::repeat(weights.turning),
+                wanted.turning - alone.turning,
+            ),
         ];
         for (row, weight, missing) in parts {
             demand
                 .fixed_rows_mut::<3>(3 * F + row)
-                .copy_from(&(missing * weight));
-            effect
-                .fixed_rows_mut::<3>(3 * F + row)
-                .copy_from(&(speeding.fixed_rows::<3>(row) * weight));
+                .copy_from(&missing.component_mul(&weight));
+            let mut rows = effect.fixed_rows_mut::<3>(3 * F + row);
+            rows.copy_from(&speeding.fixed_rows::<3>(row));
+            for mut column in rows.column_iter_mut() {
+                column.component_mul_assign(&weight);
+            }
         }
     }
 }

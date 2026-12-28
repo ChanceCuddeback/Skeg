@@ -9,6 +9,7 @@ mod places;
 mod pose;
 mod small;
 mod tree;
+mod walk;
 mod whole_body;
 
 pub use dynamics::Response;
@@ -17,4 +18,5 @@ pub use follow::{Follow, Wanted};
 pub use link::{BadTree, Joint, Link};
 pub use pose::Pose;
 pub use tree::{Joints, Tree};
+pub use walk::{Gait, Seen, Walk, WalkState, Wish};
 pub use whole_body::{Aim, Effort, Foot, Step, Weights, WholeBody};
