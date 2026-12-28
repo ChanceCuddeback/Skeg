@@ -63,8 +63,6 @@ const FORGETS: f64 = 0.05;
 const MISSING: f64 = 0.05;
 /// A foot that carries less than this part of the robot says nothing about friction.
 const LIGHT: f64 = 0.1;
-/// If a foot slides, this part of what it pushed sideways may be fine.
-const SAFE: f64 = 0.9;
 /// If feet use this part of the friction that it believes in, there may be more. Along the sides of its cone, they get only 0.7 of it.
 const USED: f64 = 0.8;
 /// By which part it believes in more after 1 s in which its feet did all that they may, and held.
@@ -130,9 +128,11 @@ struct Sole<S: Real> {
     plane: Option<Plane<S>>,
     /// For how long it has been standing, in s. `None` if it does not.
     since: Option<S>,
-    /// How the ground should push it along the ground, and how much it pushes against and along it, as means over a short time.
+    /// How the ground should push it along the ground, and how it does, as means over a short time.
     wants: Vector3<S>,
-    gets: [S; 2],
+    gets: Vector3<S>,
+    /// How much it pushes against the ground, and along it in any direction, as means over the same time.
+    loads: [S; 2],
     /// How fast it should be if the ground pushed as it should, and how much faster it is, as a mean over a short time.
     should: Vector3<S>,
     faster: Vector3<S>,
@@ -183,7 +183,8 @@ impl<S: Real, const N: usize, const F: usize> Feel<S, N, F> {
             wants: Vector3::zeros(),
             should: Vector3::zeros(),
             faster: Vector3::zeros(),
-            gets: [zero; 2],
+            gets: Vector3::zeros(),
+            loads: [zero; 2],
             deep: [zero; 2],
         };
         Self {
@@ -329,7 +330,8 @@ impl<S: Real, const N: usize, const F: usize> Controller for Feel<S, N, F> {
                     || Plane::nothing(middle),
                     |plane| plane.at(&middle, guess.bends),
                 ));
-                (sole.wants, sole.gets) = (Vector3::zeros(), [S::zero(); 2]);
+                (sole.wants, sole.gets) = (Vector3::zeros(), Vector3::zeros());
+                sole.loads = [S::zero(); 2];
                 sole.faster = Vector3::zeros();
                 for g in on() {
                     memory.soles[g].deep = [S::zero(); 2];
@@ -406,30 +408,31 @@ impl<S: Real, const N: usize, const F: usize> Controller for Feel<S, N, F> {
             let (_, wants) = parts(wanted);
             let (load, gets) = parts(pushes);
             sole.wants += (wants - sole.wants) * share;
-            for (mean, new) in sole.gets.iter_mut().zip([load, gets.norm()]) {
+            sole.gets += (gets - sole.gets) * share;
+            for (mean, new) in sole.loads.iter_mut().zip([load, gets.norm()]) {
                 *mean += (new - *mean) * share;
             }
-            let [load, gets] = sole.gets;
+            let [load, gets] = sole.loads;
             if before < real(SETTLES) || load < weight * real(LIGHT) {
                 continue;
             }
-            let used = gets / load;
             // A foot that holds gets what it wants. If it does not, it slides, and then the ground pushes just as much as friction allows.
             let wants = sole.wants.norm();
             let is_missing = wants - gets > load * real(MISSING);
             let is_fast = -sole.faster.dot(&sole.wants) > guess.slip * wants;
             if is_missing && is_fast {
-                slid = Some(slid.map_or(used, |slid| FloatCore::min(slid, used)));
+                let most = gets / load;
+                slid = Some(slid.map_or(most, |slid| FloatCore::min(slid, most)));
                 // From here on, it has to show that this is still too much.
                 (sole.should, sole.faster) = (speed, Vector3::zeros());
             } else {
-                proven = FloatCore::max(proven, used);
+                // Noise would add up without its direction.
+                proven = FloatCore::max(proven, sole.gets.norm() / load);
             }
         }
         let friction = &mut memory.footing.friction;
-        let proven = proven * real(SAFE);
         if let Some(slid) = slid {
-            *friction = FloatCore::min(*friction, slid * real(SAFE));
+            *friction = FloatCore::min(*friction, slid);
         } else if proven > *friction {
             *friction += (proven - *friction) * part(SETTLES);
         } else if proven > *friction * real(USED) {
