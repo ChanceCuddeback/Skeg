@@ -454,3 +454,34 @@ fn inputs_need_limits() {
         Range::within(f64::INFINITY),
     );
 }
+
+/// `check` promises `None` if a number is not finite, also one from the model.
+#[test]
+fn a_room_that_is_not_a_number_now_gives_no_command() {
+    /// The room to a wall at 1 m. It is not a number where the system stands still, as 0 / 0 would be.
+    struct Undefined;
+
+    impl<S: Real> Barriers<S, 2, 1, 1> for Undefined {
+        fn next<T: Number<S>>(&self, x: &Vector2<T>, u: &Vector1<T>) -> Vector2<T> {
+            let dt = T::constant(0.01);
+            Vector2::new(x[0] + x[1] * dt, x[1] + u[0] * dt)
+        }
+
+        fn room<T: Number<S>>(&self, x: &Vector2<T>) -> Vector1<T> {
+            if x[1].value() == S::zero() {
+                Vector1::new(T::constant(f64::NAN))
+            } else {
+                Vector1::new(T::one() - x[0])
+            }
+        }
+    }
+
+    let filter = SafetyFilter::new(Undefined, Range::within(2.0_f32));
+    for wanted in [0.5, -0.5, 0.0] {
+        let checked = filter.check(&Vector2::zeros(), &Vector1::new(wanted));
+        assert_eq!(checked, None, "{wanted}");
+    }
+    // Where the room is a number, it answers.
+    let moving = Vector2::new(0.0, 0.1);
+    assert!(filter.check(&moving, &Vector1::new(0.5)).is_some());
+}

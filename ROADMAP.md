@@ -66,9 +66,6 @@ little to be safe.
   With the usual share of 0.1, a cart whose commands lasted twice as long as the model says got 1 mm beyond its
   wall, and 17 mm with ten times. With a share of 1, it was 20 mm and 185 mm. `with_margin` is for what the model
   does not know, and helps here as well: with 0.01, the wall was kept in all of these, for 10 cm of room.
-- **A `SafetyFilter` lets a command through if the room is NaN now.** `check` promises `None` if a number is not
-  finite, also one from your model. It looks at the room after the step and at its slopes, but not at the room in
-  the present state. With NaN only there, it returned the wanted command with the verdict `Changed`.
 - **Alone, a `NoiseLearner` is fooled by a sensor that freezes.** A value that never changes looks like a sensor
   without noise. With two thermometers that scatter by 0.2 and 5 degrees, the better one froze. Its learned noise
   and that of the motion went to 0, the filter claimed an uncertainty of 0, and the estimate stayed at the frozen
@@ -121,7 +118,6 @@ little to be safe.
   `with_outputs` ask for one? Its own docs say that hardware needs it.
 - Docs for `SafetyFilter` that say what a late step costs, and that `with_margin` is for that as well. Whether
   the filter should get the time that has passed is a question for step 6.
-- `None` from `SafetyFilter::check` if the room in the present state is not finite.
 - Limits for the integral of a `Pid`, a way to tell it the command that was applied, so that it takes over without
   a jump (tracking, or bumpless transfer), and a feedforward input.
 - A `try_` variant that returns an error for each of these constructors and setters. The ones that panic stay, and
@@ -140,7 +136,6 @@ little to be safe.
   within a few steps, and the cart stays within its limits. The same test runs for every planner.
 - A test holds each command for twice and for ten times the step of the model of a `SafetyFilter`, and the wall is
   kept with the margin that the docs name.
-- A room that is NaN in the present state gives `None`.
 - The example of `learn` goes on with a sensor that freezes, and its estimate stays within what the filter claims.
 - With one reading in 200 far off, the squared error is at most twice what the filter claims, as the example is
   written.

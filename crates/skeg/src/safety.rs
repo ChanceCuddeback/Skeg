@@ -325,6 +325,10 @@ impl<B, S: Real, const M: usize, const C: usize> SafetyFilter<B, S, M, C> {
             return None;
         }
         let room = self.barriers.room::<S>(state);
+        // Without the room that there is now, nobody knows how much of it may go.
+        if !all_finite(&room) {
+            return None;
+        }
         let needed = room - room.component_mul(&self.shares) + self.margins;
         let clamped = self.clamped(wanted);
         let room = self.room_after(state, &clamped)?;
