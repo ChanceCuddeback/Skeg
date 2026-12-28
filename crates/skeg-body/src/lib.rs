@@ -20,5 +20,5 @@ pub use link::{BadTree, Joint, Link};
 pub use pose::Pose;
 pub use sense::{Felt, Inertial, Moving, Sense, SenseState};
 pub use tree::{Joints, Tree};
-pub use walk::{Gait, Seen, Walk, WalkState, Wish};
+pub use walk::{Gait, Seen, Stance, Walk, WalkState, Wish};
 pub use whole_body::{Aim, Effort, Foot, Step, Weights, WholeBody};

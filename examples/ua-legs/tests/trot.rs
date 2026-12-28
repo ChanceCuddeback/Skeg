@@ -10,15 +10,27 @@ use ua_legs::four_legs::{control, feet, robot, sense, standing, walk};
 const STEP: f64 = 0.002;
 const PARTS: u32 = 4;
 
-/// What the floor does to a foot: a spring and a damper up, and friction that holds it as long as it can.
-fn floor(place: &Vector3<f64>, speed: &Vector3<f64>) -> Vector3<f64> {
+/// What the floor does to a foot: a spring and a damper up, and friction that holds it where it came down as long as it can. `hold` is where that is.
+fn floor(
+    place: &Vector3<f64>,
+    speed: &Vector3<f64>,
+    hold: &mut Option<Vector3<f64>>,
+) -> Vector3<f64> {
     if place.z >= 0.0 {
+        *hold = None;
         return Vector3::zeros();
     }
     let up = (-place.z * 2e4 - speed.z * 200.0).max(0.0);
-    let hold = Vector3::new(-speed.x, -speed.y, 0.0) * 1e3;
+    let from = hold.get_or_insert(*place);
+    let mut aside = (*from - place) * 2e4 - speed * 200.0;
+    aside.z = 0.0;
     let most = 0.6 * up;
-    hold * (most / hold.norm().max(most).max(1e-9)) + Vector3::z() * up
+    if aside.norm() > most {
+        // It slides, and holds from here.
+        aside *= most / aside.norm();
+        *from = place + (aside + speed * 200.0) / 2e4;
+    }
+    aside + Vector3::z() * up
 }
 
 struct Run {
@@ -128,12 +140,13 @@ fn run_from(
         narrowest: f64::INFINITY,
         thought: Vec::new(),
     };
+    let mut holds = [None; 4];
     for k in 0..(seconds / STEP) as u32 {
         let time = f64::from(k) * STEP;
-        let pushes = |state: &State<f64, 12>| {
-            feet.map(|foot| {
-                let (place, speed) = robot.moving_point(state, foot.link, &foot.at);
-                floor(&place, &speed)
+        let mut pushes = |state: &State<f64, 12>| -> [Vector3<f64>; 4] {
+            core::array::from_fn(|f| {
+                let (place, speed) = robot.moving_point(state, feet[f].link, &feet[f].at);
+                floor(&place, &speed, &mut holds[f])
             })
         };
         let touching = pushes(&state).map(|push| push.z > 1.0);
@@ -331,8 +344,7 @@ fn it_walks_with_its_own_sensors() {
             "off by {speed:.3} m/s, {up:.4} rad, and {place:.3} m after {:.1} m",
             is.pose.place.x
         );
-        // This floor holds a foot like honey, so all feet slide a bit. In `MuJoCo`, the speed is off by 0.02 m/s.
-        assert!(speed < 0.08 && up < 0.03 && place < 0.15);
+        assert!(speed < 0.04 && up < 0.03 && place < 0.05);
         let from = &done.states[done.states.len() - 321];
         let ahead = (is.pose.place.x - from.pose.place.x) / (320.0 * STEP);
         assert!((ahead - 0.5).abs() < 0.1, "{ahead} after {x} {y}");

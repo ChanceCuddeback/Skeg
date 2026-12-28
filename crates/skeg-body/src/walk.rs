@@ -26,7 +26,8 @@ const UNUSUAL: f64 = 0.1;
 pub struct Gait<S, const F: usize> {
     /// Which feet step together: all with the same number do, and the numbers take turns, starting with 0. For a trot, `[0, 1, 1, 0]`.
     ///
-    /// The others carry the robot in the meantime, so their middle should be below its center of mass.
+    /// The others carry the robot in the meantime. If their middle is not below its center of mass, as with two legs, the robot sways from side to side. Points of a flat foot are on the same
+    /// link, and have to be in the same group.
     pub groups: [usize; F],
     /// How long a foot is in the air, in s.
     pub seconds: S,
@@ -34,13 +35,24 @@ pub struct Gait<S, const F: usize> {
     pub lift: S,
     /// The farthest that a foot goes from below its hip, in m. (From where it is if the robot stands, to be exact.)
     pub reach: S,
-    /// How far feet stay away from each other, in m. A foot also stays on its side of the others, so legs do not cross.
+    /// How far feet stay away from each other, in m. A foot also stays on its side of the others, so legs do not cross. For a flat foot, its middle counts.
     pub apart: S,
     /// It takes no step while the point where it would come to rest is as close as this to the middle of its feet, in m. Less than from there to the
     /// closest line between two feet.
     pub calm: S,
     /// How hard its body gets pulled to where it should be, in 1/s². With 100, a small error is mostly gone after 0.4 s.
     pub stiffness: S,
+}
+
+/// What it does while all feet stand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stance {
+    /// It rests. It takes a step if it has to.
+    Rests,
+    /// It has just taken its last step, and comes to rest.
+    Settles,
+    /// It shifts its weight to some feet, so that it can lift the others.
+    Leans,
 }
 
 /// How somebody wants it to move.
@@ -70,6 +82,8 @@ pub struct WalkState<S, const F: usize> {
     pub group: usize,
     /// For how long they have been, in s. `None` if it stands.
     pub since: Option<S>,
+    /// What it does if it stands.
+    pub stance: Stance,
     /// Which of them are back on the ground.
     pub landed: [bool; F],
     /// Where it should look: 0 is along the x axis of the room, and more is to the left, in rad. `None` at first.
@@ -93,14 +107,15 @@ pub struct WalkState<S, const F: usize> {
 /// - If not, or if you want it to go somewhere, it lifts a group of feet, and puts them down around the point where it would come to rest *then*. So after a
 ///   shove, one step is enough if the legs are long enough.
 /// - To go somewhere, it steps a bit short of that point, so that it goes on falling just as fast as you want.
+/// - If its legs are side by side, it steps a bit to the outside of that point, so that it falls back to the other foot. How far follows from where the feet of all groups are, so
+///   that works for any [`Gait`], whether it is a trot, a pace, or two legs.
+/// - It pushes with the part of its feet that is closest to where it would like to push. A flat foot can shift that a bit, and the tip of a leg cannot.
 ///
 /// # What it cannot do
 ///
 /// - **Rough ground.** It expects the ground at the height of the feet that stand. A few cm more or less are fine, because a foot waits until it touches the
 ///   ground.
 /// - **Running.** Some feet are always on the ground.
-/// - **Legs side by side.** The middle of the feet that carry it has to be below its center of mass, as in a trot. A robot with two legs has to sway, and it does not
-///   know how.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Walk<S: Scalar, const N: usize, const F: usize> {
     robot: Floating<S, N>,
@@ -120,7 +135,7 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
     ///
     /// # Panics
     ///
-    /// If a number of the gait is not finite and above 0.
+    /// If a number of the gait is not finite and above 0, if there is only one group of feet, if a number between two groups is missing, or if points of one link are in different groups.
     #[must_use]
     pub fn new(
         robot: Floating<S, N>,
@@ -143,6 +158,17 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
                 .all(|x| FloatCore::is_finite(*x) && *x > S::zero()),
             "the numbers of a gait must be finite and above 0"
         );
+        let groups = gait.groups;
+        let count = groups.iter().max().map_or(0, |last| last + 1);
+        assert!(
+            count > 1 && (0..count).all(|group| groups.contains(&group)),
+            "some feet have to stand while others step"
+        );
+        let same_link = |a: usize, b: usize| feet[a].link == feet[b].link;
+        assert!(
+            (0..F).all(|a| (0..F).all(|b| !same_link(a, b) || groups[a] == groups[b])),
+            "points of one link step together"
+        );
         let center = robot.center_of_mass(standing);
         let places = feet.map(|foot| robot.point(standing, foot.link, &foot.at));
         let level = middle(&places, |_| true).z;
@@ -157,6 +183,7 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
             memory: WalkState {
                 group: 0,
                 since: None,
+                stance: Stance::Rests,
                 landed: [true; F],
                 heading: None,
                 from: Vector3::zeros(),
@@ -170,11 +197,110 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
         &self.gait
     }
 
+    fn count(&self) -> usize {
+        self.gait.groups.iter().max().map_or(0, |last| last + 1)
+    }
+
     /// The group after this one.
     fn next(&self, group: usize) -> usize {
-        let last = self.gait.groups.iter().max().map_or(0, |last| *last);
-        if group < last { group + 1 } else { 0 }
+        (group + 1) % self.count()
     }
+
+    /// The middle of the feet that carry it while this group is in the air, if they are where they should be. From the center of mass, with x ahead.
+    fn carrier(&self, group: usize) -> Vector3<S> {
+        level(&middle(&self.homes, |f| self.gait.groups[f] != group))
+    }
+
+    /// How far the point of rest is from the feet that carry it when this group lifts off, if it steps in place. That is also from the center of mass, with x ahead.
+    ///
+    /// If a step takes this away from the feet by some `d`, that grows by the factor `growth` until the next one, and then the feet move on by some `s`: `d' = growth * d - s`. The only
+    /// way that repeats is the sum of all future steps, each divided by how much it will have grown until then.
+    fn sway(&self, group: usize, growth: S) -> Vector3<S> {
+        let count = self.count();
+        let (mut sum, mut share) = (Vector3::zeros(), S::one());
+        for step in group..group + count {
+            share /= growth;
+            sum += (self.carrier((step + 1) % count) - self.carrier(step % count)) * share;
+        }
+        sum / (S::one() - share)
+    }
+
+    /// Where the feet of a group should land, and how far that is from where they would have to, in m. 0 if they can get there.
+    fn landing(&self, now: &Now<S, F>, group: usize, left: S) -> ([Vector3<S>; F], S) {
+        let Now {
+            fall,
+            places,
+            turned,
+            moving,
+            ..
+        } = now;
+        let (groups, seconds) = (&self.gait.groups, self.gait.seconds);
+        let support = middle(places, |f| groups[f] != group);
+        let growth = fall.growth(seconds);
+        let next = self.next(group);
+        // Where it would come to rest when they land, and a bit short of that. That is where the middle of the next feet to carry it should be.
+        let rest = support + (now.rest - support) * fall.growth(left);
+        let goal = rest - fall.short(moving, seconds) - turned * self.sway(next, growth);
+        // The feet are around the center of the robot. If there are more than two groups, it goes on while they stand, so each lands further ahead.
+        let more = real::<S>((self.count() - 2) as f64 * 0.5);
+        let goal = goal - turned * self.carrier(next) + moving * (seconds * more);
+        let below = level(&(now.center + now.speed * left));
+        // Not farther than the legs reach.
+        let far = level(&goal) - below;
+        let reached = no_longer(&far, self.gait.reach);
+        let mut miss = (far - reached).norm();
+        let mut goals = self.homes.map(|home| {
+            let place = below + reached + turned * home;
+            Vector3::new(place.x, place.y, support.z)
+        });
+        for f in (0..F).filter(|f| groups[*f] == group) {
+            // Each link once. All of its points move together.
+            if (0..f).any(|other| self.is_together(f, other)) {
+                continue;
+            }
+            let (home, mut goal) = (self.foot(&self.homes, f), self.foot(&goals, f));
+            // And not onto another foot, or beyond it.
+            let before = goal;
+            for other in (0..F).filter(|other| groups[*other] != group) {
+                let side = turned * level(&(home - self.foot(&self.homes, other))).normalize();
+                let gap = (goal - self.foot(places, other)).dot(&side);
+                goal += side * FloatCore::max(self.gait.apart - gap, S::zero());
+            }
+            let shift = goal - before;
+            miss = FloatCore::max(miss, shift.norm());
+            for (other, goal) in goals.iter_mut().enumerate() {
+                if self.is_together(f, other) {
+                    *goal += shift;
+                }
+            }
+        }
+        (goals, miss)
+    }
+
+    /// Whether two points are on the same foot.
+    fn is_together(&self, a: usize, b: usize) -> bool {
+        self.feet[a].link == self.feet[b].link
+    }
+
+    /// The middle of the foot that has this point.
+    fn foot(&self, places: &[Vector3<S>; F], point: usize) -> Vector3<S> {
+        middle(places, |f| self.is_together(point, f))
+    }
+}
+
+/// Where a robot is and how it falls, seen from above.
+struct Now<S, const F: usize> {
+    /// Its center of mass, and how fast that moves.
+    center: Vector3<S>,
+    speed: Vector3<S>,
+    /// Where it would come to rest.
+    rest: Vector3<S>,
+    fall: Falling<S>,
+    places: [Vector3<S>; F],
+    /// From x ahead to the axes of the room, when the feet land.
+    turned: UnitQuaternion<S>,
+    /// How fast it should go.
+    moving: Vector3<S>,
 }
 
 impl<S: Real, const N: usize, const F: usize> Controller for Walk<S, N, F> {
@@ -208,6 +334,7 @@ impl<S: Real, const N: usize, const F: usize> Controller for Walk<S, N, F> {
         let moving = turn * Vector3::new(wish.moving.x, wish.moving.y, S::zero());
         let goes = moving.norm() > S::zero() || wish.turning != S::zero();
 
+        let places = feet.map(|(place, _)| place);
         // Those in the air come down.
         if let Some(since) = memory.since.as_mut() {
             *since += time.since_last;
@@ -218,95 +345,160 @@ impl<S: Real, const N: usize, const F: usize> Controller for Walk<S, N, F> {
                 }
             }
         }
+        let (seconds, groups) = (self.gait.seconds, &self.gait.groups);
         let carries = |memory: &WalkState<S, F>, f: usize| {
-            memory.since.is_none() || self.gait.groups[f] != memory.group
+            memory.since.is_none() || groups[f] != memory.group
         };
-        let places = feet.map(|(place, _)| place);
-        let falling = |support: &Vector3<S>| {
+        let now = |memory: &WalkState<S, F>, later: S| {
+            let support = middle(&places, |f| carries(memory, f));
             let height = FloatCore::max(center.z - support.z, self.height * real(0.3));
-            Falling {
+            let fall = Falling {
                 rate: ComplexField::sqrt(gravity / height),
+            };
+            Now {
+                center,
+                speed: level(&speed),
+                rest: level(&fall.rest(&center, &speed)),
+                fall,
+                places,
+                turned: about_z(ahead + wish.turning * (later + seconds * real(0.5))),
+                moving: moving + memory.trim,
             }
         };
         // The next ones go, or it stands still.
         // It keeps the beat: feet that land early wait, so that it is where it expected to be.
-        let has_landed = memory.landed.iter().all(|landed| *landed)
-            && memory.since.is_none_or(|since| since >= self.gait.seconds);
-        if has_landed {
-            let all = middle(&places, |_| true);
-            let rest = falling(&all).rest(&(center - all), &speed);
-            let is_calm = level(&rest).norm() < self.gait.calm;
-            let is_home = (0..F).all(|f| {
-                let off = places[f] - all - turn * (self.homes[f] - middle(&self.homes, |_| true));
-                level(&off).norm() < self.gait.calm
+        // A flat foot has landed if it touches the ground with some of its points for a while. On rough ground, the others may never do.
+        let is_late = memory
+            .since
+            .is_none_or(|since| since >= seconds * real(1.25));
+        let has_landed = memory.since.is_none_or(|since| since >= seconds)
+            && (0..F).all(|f| {
+                memory.landed[f]
+                    || is_late && (0..F).any(|g| self.is_together(f, g) && memory.landed[g])
             });
-            if goes || !is_calm || !is_home {
-                if memory.since.is_some() {
-                    memory.group = self.next(memory.group);
+        // Where it leans to, if it stands.
+        let all = middle(&places, |_| true);
+        let mut goal = level(&all);
+        if has_landed {
+            let now = now(&memory, seconds);
+            let growth = now.fall.growth(seconds);
+            let next = if memory.since.is_some() {
+                self.next(memory.group)
+            } else {
+                memory.group
+            };
+            let is_close = |x: Vector3<S>| level(&x).norm() < self.gait.calm;
+            let is_home = (0..F).all(|f| {
+                is_close(places[f] - all - turn * (self.homes[f] - middle(&self.homes, |_| true)))
+            });
+            // It may still sway from the last step.
+            let usual = turn
+                * (self.carrier(next) + self.sway(next, growth)
+                    - level(&middle(&self.homes, |_| true)));
+            let is_calm = is_close(now.rest - goal);
+            let is_usual = is_close(now.rest - goal - usual);
+            let can_wait = match memory.stance {
+                Stance::Settles => {
+                    let way = now.rest - goal;
+                    (within(&places, &way, |_| true) - way).norm() < real(1e-3)
                 }
-                if let Some(since) = memory.since {
-                    let went: Vector3<S> = level(&(center - memory.from)) / since;
-                    // While it gets faster or somebody pushes it, a lot is missing, and that says little about the ground.
-                    let missing = no_longer(&(moving - went), real(UNUSUAL));
-                    memory.trim =
-                        no_longer(&(memory.trim + missing * real::<S>(LEARN)), real(TRIM));
+                _ => false,
+            };
+            let stays =
+                !goes && is_home && (is_calm || can_wait || memory.since.is_some() && is_usual);
+            if stays {
+                memory.stance = if is_calm {
+                    Stance::Rests
                 } else {
-                    memory.trim = Vector3::zeros();
-                }
-                memory.from = center;
-                memory.since = Some(S::zero());
-                memory.landed = self.gait.groups.map(|group| group != memory.group);
-            } else if memory.since.is_some() {
-                memory.group = self.next(memory.group);
+                    Stance::Settles
+                };
+                memory.group = next;
                 memory.since = None;
+            } else {
+                // From rest, any group may go first.
+                let mut group = next;
+                let mut miss = self.landing(&now, next, seconds).1;
+                if memory.since.is_none() {
+                    for other in 0..self.count() {
+                        let its = self.landing(&now, other, seconds).1;
+                        if its < miss - self.gait.calm {
+                            (group, miss) = (other, its);
+                        }
+                    }
+                }
+                let way = now.rest - goal;
+                if memory.stance == Stance::Leans {
+                    group = memory.group;
+                }
+                // If it sways while it walks, it has to begin with that.
+                let sway = turn * self.sway(group, growth);
+                let start = level(&middle(&places, |f| groups[f] != group))
+                    + sway
+                    + now.fall.short(&moving, seconds);
+                let can_lean = memory.since.is_none()
+                    && !is_close(sway)
+                    && !is_close(now.rest - start)
+                    && (within(&places, &way, |_| true) - way).norm() < real(1e-3);
+                if can_lean {
+                    memory.group = group;
+                    memory.stance = Stance::Leans;
+                    goal = start;
+                } else {
+                    if let Some(since) = memory.since {
+                        let went: Vector3<S> = level(&(center - memory.from)) / since;
+                        // While it gets faster or somebody pushes it, a lot is missing, and that says little about the ground.
+                        let missing = no_longer(&(moving - went), real(UNUSUAL));
+                        memory.trim =
+                            no_longer(&(memory.trim + missing * real::<S>(LEARN)), real(TRIM));
+                    } else {
+                        memory.trim = Vector3::zeros();
+                    }
+                    memory.group = group;
+                    memory.stance = Stance::Settles;
+                    memory.from = center;
+                    memory.since = Some(S::zero());
+                    memory.landed = groups.map(|its| its != group);
+                }
             }
         }
 
-        let support = middle(&places, |f| carries(&memory, f));
-        let fall = falling(&support);
-        let away = level(&(center - support));
         let mut steps = [Step::Stands(Vector3::z()); F];
-        let (spring, damper) = (
-            self.gait.stiffness,
-            ComplexField::sqrt(self.gait.stiffness) * real(2.0),
-        );
-        let mut pull = away * (fall.rate * fall.rate);
+        let left = memory
+            .since
+            .map_or(seconds, |since| FloatCore::max(seconds - since, S::zero()));
+        let now = now(&memory, left);
+        let support = middle(&places, |f| carries(&memory, f));
         if let Some(since) = memory.since {
-            let left = FloatCore::max(self.gait.seconds - since, S::zero());
-            // Where it would come to rest when they land, and a bit short of that.
-            let rest = fall.after(&fall.rest(&away, &level(&speed)), left);
-            let goal = support + rest - fall.short(&(moving + memory.trim), self.gait.seconds);
-            let below = center + speed * left;
-            let group = middle(&self.homes, |f| self.gait.groups[f] == memory.group);
-            let turned = about_z(ahead + wish.turning * (left + self.gait.seconds * real(0.5)));
+            let (goals, _) = self.landing(&now, memory.group, left);
             for (f, step) in steps.iter_mut().enumerate() {
-                if memory.landed[f] {
-                    continue;
+                if !memory.landed[f] {
+                    *step = Step::Swings(self.swing(&feet[f], &goals[f], since));
                 }
-                let home = turned * self.homes[f];
-                let mut goal = goal + turned * (self.homes[f] - group);
-                // Not farther than the leg reaches.
-                let far = no_longer(&level(&(goal - below - home)), self.gait.reach);
-                goal = below + home + far;
-                // And not onto another foot, or beyond it.
-                for other in (0..F).filter(|other| carries(&memory, *other)) {
-                    let side = turned * level(&(self.homes[f] - self.homes[other])).normalize();
-                    let gap = (goal - places[other]).dot(&side);
-                    goal += side * FloatCore::max(self.gait.apart - gap, S::zero());
-                }
-                goal.z = support.z;
-                *step = Step::Swings(self.swing(&feet[f], &goal, since));
             }
-        } else {
-            // It stands, so its feet can pull it back to their middle.
-            pull = away * -spring - level(&speed) * damper;
+            // When this step began, this is where the point of rest should have been, and so it should be here now.
+            let growth = now.fall.growth(seconds);
+            let start = turn * self.sway(memory.group, growth) + now.fall.short(&moving, seconds);
+            goal = level(&support) + start * now.fall.growth(FloatCore::min(since, seconds));
         }
+        // It moves the point of rest to the goal by pushing beyond it, as far as its feet allow.
+        let quick = ComplexField::sqrt(self.gait.stiffness);
+        let mut push = now.rest - level(&support);
+        push += (now.rest - goal) * (quick / now.fall.rate);
+        if memory.since.is_some() {
+            // The point of rest goes away from the feet anyway, as it should.
+            push = (now.rest - goal) * (S::one() + quick / now.fall.rate);
+        }
+        let push = level(&support) + within(&places, &push, |f| carries(&memory, f));
+        let pull = (level(&center) - push) * (now.fall.rate * now.fall.rate);
+        let (spring, damper) = (self.gait.stiffness, quick * real(2.0));
 
         // A foot that lost the ground, such as at an edge, cannot push. It goes on down until there is some again.
-        for ((step, touches), (_, speed)) in steps.iter_mut().zip(touching).zip(&feet) {
-            if matches!(step, Step::Stands(_)) && !touches {
+        // One corner of a flat foot may well be in the air, or just not carry anything.
+        for f in 0..F {
+            let is_lost = (0..F).all(|other| !(self.is_together(f, other) && touching[other]));
+            if is_lost && matches!(steps[f], Step::Stands(_)) {
                 let down = Vector3::z() * -real::<S>(SEEK);
-                *step = Step::Swings((down - speed) / real::<S>(LEAST));
+                steps[f] = Step::Swings((down - feet[f].1) / real::<S>(LEAST));
             }
         }
 
@@ -396,17 +588,17 @@ impl<S: Real> Falling<S> {
         away + speed / self.rate
     }
 
-    /// The same a bit later, if the point stays.
-    fn after(&self, rest: &Vector3<S>, seconds: S) -> Vector3<S> {
-        rest * ComplexField::exp(self.rate * seconds)
+    /// How much further away that is a bit later, if the point stays.
+    fn growth(&self, seconds: S) -> S {
+        ComplexField::exp(self.rate * seconds)
     }
 
     /// How far to step short of the point of rest to move at this speed on average, with steps that take so long.
     ///
-    /// One step later, this distance has grown by the factor in [`after`](Self::after). To repeat, the next step has to take away as much as it has grown, and that is
+    /// One step later, this distance has grown by the factor [`growth`](Self::growth). To repeat, the next step has to take away as much as it has grown, and that is
     /// how far it goes in a step.
     fn short(&self, speed: &Vector3<S>, seconds: S) -> Vector3<S> {
-        speed * (seconds / (ComplexField::exp(self.rate * seconds) - S::one()))
+        speed * (seconds / (self.growth(seconds) - S::one()))
     }
 }
 
@@ -421,6 +613,40 @@ fn middle<S: Real, const F: usize>(
         count += S::one();
     }
     sum / count
+}
+
+/// As far as possible along this way from the middle of some places, without leaving the area between them. All seen from above.
+fn within<S: Real, const F: usize>(
+    places: &[Vector3<S>; F],
+    way: &Vector3<S>,
+    counts: impl Fn(usize) -> bool,
+) -> Vector3<S> {
+    let center = middle(places, &counts);
+    let mut part = S::one();
+    let mut stop = |x: S, y: S| {
+        // No place is further along this direction than that.
+        let most = (0..F)
+            .filter(|f| counts(*f))
+            .map(|f| (places[f].x - center.x) * x + (places[f].y - center.y) * y)
+            .fold(S::zero(), FloatCore::max);
+        let goes = way.x * x + way.y * y;
+        if goes * part > most {
+            part = most / goes;
+        }
+    };
+    // The borders are lines between two of the places. If all are on one line, it also ends at the last ones.
+    for a in (0..F).filter(|a| counts(*a)) {
+        for b in (0..a).filter(|b| counts(*b)) {
+            let (x, y) = (places[a].x - places[b].x, places[a].y - places[b].y);
+            for (x, y) in [(x, y), (-x, -y), (-y, x), (y, -x)] {
+                stop(x, y);
+            }
+        }
+    }
+    if (0..F).filter(|f| counts(*f)).count() < 2 {
+        return Vector3::zeros();
+    }
+    level(way) * part
 }
 
 /// The same direction, but not longer than this.
@@ -456,7 +682,7 @@ mod tests {
         let (fall, seconds, parts) = (Falling { rate: 5.5 }, 0.2, 2000);
         let mut went = Vector3::zeros();
         for _ in 0..steps {
-            let goal = fall.after(&fall.rest(&away, &speed), seconds) - fall.short(&wish, seconds);
+            let goal = fall.rest(&away, &speed) * fall.growth(seconds) - fall.short(&wish, seconds);
             let before = away;
             let dt = seconds / f64::from(parts);
             for _ in 0..parts {

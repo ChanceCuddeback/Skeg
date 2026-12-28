@@ -111,6 +111,8 @@ pub struct WholeBody<
     low: SVector<S, N>,
     high: SVector<S, N>,
     weights: Weights<S>,
+    /// Along which axes the center of mass counts instead of the base.
+    of_center: [bool; 3],
 }
 
 impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, const C: usize>
@@ -158,6 +160,7 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
                 joints: real(0.01),
                 feet: real(10.0),
             },
+            of_center: [false; 3],
         }
     }
 
@@ -199,6 +202,16 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
             "the lower end must be below the upper one"
         );
         (self.low, self.high) = (low, high);
+        self
+    }
+
+    /// Along which axes of the room [`Aim::accelerations`]`.moving` is about the center of mass of the whole robot, instead of its base.
+    ///
+    /// For the balance, only the center of mass matters. If most of the mass is in the base, that is almost the same. But a humanoid has half of it in its arms and legs, so choose the center for
+    /// the two axes along the ground. For its height, the base is better, or it would bob up and down with each leg that it lifts.
+    #[must_use]
+    pub const fn with_center(mut self, along: [bool; 3]) -> Self {
+        self.of_center = along;
         self
     }
 
@@ -377,6 +390,18 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
             rows.copy_from(&speeding.fixed_rows::<3>(row));
             for mut column in rows.column_iter_mut() {
                 column.component_mul_assign(&weight);
+            }
+        }
+        // Only gravity and the ground move the center of mass, whatever the joints do.
+        let (gravity, share) = (self.robot.tree().gravity(), self.robot.total_mass());
+        for axis in (0..3).filter(|axis| self.of_center[*axis]) {
+            let (row, weight) = (3 * F + axis, weights.moving[axis]);
+            demand[row] = (wanted.moving[axis] - gravity[axis]) * weight;
+            effect.row_mut(row).fill(S::zero());
+            for (f, contact) in feet.iter().enumerate() {
+                for i in 0..3 {
+                    effect[(row, N + 3 * f + i)] = contact.grip[(axis, i)] / share * weight;
+                }
             }
         }
     }

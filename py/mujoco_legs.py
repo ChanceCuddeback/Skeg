@@ -23,7 +23,6 @@ from common import Answers
 from mujoco_robot import Robot
 
 ROOT = Path(__file__).resolve().parent.parent
-RADIUS = 0.02
 SECONDS, EVERY, STEP = 10.5, 2, 0.001
 # When, for how long, and with which force on the body (in N, in the axes of the room).
 SHOVES = [(6.8, 0.1, (0, 50, 0)), (8.0, 0.1, (80, 0, 0)), (9.2, 0.1, (-40, -40, 40))]
@@ -33,6 +32,7 @@ class Controller:
     def __init__(self, friction, what="stand", alone=False):
         self.program = subprocess.Popen([ROOT / "target/release/in_mujoco", what, str(friction), "alone" if alone else "told"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.links, self.base, self.feet, self.ends, self.start = (self.read(name) for name in ("links", "base", "feet", "ends", "start"))
+        self.radius, self.sticky, *self.sensor = self.read("more")
         self.feet = self.feet.reshape(-1, 4)
 
     def read(self, name):
@@ -56,13 +56,15 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, n
     """
     rng = np.random.default_rng(3)
     control = Controller(believed, what, alone)
-    tip = {int(foot[0]): foot[1:] for foot in control.feet}
+    n, f = len(control.links) // 25, len(control.feet)
+    radius = control.radius
 
     def shapes(link):
         if link < 0:
-            return '<site name="sensor" pos="0.02 0 0.03"/>' + carries()
+            return f'<site name="sensor" pos="{" ".join(map(str, control.sensor))}"/>' + carries()
         ball = f'friction="{friction} 0.005 0.0001"'
-        return f'<geom name="foot{link}" type="sphere" size="{RADIUS}" pos="{" ".join(map(str, tip[link]))}" mass="0" {ball}/>' if link in tip else ""
+        return "".join(f'<geom name="foot{i}" type="sphere" size="{radius}" pos="{" ".join(map(str, foot[1:]))}" mass="0" {ball}/>'
+                       for i, foot in enumerate(control.feet) if foot[0] == link)
 
     def carries():
         if load == 0:
@@ -79,45 +81,45 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, n
             place = np.array([x - 9.5, y - 13.5]) * 0.1
             if high > 1e-4 and np.abs(place).max() > 0.35:
                 world += f'<geom type="box" size="0.05 0.05 {high}" pos="{place[0]} {place[1]} {high}" {ground}/>'
-    robot = Robot(control.links, control.base, [0, 0, -9.81], extra=shapes, world=world, ends=control.ends.reshape(-1, 2), sensors='<gyro site="sensor"/><accelerometer site="sensor"/>',
+    robot = Robot(control.links, control.base, [0, 0, -9.81], extra=shapes, world=world, ends=control.ends.reshape(-1, 2), sticky=control.sticky, sensors='<gyro site="sensor"/><accelerometer site="sensor"/>',
                   options=f'timestep="{STEP}" cone="elliptic" impratio="10" integrator="implicitfast"')
     model, data = robot.model, robot.data
-    robot.put(control.start[:3] + [0, 0, RADIUS], [1, 0, 0, 0], control.start[3:], np.zeros(18))
-    feet = [model.geom(f"foot{int(foot[0])}").id for foot in control.feet]
-    rows, touching, saw = [], np.zeros(4), []
+    robot.put(control.start[:3] + [0, 0, radius], [1, 0, 0, 0], control.start[3:], np.zeros(6 + n))
+    feet = [model.geom(f"foot{i}").id for i in range(f)]
+    rows, touching, saw = [], np.zeros(f), []
     # Somebody holds it still until it starts.
     felt = [np.r_[0, 0, 0, 0, 0, 9.81]]
     own = np.random.default_rng(seed)
-    offsets = np.r_[own.normal(size=3) * 0.01, own.normal(size=3) * 0.05], own.normal(size=12) * 0.005
+    offsets = np.r_[own.normal(size=3) * 0.01, own.normal(size=3) * 0.05], own.normal(size=n) * 0.005
     for k in range(int(seconds / STEP)):
         time = k * STEP
         if k % EVERY == 0:
             seen = np.r_[time, data.qpos[:7], data.qpos[robot.positions], data.qvel[robot.order]]
-            off = np.r_[0, np.full(3, 0.002), np.full(4, 0.002), np.full(12, 0.002), np.full(3, 0.03), np.full(3, 0.02), np.full(12, 0.05)]
-            sees, feels = seen + noise * off * rng.normal(size=38), np.mean(felt, axis=0)
+            off = np.r_[0, np.full(3, 0.002), np.full(4, 0.002), np.full(n, 0.002), np.full(3, 0.03), np.full(3, 0.02), np.full(n, 0.05)]
+            sees, feels = seen + noise * off * rng.normal(size=len(seen)), np.mean(felt, axis=0)
             if alone:
                 # In rad/s per √Hz, and in m/s² per √Hz.
                 feels = feels + offsets[0] + np.repeat([5e-4, 3e-3], 3) * own.normal(size=6) / np.sqrt(EVERY * STEP)
-                sees = np.r_[time, np.full(7, np.nan), seen[8:20] + offsets[1] + 0.001 * own.normal(size=12), np.full(6, np.nan), seen[26:] + 0.05 * own.normal(size=12)]
+                sees = np.r_[time, np.full(7, np.nan), seen[8 : 8 + n] + offsets[1] + 0.001 * own.normal(size=n), np.full(6, np.nan), seen[14 + n :] + 0.05 * own.normal(size=n)]
             saw.append(np.r_[sees, touching, feels])
             felt = []
             answer = control.ask(saw[max(len(saw) - 1 - late, 0)])
-        data.qfrc_applied[robot.order[6:]] = answer[:12]
+        data.qfrc_applied[robot.order[6:]] = answer[:n]
         data.xfrc_applied[robot.body(-1), :3] = sum(np.array(force) * (start <= time < start + length) for start, length, force in shoves)
         mujoco.mj_step(model, data)
         felt.append(data.sensordata.copy())
         if k % EVERY == 0:
-            pushes, speeds = np.zeros((4, 3)), np.zeros(4)
+            pushes = np.zeros((f, 3))
             for i in range(data.ncon):
                 contact, force = data.contact[i], np.zeros(6)
                 mujoco.mj_contactForce(model, data, i, force)
-                for f, geom in enumerate(feet):
+                for i_foot, geom in enumerate(feet):
                     if geom in contact.geom:
-                        pushes[f] += contact.frame.reshape(3, 3).T @ force[:3] * (1 if contact.geom[1] == geom else -1)
+                        pushes[i_foot] += contact.frame.reshape(3, 3).T @ force[:3] * (1 if contact.geom[1] == geom else -1)
             places = np.array([data.geom_xpos[geom].copy() for geom in feet])
             touching = pushes[:, 2] > 1.0
-            rows.append(np.r_[seen, answer[:25], pushes.ravel(), places.ravel(), answer[25:]])
-        if data.qpos[2] < 0.1:
+            rows.append(np.r_[seen, answer[: n + 3 * f + 1], pushes.ravel(), places.ravel(), answer[n + 3 * f + 1 :]])
+        if data.qpos[2] < 0.3 * control.start[2]:
             break
     control.program.stdin.close()
     return np.array(rows)
