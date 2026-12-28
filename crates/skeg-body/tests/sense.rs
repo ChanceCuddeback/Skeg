@@ -143,8 +143,18 @@ struct Compared {
     offset: f64,
 }
 
+/// What the feet do and say.
+#[derive(Clone, Copy, PartialEq)]
+enum Feet {
+    Honest,
+    /// The one that is not used slides at 1 m/s, and says that it stands.
+    Slide,
+    /// None of them touches anything for the last 0.4 s.
+    Fly,
+}
+
 /// `noise` 1 is as the filter expects. Two of the three feet stand at any time, and one goes somewhere else every 0.3 s.
-fn compare(seed: u64, noise: f64, seconds: f64) -> Compared {
+fn compare(seed: u64, noise: f64, seconds: f64, all: Feet) -> Compared {
     let ((robot, feet), sensor) = (robot(), inertial());
     let mut random = Random(seed);
     let offset = random.vector(sensor.offset * noise);
@@ -185,17 +195,25 @@ fn compare(seed: u64, noise: f64, seconds: f64) -> Compared {
 
         // One foot is in the air and comes down somewhere else.
         let (round, swings) = (k / 75, k / 75 % 3);
-        if k % 75 == 74 && k > 75 {
+        // There and back, so that it does not get too far away.
+        let slides = if round % 6 < 3 { 1.0 } else { -1.0 };
+        if all == Feet::Honest && k % 75 == 74 && k > 75 {
             places[swings] += Vector3::new(
                 0.05 * (round as f64).sin(),
                 0.05 * (round as f64).cos(),
                 0.0,
             );
         }
+        if all == Feet::Slide && k >= 75 {
+            places[swings].x += slides * STEP;
+        }
         let [place, speed, _, now, _] = truth(time);
         let legs: [[Vector3<f64>; 2]; FEET] = from_fn(|f| {
             let from = turn.inverse() * (places[f] - place);
-            let own = rolls(&turn, &now, f, time);
+            let mut own = rolls(&turn, &now, f, time);
+            if all == Feet::Slide && f == swings && k >= 75 {
+                own.x += slides;
+            }
             let moves = turn.inverse() * (own - speed) - now.cross(&from);
             [from, moves + random.vector(SLIP * noise)]
         });
@@ -212,7 +230,11 @@ fn compare(seed: u64, noise: f64, seconds: f64) -> Compared {
                     axis => legs[i / 4][1][axis],
                 }),
             },
-            standing: from_fn(|f| f != swings || k < 75),
+            standing: from_fn(|f| match all {
+                Feet::Honest => f != swings || k < 75,
+                Feet::Slide => true,
+                Feet::Fly => k + 100 < steps,
+            }),
         };
         let time = if k == 0 { 0.0 } else { STEP };
         let state = sense.step(&felt, Elapsed::seconds(time)).unwrap();
@@ -249,16 +271,142 @@ fn without_noise_it_knows_everything() {
         up,
         offset,
         ..
-    } = compare(1, 0.0, 20.0);
+    } = compare(1, 0.0, 20.0, Feet::Honest);
     println!("off by {place:.1e} m, {speed:.1e} m/s, {up:.1e} rad and {offset:.1e} rad/s");
     // The gyroscope says how it turned on average over the last step, and the joints how they move now. That costs a few mm/s.
     assert!(place < 5e-3 && speed < 5e-3 && up < 1e-3 && offset < 1e-3);
 }
 
+#[test]
+fn a_foot_that_slides_does_not_count() {
+    let off = compare(1, 0.0, 10.0, Feet::Slide);
+    println!("off by {:.1e} m, {:.1e} m/s", off.place, off.speed);
+    assert!(off.place < 5e-3 && off.speed < 5e-3 && off.up < 1e-3);
+}
+
+#[test]
+fn in_the_air_it_goes_on() {
+    let off = compare(1, 0.0, 10.0, Feet::Fly);
+    println!("off by {:.1e} m, {:.1e} m/s", off.place, off.speed);
+    assert!(off.place < 5e-3 && off.speed < 5e-3 && off.up < 1e-3);
+}
+
+/// At rest, with the base turned like this.
+fn rests(
+    turn: &UnitQuaternion<f64>,
+    robot: &Floating<f64, 12>,
+    feet: &[Foot<f64>; FEET],
+) -> Felt<f64, 12, FEET> {
+    let up = turn.inverse() * Vector3::z();
+    let feet = feet.map(|foot| foot.link.unwrap());
+    let mut positions = SVector::<f64, 12>::zeros();
+    for (f, link) in feet.iter().enumerate() {
+        // All at the same height below the base.
+        let to_side = Vector3::new([0.3, 0.3, -0.3][f], [0.2, -0.2, 0.0][f], 0.0);
+        let place = turn.inverse() * to_side - up * 0.4;
+        positions.fixed_rows_mut::<3>(link - 3).copy_from(&place);
+        assert!((robot.tree().point(&positions, *link, &Vector3::zeros()) - place).amax() < 1e-12);
+    }
+    Felt {
+        turning: Vector3::zeros(),
+        acceleration: inertial().pose.turn.inverse() * up * 9.81,
+        joints: Joints {
+            positions,
+            speeds: SVector::zeros(),
+        },
+        standing: [true; FEET],
+    }
+}
+
+/// And it stays right for hours: rounding does not make its turn longer or shorter.
+#[test]
+fn it_starts_crooked_and_stays_so() {
+    let (robot, feet) = robot();
+    let turn = UnitQuaternion::from_euler_angles(0.3, -0.2, 0.0);
+    let felt = rests(&turn, &robot, &feet);
+    let mut sense = Sense::new(robot, feet, inertial(), SLIP).with_round_feet(RADIUS);
+    let first = sense.step(&felt, Elapsed::seconds(0.0)).unwrap();
+    let off = (first.pose.turn.inverse() * Vector3::z()).angle(&(turn.inverse() * Vector3::z()));
+    assert!(off < 1e-7, "{off}");
+    assert!((first.pose.place - Vector3::new(0.0, 0.0, 0.4 + RADIUS)).amax() < 1e-12);
+
+    let feet = feet.map(|foot| Foot {
+        link: foot.link,
+        at: foot.at.cast::<f32>(),
+        friction: 1.0,
+        strongest: 1.0,
+    });
+    let sensor = inertial();
+    let sensor = Inertial {
+        pose: sensor.pose.cast(),
+        turning_noise: 1e-3,
+        acceleration_noise: 1e-2,
+        offset: 0.02,
+        drift: 1e-4,
+    };
+    let mut sense = Sense::new(robot.cast(), feet, sensor, 0.05).with_round_feet(0.04);
+    let felt = Felt {
+        turning: Vector3::new(1e-3, -2e-3, 3e-3),
+        acceleration: felt.acceleration.cast(),
+        joints: Joints {
+            positions: felt.joints.positions.cast(),
+            speeds: SVector::zeros(),
+        },
+        standing: [true; FEET],
+    };
+    let mut last = sense.step(&felt, Elapsed::START).unwrap();
+    for _ in 0..30_000 {
+        last = sense.step(&felt, Elapsed::seconds(0.002)).unwrap();
+    }
+    assert!((last.pose.turn.coords.norm() - 1.0).abs() < 1e-6);
+    let off =
+        (last.pose.turn.inverse() * Vector3::z()).angle(&(turn.inverse() * Vector3::z()).cast());
+    // It found that its gyroscope is wrong by that, except about the direction of up, where nothing tells it.
+    assert!(
+        off < 2e-3 && last.speeds.moving.norm() < 1e-3,
+        "{off} {last:?}"
+    );
+}
+
+#[test]
+fn nonsense_changes_nothing() {
+    let (robot, feet) = robot();
+    let felt = rests(&UnitQuaternion::identity(), &robot, &feet);
+    let mut sense = Sense::new(robot, feet, inertial(), SLIP);
+    let step = Elapsed::seconds(STEP);
+    sense.step(&felt, step).unwrap();
+    let before = sense.state();
+    for nonsense in [f64::NAN, f64::INFINITY] {
+        for part in 0..4 {
+            let mut wrong = felt;
+            match part {
+                0 => wrong.turning.x = nonsense,
+                1 => wrong.acceleration.y = nonsense,
+                2 => wrong.joints.positions[4] = nonsense,
+                _ => wrong.joints.speeds[7] = nonsense,
+            }
+            assert_eq!(sense.step(&wrong, step), None);
+        }
+        assert_eq!(sense.step(&felt, Elapsed::seconds(nonsense)), None);
+    }
+    assert_eq!(sense.step(&felt, Elapsed::seconds(-1.0)), None);
+    // So large that the numbers overflow on the way.
+    let mut wrong = felt;
+    wrong.acceleration.x = 1e308;
+    assert_eq!(sense.step(&wrong, Elapsed::seconds(1e3)), None);
+    assert_eq!(sense.state(), before);
+    // What it remembers is all that matters.
+    let next = sense.step(&felt, step);
+    sense.restore(before);
+    assert_eq!(sense.step(&felt, step), next);
+}
+
 /// If the noise is as it expects, it knows how wrong it is.
 #[test]
 fn it_is_as_sure_as_it_should_be() {
-    let runs: Vec<Compared> = (0..20).map(|seed| compare(100 + seed, 1.0, 20.0)).collect();
+    let runs: Vec<Compared> = (0..20)
+        .map(|seed| compare(100 + seed, 1.0, 20.0, Feet::Honest))
+        .collect();
     let mean = |part: fn(&Compared) -> f64| runs.iter().map(part).sum::<f64>() / runs.len() as f64;
     let (surprise, place) = (mean(|run| run.surprise), mean(|run| run.place));
     let (speed, up, offset) = (
@@ -291,5 +439,9 @@ fn steps_of_a_motion_keep_the_laws() {
         let transport: SMatrix<f64, 9, 9> = x.transport(&step);
         let right = x.plus(&step).plus(&(transport * error));
         assert!(left.minus(&right).largest() < 1e-9);
+        let mut carried = SMatrix::<f64, 9, 2>::from_fn(|_, _| random.normal());
+        let expected = transport * carried;
+        x.carry(&step, &mut carried);
+        assert!((carried - expected).amax() < 1e-12);
     }
 }
