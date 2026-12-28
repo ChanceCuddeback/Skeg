@@ -90,9 +90,14 @@ little to be safe.
   the wrong state, and with right readings again, the pendulum fell, went around once, and stood after 41 to 48
   steps of 0.05 s. With 100 rad/s, it took up to 74 steps and three turns. One that never got the reading did not
   move. The docs say that a plan stays close to the last one, and name `suggest`, but nothing notices the case.
+  For an `Ilqr`, what it remembered before the reading, given back with `restore`, or a suggested plan straight
+  back kept it within 0.007 rad. Both need somebody who notices the reading.
 - **A first plan can go the long way.** A pendulum that starts 0.3 rad from upright, with a motor that could push
-  it straight back, falls and comes up on the other side, with an `Mpc` and with an `Ilqr`. The first plan starts
-  from inputs of 0.
+  it straight back, falls and comes up on the other side, with an `Mpc` and with an `Ilqr`. From 0.02 rad as well.
+  The first plan starts from inputs of 0, and with those the pendulum falls. `suggest` helps: with the inputs of a
+  simple feedback, both hold it. But only if the next step says that no time has passed. Otherwise the plan is
+  moved on by that time first, and without its first input it lets the pendulum fall as well. The docs of
+  `suggest` do not say for which moment its inputs are, and the example of `Ilqr` gives its first step a time.
 - **A `Tree` takes a link that nothing resists, and then answers NaN.** A last link without mass, inertia and rotor,
   such as a flange or the frame of a sensor, passes `Tree::new`. The mass matrix has no inverse then, and
   `accelerations` is NaN for every joint.
@@ -104,7 +109,8 @@ little to be safe.
 - A planner that does not let one reading replace a good plan. For example, it also tries the plan from before
   the last reading, or one that you name, and keeps the cheaper one, for the price of one more pass. And how far a
   state is from where the last plan expected it, in the answer, so that the caller can refuse a reading.
-- A first plan that can come from a `Policy`, such as the LQR that holds the target.
+- A first plan that can come from a `Policy`, such as the LQR that holds the target. And docs for `suggest` that
+  say for which moment its inputs are, or a `suggest` after which the next step does not move the plan on.
 - `Tree::new` refuses a joint that moves nothing with any mass, or the docs say to join such a link to its parent.
 - `Region::new` refuses a shape that is not symmetric or is negative in some direction.
 - An example for `learn` with a `Health` behind it, which stops using a sensor that is called quiet. And a gate in
