@@ -49,7 +49,7 @@
 //!
 //! - **Actuators whose effect is not in proportion to the command.** Choose something for the command that is, such as the thrust of a propeller and not its speed.
 //! - **Strict priorities.** A weight that is 10 times larger makes an error 100 times as expensive, but not infinitely so.
-//! - **Many actuators.** Its work grows with about the cube of their number. It is made for up to about 12. For more, or for other kinds of limits, take [`Panoc`](crate::optimize::Panoc).
+//! - **Many actuators.** Its work grows with about the cube of their number. It is made for up to about 12. For more, or for limits of several of them together, take [`Squares`](crate::optimize::squares::Squares).
 
 use nalgebra::{ComplexField, SMatrix, SVector};
 use num_traits::float::FloatCore;

@@ -48,6 +48,7 @@ A model starts in the project that needs it. If a second one wants it as well, i
 | `optimize::linear` | model predictive control for linear models, with nearly everything computed in advance | the model is linear, the cost is quadratic, and the plan is long or the limits have other shapes, such as the cones of friction and of a rocket engine |
 | `optimize::ilqr` | plans by solving an LQR around the last plan (iterative LQR). Hands out gains with each plan, for a fast loop in between | the model is smooth |
 | `optimize::tube` | leaves room for gusts at all limits, for each of the three above (tube MPC). For the two linear ones, it can also keep a backup, so that there is always a next plan | a limit must hold although something pushes, and you know how hard it can |
+| `optimize::squares` | finds the best numbers for a small least-squares problem with limits, exactly | the problem is different in every step, such as for the motors of a robot with legs |
 | `optimize::sampling` | plans by trying many variations (MPPI, CEM) | the cost has jumps, or you have no derivatives, and you have a lot of computing time |
 | `mesh` | a table over a grid, with values in between | `skeg-lab-optimal` found a policy or a cost by dynamic programming |
 | `region` | when to hand over from one controller to the next, by regions of attraction and funnels | you have several controllers that each work somewhere (LQR-trees) |
