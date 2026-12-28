@@ -2,7 +2,7 @@
 
 mod common;
 
-use core::array::from_fn;
+use core::{array::from_fn, f64::consts::PI};
 
 use common::Largest;
 use skeg::{
@@ -10,7 +10,9 @@ use skeg::{
     manifold::Manifold,
     nalgebra::{Matrix3, Rotation3, SMatrix, SVector, UnitQuaternion, Vector3},
 };
-use skeg_body::{Base, Felt, Floating, Foot, Inertial, Joint, Joints, Link, Moving, Pose, Sense};
+use skeg_body::{
+    Base, Felt, Floating, Foot, Inertial, Joint, Joints, Link, Moving, Pose, Sense, Sight,
+};
 
 const STEP: f64 = 0.004;
 const FEET: usize = 3;
@@ -366,6 +368,78 @@ fn it_starts_crooked_and_stays_so() {
         off < 2e-3 && last.speeds.moving.norm() < 1e-3,
         "{off} {last:?}"
     );
+}
+
+/// It starts at the origin and looks along x. If somebody sees that this is wrong, it believes that bit by bit.
+#[test]
+fn it_believes_what_somebody_sees() {
+    let (robot, feet) = robot();
+    let turn = UnitQuaternion::from_euler_angles(0.2, -0.1, 0.0);
+    let felt = rests(&turn, &robot, &feet);
+    let mut sense = Sense::new(robot, feet, inertial(), SLIP).with_round_feet(RADIUS);
+    let mut random = Random(3);
+    let (place, heading) = (Vector3::new(1.0, -2.0, 0.3), 2.5);
+    let nothing = Sight {
+        place: None,
+        heading: None,
+    };
+    assert!(sense.see(&nothing) && sense.estimate().is_none());
+    let mut state = sense.step(&felt, Elapsed::seconds(0.0)).unwrap();
+    let mut worst = 0.0_f64;
+    for k in 0..15_000 {
+        state = sense.step(&felt, Elapsed::seconds(STEP)).unwrap();
+        // The feet do not know anything about the room, so they must not pull it back. Between two sights, it stays where it is.
+        if k % 25 == 0 {
+            let sight = Sight {
+                place: Some((place + random.vector(0.05), 0.05)),
+                heading: Some((heading + 0.1 * random.normal() - 2.0 * PI, 0.1)),
+            };
+            let before = state;
+            assert!(sense.see(&sight));
+            state = sense.step(&felt, Elapsed::seconds(STEP)).unwrap();
+            if k > 10_000 {
+                worst = worst.max((state.pose.place - place).norm());
+                assert!((state.pose.place - before.pose.place).norm() < 0.04);
+            }
+        }
+        assert!(
+            state.speeds.moving.norm() < 0.02,
+            "{k} {}",
+            state.speeds.moving
+        );
+    }
+    let ahead = state.pose.turn * Vector3::x();
+    let off = ahead.y.atan2(ahead.x) - heading;
+    println!(
+        "off by {worst:.3} m and {off:.3} rad, although each sight is off by 0.05 m and 0.1 rad"
+    );
+    assert!(worst < 0.05 && off.abs() < 0.05);
+    // What is up did not change.
+    let up = (state.pose.turn.inverse() * Vector3::z()).angle(&(turn.inverse() * Vector3::z()));
+    assert!(up < 1e-2, "{up}");
+
+    let before = sense.state();
+    for wrong in [
+        Sight {
+            place: Some((Vector3::new(f64::NAN, 0.0, 0.0), 1.0)),
+            ..nothing
+        },
+        Sight {
+            place: Some((place, 0.0)),
+            ..nothing
+        },
+        Sight {
+            heading: Some((0.0, f64::INFINITY)),
+            ..nothing
+        },
+        Sight {
+            heading: Some((f64::NAN, 1.0)),
+            ..nothing
+        },
+    ] {
+        assert!(!sense.see(&wrong));
+    }
+    assert_eq!(sense.state(), before);
 }
 
 #[test]

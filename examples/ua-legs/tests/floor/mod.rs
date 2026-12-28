@@ -16,6 +16,7 @@ pub struct World<const N: usize, const F: usize> {
     pub state: State<f64, N>,
 }
 
+#[allow(dead_code, reason = "not every test needs all of it")]
 impl<const N: usize, const F: usize> World<N, F> {
     pub fn new(robot: Floating<f64, N>, feet: [Foot<f64>; F], state: State<f64, N>) -> Self {
         Self {
@@ -27,13 +28,13 @@ impl<const N: usize, const F: usize> World<N, F> {
     }
 
     /// Where the feet are.
-    #[allow(dead_code, reason = "not every test needs it")]
     pub fn places(&self) -> [Vector3<f64>; F] {
         self.feet
             .map(|foot| self.robot.point(&self.state, foot.link, &foot.at))
     }
 
-    fn pushes(&mut self) -> [Vector3<f64>; F] {
+    /// What the floor does to each foot.
+    pub fn pushes(&mut self) -> [Vector3<f64>; F] {
         core::array::from_fn(|f| {
             let foot = &self.feet[f];
             let (place, speed) = self.robot.moving_point(&self.state, foot.link, &foot.at);

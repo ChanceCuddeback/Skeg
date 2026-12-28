@@ -5,7 +5,10 @@ use skeg::{
     Controller, Elapsed,
     kalman::{Estimate, Offset, Prediction, RootEstimate, Step as Moved},
     manifold::Manifold,
-    nalgebra::{Matrix3, SMatrix, SVector, UnitQuaternion, Vector3},
+    nalgebra::{
+        ComplexField, Matrix1, Matrix3, RealField, SMatrix, SVector, UnitQuaternion, Vector1,
+        Vector3,
+    },
     real::{Real, all_finite, real},
 };
 
@@ -39,6 +42,15 @@ pub struct Felt<S, const N: usize, const F: usize> {
     pub joints: Joints<S, N>,
     /// Which feet stand on the ground.
     pub standing: [bool; F],
+}
+
+/// What somebody sees from outside, or what the robot sees of the room: a camera with a map, motion capture, or satellites.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sight<S> {
+    /// Where the origin of the base is, and how far off that may be, in m (one sigma, along each axis). `None` if nobody knows.
+    pub place: Option<(Vector3<S>, S)>,
+    /// Where the x axis of the base points from above, from that of the room to the left, and how far off that may be, in rad. `None` if nobody knows.
+    pub heading: Option<(S, S)>,
 }
 
 /// What the filter works out: how the sensor is turned in the room, how fast it moves, and what its gyroscope says at rest.
@@ -103,6 +115,8 @@ pub struct SenseState<S: Real, const F: usize> {
     place: Vector3<S>,
     /// Where each foot stands, if it does.
     holds: [Option<Vector3<S>>; F],
+    /// How unsure it is about its place, as a variance in m².
+    doubt: S,
 }
 
 /// Works out the [`State`] of a robot with feet from what it feels itself: a gyroscope, an accelerometer, its joints, and which feet stand. (Leg odometry with an
@@ -119,7 +133,7 @@ pub struct SenseState<S: Real, const F: usize> {
 /// # What it cannot know
 ///
 /// - **Where it is in the room, and which way it looks.** It starts at 0 and counts from there, and small errors add up with each step. For the balance, that
-///   does not matter. If you need it, add a camera or a map.
+///   does not matter. If you need it, tell it with [`see`](Self::see) whenever somebody knows.
 /// - **That a foot slides.** It ignores one that is much faster than the noise, but not one that slides slowly.
 /// - **How it moves in the air,** for long. It goes on with the accelerometer, and that is good for about a second.
 ///
@@ -138,6 +152,8 @@ pub struct Sense<S: Real, const N: usize, const F: usize> {
 const GATE: f64 = 4.0;
 /// How far off the first guess of what is up may be, in rad.
 const TILT: f64 = 0.05;
+/// How fast its place gets wrong if nobody sees it, in m per √s.
+const WANDER: f64 = 0.02;
 /// How fast it may be at the start, in m/s.
 const START: f64 = 0.05;
 
@@ -175,6 +191,7 @@ impl<S: Real, const N: usize, const F: usize> Sense<S, N, F> {
                 known: None,
                 place: Vector3::zeros(),
                 holds: [None; F],
+                doubt: S::zero(),
             },
         }
     }
@@ -199,6 +216,79 @@ impl<S: Real, const N: usize, const F: usize> Sense<S, N, F> {
     /// What it knows about its motion, and how well. `None` before the first reading.
     pub fn estimate(&self) -> Option<&Estimate<S, 9, Moving<S>>> {
         self.memory.known.as_ref().map(RootEstimate::estimate)
+    }
+
+    /// Corrects where it is and which way it looks. Call it after [`step`](Controller::step), whenever there is something new. Any rate will do, and it need not be regular.
+    ///
+    /// The better it knows its place itself, the less it moves. So noise in what it sees hardly shakes it, and the drift still goes away. Before the first step, nothing happens.
+    ///
+    /// `false` if that made no sense: a number that is not finite, or a noise that is not above 0. Then it changes nothing.
+    pub fn see(&mut self, sight: &Sight<S>) -> bool {
+        let is_noise = |noise: &S| FloatCore::is_finite(*noise) && *noise > S::zero();
+        let is_fine = sight
+            .place
+            .is_none_or(|(place, noise)| all_finite(&place) && is_noise(&noise))
+            && sight
+                .heading
+                .is_none_or(|(heading, noise)| FloatCore::is_finite(heading) && is_noise(&noise));
+        let Some(mut known) = self.memory.known.filter(|_| is_fine) else {
+            return is_fine;
+        };
+        let own = self.inertial.pose;
+        let SenseState {
+            mut place,
+            mut holds,
+            mut doubt,
+            ..
+        } = self.memory;
+        if let Some((heading, noise)) = sight.heading {
+            let turn = known.estimate().mean.turn;
+            let ahead = turn * (own.turn.inverse() * Vector3::x());
+            // How the heading changes with a small turn about each axis of the room. If it looks straight up, there is none.
+            let flat = FloatCore::max(ahead.x * ahead.x + ahead.y * ahead.y, real(1e-3));
+            let about = Vector3::new(
+                -ahead.z * ahead.x / flat,
+                -ahead.z * ahead.y / flat,
+                S::one(),
+            );
+            let mut slopes = SMatrix::<S, 1, 9>::zeros();
+            slopes
+                .fixed_view_mut::<1, 3>(0, 0)
+                .copy_from(&(turn.inverse() * about).transpose());
+            // The short way round.
+            let off = heading - RealField::atan2(ahead.y, ahead.x);
+            let off = RealField::atan2(ComplexField::sin(off), ComplexField::cos(off));
+            known = Prediction::from_root(&known)
+                .correct(
+                    Vector1::new(off),
+                    slopes,
+                    Matrix1::new(noise * noise),
+                    &mut Offset::default(),
+                )
+                .known();
+            // Its feet stay where they are for the robot, so they turn around it.
+            let change = known.estimate().mean.turn * turn.inverse();
+            for hold in holds.iter_mut().flatten() {
+                *hold = place + change * (*hold - place);
+            }
+        }
+        if let Some((seen, noise)) = sight.place {
+            let turn = known.estimate().mean.turn;
+            let share = doubt / (doubt + noise * noise);
+            let shift = (seen + turn * (own.turn.inverse() * own.place) - place) * share;
+            place += shift;
+            for hold in holds.iter_mut().flatten() {
+                *hold += shift;
+            }
+            doubt *= S::one() - share;
+        }
+        self.memory = SenseState {
+            known: Some(known),
+            place,
+            holds,
+            doubt,
+        };
+        true
     }
 
     /// At rest, the accelerometer shows what is up. It looks along the x axis of the room.
@@ -435,11 +525,13 @@ impl<S: Real, const N: usize, const F: usize> Controller for Sense<S, N, F> {
         let is_fine = all_finite(&state.pose.place)
             && all_finite(&state.speeds.moving)
             && all_finite(&turn.coords);
+        let doubt = before.doubt + real::<S>(WANDER * WANDER) * time.since_last;
         is_fine.then(|| {
             self.memory = SenseState {
                 known: Some(known),
                 place: middle,
                 holds,
+                doubt,
             };
             state
         })

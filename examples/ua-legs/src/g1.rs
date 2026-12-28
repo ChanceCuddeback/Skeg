@@ -8,8 +8,8 @@ use skeg::{
     real::{Real, real},
 };
 use skeg_body::{
-    Base, Floating, Foot, Gait, Inertial, Joint, Link, Pose, Sense, State, Walk, Weights, Whole,
-    WholeBody, Wish,
+    Base, Floating, Foot, Gait, Inertial, Joint, Link, Pose, Sense, State, Touch, Walk, Weights,
+    Whole, WholeBody, Wish,
 };
 
 pub use crate::g1_links::PARTS;
@@ -131,6 +131,15 @@ pub fn sense<S: Real>() -> Sense<S, JOINTS, CORNERS> {
         drift: real(1e-4),
     };
     Sense::new(robot().cast(), feet(1.0), inertial, real(0.1))
+}
+
+/// How it knows which feet stand if they have no switches.
+pub fn touch<S: Real>() -> Touch<S, JOINTS, CORNERS, 24> {
+    let sensor = Pose {
+        place: Vector3::from(SENSOR).map(real),
+        turn: UnitQuaternion::identity(),
+    };
+    Touch::new(robot().cast(), feet(1.0), sensor, real(40.0), real(0.008))
 }
 
 /// How it takes steps.

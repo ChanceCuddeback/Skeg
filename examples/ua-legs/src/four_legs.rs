@@ -6,7 +6,7 @@ use skeg::{
     real::{Real, real},
 };
 use skeg_body::{
-    Aim, Base, Floating, Foot, Gait, Inertial, Joint, Link, Pose, Sense, State, Step, Walk,
+    Aim, Base, Floating, Foot, Gait, Inertial, Joint, Link, Pose, Sense, State, Step, Touch, Walk,
     Weights, Whole, WholeBody, Wish,
 };
 
@@ -220,6 +220,15 @@ pub fn sense<S: Real>() -> Sense<S, JOINTS, FEET> {
         drift: real(1e-4),
     };
     Sense::new(robot().cast(), feet(1.0), inertial, real(0.05)).with_round_feet(real(0.02))
+}
+
+/// How it knows which feet stand if they have no switches.
+pub fn touch<S: Real>() -> Touch<S, JOINTS, FEET, 12> {
+    let sensor = Pose {
+        place: Vector3::new(real(0.02), S::zero(), real(0.03)),
+        turn: UnitQuaternion::identity(),
+    };
+    Touch::new(robot().cast(), feet(1.0), sensor, real(8.0), real(0.005))
 }
 
 /// How it takes steps: a trot, with 0.16 s for each step.

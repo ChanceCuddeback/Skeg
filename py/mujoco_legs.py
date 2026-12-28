@@ -1,4 +1,4 @@
-"""A robot with four legs in MuJoCo, steered by `skeg-body`.
+"""A robot with four legs and a humanoid in MuJoCo, steered by `skeg-body`.
 
 `cargo run --release -p ua-legs --bin in_mujoco` is the controller. It runs in `f32`, 500 times per second. MuJoCo simulates the robot with friction and round feet,
 and somebody pushes it. The controller does not know that.
@@ -8,7 +8,8 @@ and somebody pushes it. The controller does not know that.
     python py/mujoco_legs.py
     python py/mujoco_legs.py --table
 
-Writes two runs to `examples/ua-legs/tests/reference`: it stands (`stand.txt`), and it walks (`trot.txt`). Tests and the examples `four_legs` and `trot` read them. With `--table`, it only
+Writes runs to `examples/ua-legs/tests/reference`: it stands (`stand.txt`), it walks (`trot.txt`), and a humanoid does (`walk.txt`). Tests and the examples `four_legs`, `trot`, `alone` and
+`humanoid` read them. With `--table`, it only
 counts how many shoves it survives, which takes a few minutes.
 """
 import subprocess
@@ -30,7 +31,7 @@ SHOVES = [(6.8, 0.1, (0, 50, 0)), (8.0, 0.1, (80, 0, 0)), (9.2, 0.1, (-40, -40, 
 
 class Controller:
     def __init__(self, friction, what="stand", alone=False):
-        self.program = subprocess.Popen([ROOT / "target/release/in_mujoco", what, str(friction), "alone" if alone else "told"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.program = subprocess.Popen([ROOT / "target/release/in_mujoco", what, str(friction), alone if isinstance(alone, str) else "alone" if alone else "told"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.links, self.base, self.feet, self.ends, self.start = (self.read(name) for name in ("links", "base", "feet", "ends", "start"))
         self.radius, self.sticky, *self.sensor = self.read("more")
         self.feet = self.feet.reshape(-1, 4)
@@ -52,7 +53,7 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, n
     The controller knows nothing of these: `noise` in what it sees (1 is like sensors that you can buy), a `load` in kg on its back, plates on the floor
     that are up to `rough` m high, and that it sees everything so many steps too `late`.
     If it is `alone`, nobody tells it where it is and how it moves. It only has a gyroscope and an accelerometer with noise and with constant errors, its joints, which are not
-    calibrated perfectly, and its feet.
+    calibrated perfectly, and its feet. If `alone` is "numb", there are no switches in its feet either.
     """
     rng = np.random.default_rng(3)
     control = Controller(believed, what, alone)
@@ -131,7 +132,7 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, n
                     pushes[i_foot] += contact.frame.reshape(3, 3).T @ force[:3] * (1 if contact.geom[1] == feet[i_foot] else -1)
             # Nobody can tell which corner of a sole touches the ground.
             touching = np.array([sum(pushes[i, 2] for i in range(f) if links[i] == link) > 1.0 for link in links])
-            rows.append(np.r_[seen, answer[: n + 3 * f + 1], pushes.ravel(), places.ravel(), answer[n + 3 * f + 1 :]])
+            rows.append(np.r_[seen, answer[: n + 3 * f + 1], pushes.ravel(), places.ravel(), answer[n + 3 * f + 1 : n + 3 * f + 11]])
         if data.qpos[2] < 0.3 * control.start[2]:
             break
     control.program.stdin.close()
@@ -181,7 +182,8 @@ def table():
 def record(answers, name, run, parts):
     """Every 40 ms. The controller works in `f32`, so more digits would not mean anything."""
     for part in parts:
-        columns = dict(time=(0, 1), seen=(1, 38), torques=(38, 50), wanted=(50, 62), pushes=(63, 75), feet=(75, 87), pose=(1, 8), moving=(20, 23), thinks=(87, 97))[part]
+        # Those of the robot with four legs, or of the humanoid.
+        columns = dict(time=(0, 1), pose=(1, 8), moving=(37, 40), feet=(150, 174), thinks=(174, 184))[part] if name == "walk" else dict(time=(0, 1), seen=(1, 38), torques=(38, 50), wanted=(50, 62), pushes=(63, 75), feet=(75, 87), pose=(1, 8), moving=(20, 23), thinks=(87, 97))[part]
         answers[f"{name}.{part}"] = [float(f"{x:.7g}") for x in np.ravel(run[::20, slice(*columns)])]
 
 
@@ -207,4 +209,12 @@ if __name__ == "__main__":
     run = simulate(0.3, 0.6, "trot", HARD_SHOVES, 13.5, **ALONE)
     print(f"trot, alone: {'fine' if run[-1, 0] > 13.4 else 'fell'} after {run[-1, 0]:.1f} s")
     record(answers, "alone", run, ("time", "pose", "moving", "thinks"))
+    answers.save(tolerance=1e-3)
+
+    # The Unitree G1.
+    answers = Answers("walk", __file__)
+    answers.file = ROOT / "examples/ua-legs/tests/reference/walk.txt"
+    run = simulate(0.4, 0.6, "walk", [(1.0, 0.1, (0, 150, 0)), (6.0, 0.1, (-150, 0, 0)), (9.0, 0.1, (0, -150, 0)), (13.0, 0.1, (106, 106, 0))], 18, **ALONE)
+    print(f"walk: {'fine' if run[-1, 0] > 17.9 else 'fell'} after {run[-1, 0]:.1f} s")
+    record(answers, "walk", run, ("time", "pose", "moving", "feet", "thinks"))
     answers.save(tolerance=1e-3)

@@ -73,3 +73,29 @@ fn it_stands_on_all_corners_of_its_feet() {
     );
     assert!(center.x > places[0].x + 0.04 && center.x < places[2].x - 0.04);
 }
+
+/// `MuJoCo` made it hard: a delay, 2 kg that nobody told it about, plates on the ground, friction in the joints, and four shoves of 150 N. And it only has its own sensors. (`py/mujoco_legs.py`)
+#[test]
+fn it_walks_in_mujoco() {
+    let text = include_str!("reference/walk.txt");
+    let (times, poses) = (numbers(text, "walk.time"), numbers(text, "walk.pose"));
+    let (moving, thinks) = (numbers(text, "walk.moving"), numbers(text, "walk.thinks"));
+    assert!(*times.last().unwrap() > 17.9);
+    let (mut speed, mut count) = (0.0, 0.0);
+    for ((pose, moving), thinks) in poses
+        .chunks_exact(7)
+        .zip(moving.chunks_exact(3))
+        .zip(thinks.chunks_exact(10))
+    {
+        assert!(pose[2] > 0.65 && pose[3].hypot(pose[6]) > 0.98, "{pose:?}");
+        let off = Vector3::from_row_slice(moving) - Vector3::from_row_slice(&thinks[7..]);
+        speed += off.norm_squared();
+        count += 1.0;
+    }
+    let speed = f64::sqrt(speed / count);
+    let last = &poses[poses.len() - 7..];
+    println!("its speed is off by {speed:.3} m/s, and it is at {last:?}");
+    assert!(speed < 0.06);
+    // It got somewhere.
+    assert!(last[0] > 1.5 && last[1] > 1.0, "{last:?}");
+}

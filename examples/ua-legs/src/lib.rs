@@ -2,7 +2,11 @@
 
 pub mod four_legs;
 pub mod g1;
-#[expect(clippy::unreadable_literal, reason = "a program wrote them")]
+#[expect(
+    clippy::unreadable_literal,
+    clippy::approx_constant,
+    reason = "a program wrote them"
+)]
 mod g1_links;
 
 use skeg_lab_optimal::{hybrid::Run, skeg::nalgebra::SVector};

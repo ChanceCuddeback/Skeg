@@ -14,6 +14,8 @@ use crate::{Aim, Floating, Foot, Pose, State, Step, Whole, pose::turned};
 const LEAST: f64 = 0.03;
 /// By which part of its time a step gets shorter at once if it has to.
 const HURRY: f64 = 0.1;
+/// A foot that should stand looks for the ground after so much time without it, in s. A sensor may miss a moment.
+const LOST: f64 = 0.02;
 /// How fast a foot goes on down if the ground is not where it should be, in m/s.
 const SEEK: f64 = 0.3;
 /// How much of an error of the speed over one step counts for the next ones.
@@ -93,6 +95,8 @@ pub struct WalkState<S, const F: usize> {
     pub seconds: S,
     /// Which of them are back on the ground.
     pub landed: [bool; F],
+    /// For how long each foot has not touched the ground, in s.
+    pub lost: [S; F],
     /// Where it should look: 0 is along the x axis of the room, and more is to the left, in rad. `None` at first.
     pub heading: Option<S>,
     /// Where the center of mass was when this step began.
@@ -197,6 +201,7 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
                 stance: Stance::Rests,
                 seconds,
                 landed: [true; F],
+                lost: [S::zero(); F],
                 heading: None,
                 from: Vector3::zeros(),
                 trim: Vector3::zeros(),
@@ -530,8 +535,13 @@ impl<S: Real, const N: usize, const F: usize> Controller for Walk<S, N, F> {
         // A foot that lost the ground, such as at an edge, cannot push. It goes on down until there is some again.
         // One corner of a flat foot may well be in the air, or just not carry anything.
         for f in 0..F {
-            let is_lost = (0..F).all(|other| !(self.is_together(f, other) && touching[other]));
-            if is_lost && matches!(steps[f], Step::Stands(_)) {
+            let touches = (0..F).any(|other| self.is_together(f, other) && touching[other]);
+            memory.lost[f] = if touches {
+                S::zero()
+            } else {
+                memory.lost[f] + time.since_last
+            };
+            if memory.lost[f] >= real(LOST) && matches!(steps[f], Step::Stands(_)) {
                 let down = Vector3::z() * -real::<S>(SEEK);
                 steps[f] = Step::Swings((down - feet[f].1) / real::<S>(LEAST));
             }
@@ -605,8 +615,8 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
         } else if left > S::zero() {
             gentle(goal.z, place.z, speed.z, left)
         } else {
-            // There should be some ground here.
-            (-real::<S>(SEEK) - speed.z) / least
+            // There should be some ground here. If there is, it presses harder and harder, until somebody notices.
+            (-real::<S>(SEEK) * (S::one() - left / least) - speed.z) / least
         };
         Vector3::new(
             gentle(goal.x, place.x, speed.x, left),

@@ -80,8 +80,8 @@ def table(model):
     }},''')
     return f'''//! The numbers of the Unitree G1. `py/g1_links.py` wrote this, so do not change it here.
 //!
-//! They come from `unitree_g1/g1.xml` in `MuJoCo` Menagerie, at commit `{COMMIT[:12]}`. That is Copyright (c) 2016-2023 HangZhou YuShu TECHNOLOGY
-//! CO.,LTD. ("Unitree Robotics"), under the BSD 3-Clause License, which is in `g1_license.txt`.
+//! They come from `unitree_g1/g1.xml` in `MuJoCo` Menagerie, at commit `{COMMIT[:12]}`. That is `Copyright (c) 2016-2023 HangZhou YuShu TECHNOLOGY
+//! CO.,LTD. ("Unitree Robotics")`, under the BSD 3-Clause License, which is in `g1_license.txt`.
 
 /// One link, and the joint that holds it. See [`Link`](skeg_body::Link).
 #[derive(Clone, Copy, Debug)]
