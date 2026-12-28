@@ -44,26 +44,45 @@ class Controller:
         return self.read("do")
 
 
-def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS):
-    """Returns one row for each step: the time, what the controller saw, what it answered, and the real forces and speeds of the feet."""
+def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, noise=0.0, load=0.0, rough=0.0, late=0):
+    """Returns one row for each step: the time, what the controller saw, what it answered, and the real forces and places of the feet.
+
+    The controller knows nothing of these: `noise` in what it sees (1 is like sensors that you can buy), a `load` in kg on its back, plates on the floor
+    that are up to `rough` m high, and that it sees everything so many steps too `late`.
+    """
+    rng = np.random.default_rng(3)
     control = Controller(believed, what)
     tip = {int(foot[0]): foot[1:] for foot in control.feet}
 
     def shapes(link):
         ball = f'friction="{friction} 0.005 0.0001"'
+        if link < 0 and load > 0:
+            # A body of its own, because the masses of shapes do not count if a body says its own.
+            size = load * 0.004
+            return f'<body name="load" pos="0 0 0.08"><inertial pos="0 0 0" mass="{load}" diaginertia="{size} {size} {size}"/></body>'
         return f'<geom name="foot{link}" type="sphere" size="{RADIUS}" pos="{" ".join(map(str, tip[link]))}" mass="0" {ball}/>' if link in tip else ""
 
-    robot = Robot(control.links, control.base, [0, 0, -9.81], extra=shapes, world=f'<geom name="floor" type="plane" size="5 5 1" friction="{friction} 0.005 0.0001"/>',
+    ground = f'friction="{friction} 0.005 0.0001"'
+    world = f'<geom name="floor" type="plane" size="5 5 1" {ground}/>'
+    if rough > 0:
+        for x, y in np.ndindex(36, 36):
+            high = rng.uniform(0, rough) / 2
+            place = np.array([x - 9.5, y - 13.5]) * 0.1
+            if high > 1e-4 and np.abs(place).max() > 0.35:
+                world += f'<geom type="box" size="0.05 0.05 {high}" pos="{place[0]} {place[1]} {high}" {ground}/>'
+    robot = Robot(control.links, control.base, [0, 0, -9.81], extra=shapes, world=world,
                   options=f'timestep="{STEP}" cone="elliptic" impratio="10" integrator="implicitfast"')
     model, data = robot.model, robot.data
     robot.put(control.start[:3] + [0, 0, RADIUS], [1, 0, 0, 0], control.start[3:], np.zeros(18))
     feet = [model.geom(f"foot{int(foot[0])}").id for foot in control.feet]
-    rows, touching = [], np.zeros(4)
+    rows, touching, saw = [], np.zeros(4), []
     for k in range(int(seconds / STEP)):
         time = k * STEP
         if k % EVERY == 0:
             seen = np.r_[time, data.qpos[:7], data.qpos[robot.positions], data.qvel[robot.order]]
-            answer = control.ask(np.r_[seen, touching])
+            off = np.r_[0, np.full(3, 0.002), np.full(4, 0.002), np.full(12, 0.002), np.full(3, 0.03), np.full(3, 0.02), np.full(12, 0.05)]
+            saw.append(np.r_[seen + noise * off * rng.normal(size=38), touching])
+            answer = control.ask(saw[max(len(saw) - 1 - late, 0)])
         data.qfrc_applied[robot.order[6:]] = answer[:12]
         data.xfrc_applied[robot.body(-1), :3] = sum(np.array(force) * (start <= time < start + length) for start, length, force in shoves)
         mujoco.mj_step(model, data)

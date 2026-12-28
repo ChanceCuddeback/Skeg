@@ -6,7 +6,8 @@ use skeg::{
     real::{Real, real},
 };
 use skeg_body::{
-    Aim, Base, Floating, Foot, Gait, Joint, Link, Pose, State, Step, Walk, Whole, WholeBody, Wish,
+    Aim, Base, Floating, Foot, Gait, Joint, Link, Pose, State, Step, Walk, Weights, Whole,
+    WholeBody, Wish,
 };
 
 /// Three for each leg.
@@ -84,6 +85,13 @@ pub fn control<S: Real>(friction: f64) -> Control<S> {
         feet(friction),
         SVector::repeat(real(STRONGEST)),
     )
+    .with_weights(Weights {
+        // Rather drift to the side than fall down.
+        moving: Vector3::new(S::one(), S::one(), real(3.0)),
+        turning: S::one(),
+        joints: real(0.01),
+        feet: real(10.0),
+    })
 }
 
 /// On its feet with bent knees, on the ground at a height of 0.
@@ -192,15 +200,18 @@ pub fn story<S: Real>(time: S, state: &State<S, JOINTS>) -> Aim<S, JOINTS, FEET>
     aim
 }
 
-/// How it takes steps: a trot, with 0.2 s for each step.
+/// How it takes steps: a trot, with 0.16 s for each step.
+///
+/// These numbers survived the most shoves. With longer steps, its body hangs so far from its feet that friction cannot hold it, and with shorter or slower ones, it does
+/// not get its feet below itself in time.
 pub fn walk<S: Real>() -> Walk<S, JOINTS, FEET> {
     let gait = Gait {
         groups: [0, 1, 1, 0],
-        seconds: real(0.2),
+        seconds: real(0.16),
         lift: real(0.06),
         reach: real(0.18),
         calm: real(0.05),
-        stiffness: real(100.0),
+        stiffness: real(200.0),
     };
     Walk::new(robot().cast(), feet(1.0), gait, &standing())
 }

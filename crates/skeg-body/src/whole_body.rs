@@ -52,8 +52,9 @@ pub struct Aim<S, const N: usize, const F: usize> {
 /// How bad it is to be off by 1 m/s² or 1 rad/s². Twice as much counts four times.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Weights<S> {
-    /// For how the base moves.
-    pub moving: S,
+    /// For how the base moves, along each axis of the room. If not everything is possible, a robot should rather drift to the side than fall down, so up
+    /// should count more.
+    pub moving: Vector3<S>,
     /// For how the base turns.
     pub turning: S,
     /// For each joint. A little is enough to choose among all ways that are as good.
@@ -146,7 +147,7 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
             feet,
             strongest,
             weights: Weights {
-                moving: S::one(),
+                moving: Vector3::repeat(S::one()),
                 turning: S::one(),
                 joints: real(0.01),
                 feet: real(10.0),
@@ -168,8 +169,9 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
             feet,
         } = weights;
         assert!(
-            [moving, turning, joints, feet]
+            [turning, joints, feet]
                 .iter()
+                .chain(&moving)
                 .all(|x| FloatCore::is_finite(*x) && *x > S::zero()),
             "a weight must be finite and above 0"
         );
@@ -254,7 +256,7 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
             limit_foot(&mut problem.limited, N + 5 * f, N + 3 * f);
             problem.high[N + 5 * f + 4] = foot.strongest / share;
             // Sideways numbers count in terms of friction. Without that, feet that hold well would push hard against each other for nothing.
-            let tiny = self.weights.moving * real(TINY);
+            let tiny = self.weights.moving.amax() * real(TINY);
             let pull = Vector3::new(foot.friction, foot.friction, S::one()) * tiny;
             problem.pull.fixed_rows_mut::<3>(N + 3 * f).copy_from(&pull);
         }
@@ -322,15 +324,21 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
         let wanted = &aim.accelerations;
         let parts = [
             (0, weights.moving, wanted.moving - alone.moving),
-            (3, weights.turning, wanted.turning - alone.turning),
+            (
+                3,
+                Vector3::repeat(weights.turning),
+                wanted.turning - alone.turning,
+            ),
         ];
         for (row, weight, missing) in parts {
             demand
                 .fixed_rows_mut::<3>(3 * F + row)
-                .copy_from(&(missing * weight));
-            effect
-                .fixed_rows_mut::<3>(3 * F + row)
-                .copy_from(&(speeding.fixed_rows::<3>(row) * weight));
+                .copy_from(&missing.component_mul(&weight));
+            let mut rows = effect.fixed_rows_mut::<3>(3 * F + row);
+            rows.copy_from(&speeding.fixed_rows::<3>(row));
+            for mut column in rows.column_iter_mut() {
+                column.component_mul_assign(&weight);
+            }
         }
     }
 }

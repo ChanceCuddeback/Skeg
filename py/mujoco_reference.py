@@ -81,7 +81,7 @@ def closest(cost, demand, equal, right, rows, limits, scale):
     return np.array(solution.x)[:n] * scale
 
 
-FEET, WEIGHTS = 4, dict(moving=1.0, turning=0.5, joints=0.1, feet=5.0)
+FEET, WEIGHTS = 4, dict(moving=np.array([1.0, 0.8, 3.0]), turning=0.5, joints=0.1, feet=5.0)
 # As in `whole_body.rs`.
 TINY = 0.05
 balance = Answers("balance", __file__, crate="skeg-body")
@@ -121,9 +121,9 @@ for n in (3, 12):
         for f in range(FEET):
             first = size + n + 4 * f
             tasks.append(np.zeros((3, unknown)))
-            tasks[-1][:, first:first + 4] = TINY * WEIGHTS["moving"] / mass[0, 0] * cone(ups[f], friction[f])
+            tasks[-1][:, first:first + 4] = TINY * WEIGHTS["moving"].max() / mass[0, 0] * cone(ups[f], friction[f])
             demands.append(np.zeros(3))
-        weights = np.r_[np.repeat([WEIGHTS["moving"], WEIGHTS["turning"]], 3), np.full(n, WEIGHTS["joints"])]
+        weights = np.r_[WEIGHTS["moving"], np.repeat(WEIGHTS["turning"], 3), np.full(n, WEIGHTS["joints"])]
         tasks.append(np.pad(np.diag(weights), ((0, 0), (0, unknown - size))))
         demands.append(weights * wanted)
         # Each edge of the cone has a part of 1 against the ground.

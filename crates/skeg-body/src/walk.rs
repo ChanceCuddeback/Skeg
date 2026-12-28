@@ -215,7 +215,9 @@ impl<S: Real, const N: usize, const F: usize> Controller for Walk<S, N, F> {
             }
         };
         // The next ones go, or it stands still.
-        let has_landed = memory.landed.iter().all(|landed| *landed);
+        // It keeps the beat: feet that land early wait, so that it is where it expected to be.
+        let has_landed = memory.landed.iter().all(|landed| *landed)
+            && memory.since.is_none_or(|since| since >= self.gait.seconds);
         if has_landed {
             let all = middle(&places, |_| true);
             let rest = falling(&all).rest(&(center - all), &speed);
