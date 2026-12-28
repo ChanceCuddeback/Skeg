@@ -392,9 +392,12 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
         let carries = |memory: &WalkState<S, F>, f: usize| {
             memory.since.is_none() || groups[f] != memory.group
         };
+        let slope = self.slope(ground, &center, &turn);
+        // How far the center is above the ground, along the slope.
+        let above = |support: &Vector3<S>| center.z - support.z - slope.dot(&(center - support));
         let now = |memory: &WalkState<S, F>, later: S| {
             let support = middle(&places, |f| carries(memory, f));
-            let height = FloatCore::max(center.z - support.z, self.height * real(0.3));
+            let height = FloatCore::max(above(&support), self.height * real(0.3));
             let fall = Falling {
                 rate: ComplexField::sqrt(gravity / height),
             };
@@ -535,8 +538,11 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
         let support = middle(&places, |f| carries(&memory, f));
         if let Some(since) = memory.since {
             let (mut goals, _) = self.landing(&now, memory.group, left);
+            let off = offset(ground, &places, |f| carries(&memory, f));
             for goal in &mut goals {
-                goal.z = ground.spot(&goal.xy()).map_or(goal.z, |spot| spot.height);
+                goal.z = ground
+                    .spot(&goal.xy())
+                    .map_or(goal.z, |spot| spot.height + off);
             }
             for (f, step) in steps.iter_mut().enumerate() {
                 if !memory.landed[f] {
@@ -590,7 +596,11 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
             .map(|f| level(&(places[f] - center - turn * self.homes[f])).norm_squared())
             .fold(S::zero(), FloatCore::max);
         let height = self.height - stretch / (self.height * real(2.0));
-        let up = (height - (state.pose.place.z - support.z)) * spring - speeds.moving.z * damper;
+        // The base goes along the slope, at the same height above it.
+        let level_there = support.z + slope.dot(&(state.pose.place - support));
+        let up = slope.dot(&pull)
+            + (height - (state.pose.place.z - level_there)) * spring
+            + (slope.dot(&speeds.moving) - speeds.moving.z) * damper;
         let aim = Aim {
             accelerations: Whole {
                 moving: Vector3::new(pull.x, pull.y, up),
@@ -609,6 +619,27 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
             self.memory = memory;
             aim
         })
+    }
+
+    /// How much the ground rises along both axes of the room, over as much of it as its legs reach. So steps of a stair are a slope. 0 where nobody knows.
+    fn slope(
+        &self,
+        ground: &impl Terrain<S>,
+        center: &Vector3<S>,
+        turn: &UnitQuaternion<S>,
+    ) -> Vector3<S> {
+        let mut slope = Vector3::zeros();
+        for (axis, reach) in [Vector3::x(), Vector3::y()]
+            .into_iter()
+            .zip(self.gait.reach)
+        {
+            let way = turn * axis;
+            let height = |far: S| Some(ground.spot(&(center + way * far).xy())?.height);
+            if let (Some(front), Some(back)) = (height(reach), height(-reach)) {
+                slope += way * ((front - back) / (reach * real(2.0)));
+            }
+        }
+        slope
     }
 
     /// How a foot speeds up on its way to a goal on the ground.
@@ -683,6 +714,24 @@ fn middle<S: Real, const F: usize>(
         count += S::one();
     }
     sum / count
+}
+
+/// How much higher the feet that stand are than somebody says. What nobody knows does not count.
+///
+/// A map may be off as a whole, or the ground gives way below the feet. Then the next place is off as much.
+fn offset<S: Real, const F: usize>(
+    ground: &impl Terrain<S>,
+    places: &[Vector3<S>; F],
+    counts: impl Fn(usize) -> bool,
+) -> S {
+    let (mut sum, mut count) = (S::zero(), S::zero());
+    for (_, place) in places.iter().enumerate().filter(|(f, _)| counts(*f)) {
+        if let Some(spot) = ground.spot(&place.xy()) {
+            sum += place.z - spot.height;
+            count += S::one();
+        }
+    }
+    sum / FloatCore::max(count, S::one())
 }
 
 /// The point closest to this one that is between some places, all seen from above. (A projection onto their convex hull.)
