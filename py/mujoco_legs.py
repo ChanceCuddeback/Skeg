@@ -1,4 +1,4 @@
-"""A robot with four legs and a humanoid in MuJoCo, steered by `skeg-body`.
+"""A robot with four legs, a Go2 and a humanoid in MuJoCo, steered by `skeg-body`.
 
 `cargo run --release -p ua-legs --bin in_mujoco` is the controller. It runs in `f32`, 500 times per second. MuJoCo simulates the robot with friction and round feet,
 and somebody pushes it. The controller does not know that. Arms and legs are solid: those of the humanoid have their published shapes (`g1_shapes.txt`, from `g1_links.py`).
@@ -9,9 +9,9 @@ and somebody pushes it. The controller does not know that. Arms and legs are sol
     python py/mujoco_legs.py --table
     python py/mujoco_legs.py --terrain
 
-Writes runs to `examples/ua-legs/tests/reference`: it stands (`stand.txt`), it walks (`trot.txt`), a humanoid does (`walk.txt`), and both jump and reach for something (`whole.txt`). Tests and the examples `four_legs`, `trot`, `alone`,
+Writes runs to `examples/ua-legs/tests/reference`: it stands (`stand.txt`), it walks (`trot.txt`), a Go2 does (`go2.txt`), a humanoid does (`walk.txt`), and both jump and reach for something (`whole.txt`). Tests and the examples `four_legs`, `trot`, `alone`,
 `humanoid`, `jump` and `reach` read them. With `--table`, it only
-counts how many shoves it survives. For the robot with four legs, that takes a few minutes, and for the humanoid half an hour. `--table humanoid` counts only those.
+counts how many shoves it survives. For the robot with four legs, that takes a few minutes, and for the humanoid half an hour. `--table humanoid` counts only those, and `--table go2` only the Go2.
 With `--terrain`, nobody pushes, but it walks on slopes, on slippery ground and in snow. `--terrain humanoid --assume 0.2` does that for the humanoid only, and tells its controller that friction.
 With `--how`, it has more than that, and you can put these together with a `+`: `knows` (somebody tells it the slope), `feels` (its feet feel how steep, how slippery and how soft the ground is, and the friction
 is only what it believes at first), `looks` (it has eyes, and a map of the ground), `plans` (it plans three steps ahead). So a robot with everything that it can find out alone is `--how feels+looks`.
@@ -46,7 +46,9 @@ class Controller:
     def __init__(self, friction, what="stand", alone=False, careless=False):
         self.program = subprocess.Popen([PROGRAM, what, str(friction), alone if isinstance(alone, str) else "alone" if alone else "told", "careless" if careless else "careful"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.links, self.base, self.feet, self.ends, self.start = (self.read(name) for name in ("links", "base", "feet", "ends", "start"))
-        self.radius, self.sticky, *self.sensor = self.read("more")
+        self.radius, self.sticky, *more = self.read("more")
+        # How fast each motor can turn, if it says so.
+        self.sensor, self.fastest = more[:3], np.array(more[3:]) if len(more) > 3 else np.inf
         self.feet = self.feet.reshape(-1, 4)
 
     def read(self, name):
@@ -188,7 +190,9 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, n
             answer = control.ask(saw[max(len(saw) - 1 - late, 0)])
             if sight:
                 sight.check(k, answer, touching > 0, np.array([data.xpos[link] + data.xmat[link].reshape(3, 3) @ spot for link, spot in zip(links, spots)]))
-        data.qfrc_applied[robot.order[6:]] = answer[:n]
+        # A motor that turns as fast as it can does not push any further that way. No controller knows about it.
+        turning = data.qvel[robot.order[6:]]
+        data.qfrc_applied[robot.order[6:]] = np.where(turning * np.sign(answer[:n]) >= control.fastest, 0, answer[:n])
         data.xfrc_applied[robot.body(-1), :3] = sum(np.array(force) * (start <= time < start + length) for start, length, force in shoves)
         if sink > 0:
             # The deeper, the harder. In N for each column.
@@ -239,7 +243,7 @@ def table(which=""):
     from multiprocessing import Pool
     ways, more_ways = [(1, 0), (-1, 0), (0, 1), (0, -1), (0.7071, 0.7071)], [(np.cos(a), np.sin(a)) for a in 0.3 + np.arange(6) * np.pi / 3]
     alone = dict(alone=True)
-    robots = dict(trot=("four legs", (1.0, 1.1, 1.2), (4.0, 4.05, 4.1), np.linspace(1, 11.5, 10)), walk=("humanoid", (1.0, 1.1, 1.2), (5.0, 5.1, 5.2), np.linspace(1, 14.5, 10)))
+    robots = dict(trot=("four legs", (1.0, 1.1, 1.2), (4.0, 4.05, 4.1), np.linspace(1, 11.5, 10)), go2=("go2", (1.0, 1.1, 1.2), (4.0, 4.05, 4.1), np.linspace(1, 11.5, 10)), walk=("humanoid", (1.0, 1.1, 1.2), (5.0, 5.1, 5.2), np.linspace(1, 14.5, 10)))
     with Pool() as pool:
         def count(name, what, forces, moments, ways, how):
             for force in forces if name.startswith(which) else ():
@@ -314,6 +318,17 @@ if __name__ == "__main__":
     record(answers, "hard", run, ("time", "pose", "feet", "pushes"))
     run = simulate(0.3, 0.6, "trot", HARD_SHOVES, 13.5, **ALONE)
     print(f"trot, alone: {'fine' if run[-1, 0] > 13.4 else 'fell'} after {run[-1, 0]:.1f} s")
+    record(answers, "alone", run, ("time", "pose", "moving", "thinks"))
+    answers.save(tolerance=1e-3)
+
+    # The Unitree Go2.
+    answers = Answers("go2", __file__)
+    answers.file = ROOT / "examples/ua-legs/tests/reference/go2.txt"
+    run = simulate(0.3, 0.6, "go2", [], 13.5)
+    print(f"go2: {'fine' if run[-1, 0] > 13.4 else 'fell'} after {run[-1, 0]:.1f} s")
+    record(answers, "strolls", run, ("time", "seen", "torques"))
+    run = simulate(0.3, 0.6, "go2", HARD_SHOVES, 13.5, **ALONE)
+    print(f"go2, alone: {'fine' if run[-1, 0] > 13.4 else 'fell'} after {run[-1, 0]:.1f} s")
     record(answers, "alone", run, ("time", "pose", "moving", "thinks"))
     answers.save(tolerance=1e-3)
 

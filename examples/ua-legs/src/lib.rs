@@ -9,6 +9,7 @@ pub mod g1;
     reason = "a program wrote them"
 )]
 mod g1_links;
+pub mod go2;
 pub mod jump;
 pub mod sight;
 

@@ -157,14 +157,16 @@ it to keep going. For that, you give it a `Gait`: which feet step together, how 
 groups are. So the same code trots, paces, lifts one leg at a time, and walks on two legs, all with the speed that you ask for. Before it takes the first step, it shifts its weight if it has to.
 If it falls so fast that a step would get too long, it takes it earlier.
 
-In `examples/ua-legs`, it steers two robots in `MuJoCo`: a made-up one with four legs and 12 kg (`trot`), and the G1 of Unitree, a humanoid with 29 joints and 33 kg (`humanoid`). Somebody
-shoves them for 0.1 s. 120 N make the first one 1 m/s faster, and 330 N the second one. How many of 15 shoves they survive, in several directions and at several moments:
+In `examples/ua-legs`, it steers three robots in `MuJoCo`: a made-up one with four legs and 12 kg (`trot`), and two of Unitree, the Go2 with four legs and 16 kg (`tests/go2.rs`), and the G1, a humanoid with 29 joints and 33 kg
+(`humanoid`). Somebody shoves them for 0.1 s. 120 N make the first one 1 m/s faster, 160 N the second one, and 330 N the third one. How many of 15 shoves they survive, in several directions and at several moments:
 
 | | 90 N | 120 N | 150 N | 180 N | 210 N | 240 N | 270 N |
 |---|---|---|---|---|---|---|---|
 | four legs, stands, and may not step | 15 | 6 | 0 | | | | |
 | four legs, stands, and `Walk` may step | | | 15 | 15 | 14 | 15 | 6 |
 | four legs, trots | | | 15 | 15 | 15 | 14 | 7 |
+| Go2, stands | | | 15 | 15 | 15 | 15 | 15 |
+| Go2, trots | | | 15 | 15 | 15 | 15 | 15 |
 | humanoid, stands | | | 15 | 15 | 15 | 15 | 15 |
 | humanoid, walks | | | 15 | 15 | 15 | 15 | 15 |
 
@@ -174,12 +176,19 @@ And of 60, with a delay of 2 ms, 2 kg that they do not know about, and plates of
 |---|---|---|---|---|
 | four legs, somebody tells it its state, with noise | 60 | 60 | 60 | 59 |
 | four legs, only its own sensors | 60 | 60 | 60 | 60 |
+| Go2, somebody tells it its state, with noise | 60 | 60 | 60 | 60 |
+| Go2, only its own sensors | 60 | 60 | 60 | 60 |
 | humanoid, somebody tells it its state, with noise | 60 | 59 | 59 | 60 |
 | humanoid, only its own sensors | 60 | 60 | 58 | 58 |
 | four legs, also without switches in its feet | 59 | 60 | 57 | 54 |
+| Go2, also without switches in its feet | 60 | 60 | 59 | 59 |
 | humanoid, also without switches in its feet | 27 | 28 | 25 | 25 |
 
 Arms and legs are solid there. Those of the humanoid have their published shapes, and `Limbs` keeps them apart.
+
+The Go2 comes from its maker's URDF file, through [`skeg-urdf`](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg-urdf). It trots with the numbers of the made-up robot, and none of them was tuned for it. It is
+the only one of the three whose motors cannot turn faster than the file says, 30 rad/s for the hips and 16 rad/s for the knees. For a stroll, it needs 56 % of that, and 76 % of their strength. After hard shoves, they
+get to both limits.
 
 ### Slopes, ice and snow
 

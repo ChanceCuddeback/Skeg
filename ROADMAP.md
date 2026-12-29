@@ -27,7 +27,7 @@ Version 0.1.1. Done:
   LQR, sampling), tubes against gusts, moving horizon estimation, small least-squares problems, a safety filter,
   allocation, tables, regions and funnels, tuning by trial, extremum seeking, and design for sampled systems.
 - **`skeg-body` and `skeg-ur`:** arms, robots with a free base, whole-body control, steps, and an estimate from a
-  robot's own sensors. In MuJoCo, a robot with four legs and a humanoid walk with it. A UR5e has its numbers.
+  robot's own sensors. In MuJoCo, a made-up robot with four legs, a Go2 and a humanoid walk with it. A UR5e has its numbers.
 - **`skeg-urdf`:** reads other robots from URDF files, and writes them as Rust code for a chip.
 - **`skeg-lab`:** the toolbox, and a comparison of `skeg` with it in
   [`tests/chip.rs`](crates/skeg-lab/tests/chip.rs).

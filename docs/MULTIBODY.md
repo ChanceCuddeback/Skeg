@@ -211,6 +211,14 @@ What was wrong on slopes was simple: the lower foot came down too late, because 
 
 What is still open: loose snow, stairs of 10 cm, and how much the height drifts that `Sense` believes in, up to 16 cm in 18 s on a slope of 5°.
 
+## Then: a robot with four legs that you can buy
+
+- The Go2 of Unitree stands and trots in MuJoCo with the code and the numbers of the made-up robot. Only what it is changed: its file, and 0.01 kg m² for each motor, which the file does not say.
+- **It survives more than the made-up one:** all of 30 shoves of 270 N, where that one survives 13. With its own sensors only, it was all of 15 while it trots. It is heavier, 16 kg instead of 12, and its knees are twice as strong.
+- **The first table was too good.** After hard shoves, its knees turned with up to 31 rad/s, and those of the real one can do 15.7. Now the simulation stops motors that are too fast. That changed little. The other
+  two robots do not have this limit yet.
+- What is still not in it: motors that get weaker before they reach their highest speed, their heat, and the battery. And it has no eyes yet, and no `Feel`.
+
 ## What to do next
 
 - **Part 4,** slopes from formulas instead of numbers that carry them. It would make plans several times faster. The slopes that there are now make it easy to test.
