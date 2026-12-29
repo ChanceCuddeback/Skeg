@@ -416,8 +416,8 @@ impl<S: Real, const F: usize> Situation<'_, S, F> {
         let own = STEPS * EACH;
         if let Some([least, most]) = self.time {
             problem.limited[(TIME, own)] = one;
-            problem.low[own] = FloatCore::min(self.fall.growth(least) - first, S::zero());
-            problem.high[own] = FloatCore::max(self.fall.growth(most) - first, S::zero());
+            problem.low[own] = self.fall.growth(least) - first;
+            problem.high[own] = self.fall.growth(most) - first;
         }
         let facing = Rotation2::new(self.heading);
         for (i, far) in self.ankle.iter().enumerate().filter(|_| is_flat) {

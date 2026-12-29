@@ -133,7 +133,7 @@ def some(number, chooses):
         moving=rng.normal(size=2) * 0.3, reach=rng.uniform(0.1, 0.4, size=2), pairs=pairs)
     case.update(time=np.full(2, case["left"]), ankle=np.zeros(2), edges=np.zeros((STEPS, EDGES, 3)))
     if chooses:
-        case.update(time=case["left"] * rng.uniform([0.3, 1], [1, 1.7]), ankle=rng.uniform(0.01, 0.1, size=2))
+        case.update(time=case["left"] * np.sort(rng.uniform(0.3, 1.8, size=2)), ankle=rng.uniform(0.01, 0.1, size=2))
         for i, edges in enumerate(case["edges"]):
             # Somewhere around where it would step.
             middle = center + turned(case["heading"]) @ homes[(case["group"] + i) % count] + rng.normal(size=2) * 0.1

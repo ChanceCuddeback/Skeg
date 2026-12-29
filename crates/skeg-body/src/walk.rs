@@ -454,8 +454,8 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
         );
         let way = kept.place.push(ground) - its;
         if kept.falls > S::zero() {
-            // First up, then across, and then down. Not faster than usual, because the body has to go the other way when a leg speeds up.
-            self.takes(level(&way).norm()) * self.gait.seconds / self.gait.hurry + kept.falls
+            // First up, then across, and then down. It would like more time for that, but it also falls over while it takes it.
+            self.takes(level(&way).norm()) + kept.falls * self.gait.hurry / self.gait.seconds
         } else {
             self.takes(way.norm())
         }
