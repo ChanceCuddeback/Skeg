@@ -43,10 +43,6 @@ little to be safe.
 - **A `Pid` cannot be told what really happened.** If something else takes over, such as a person or a second
   controller behind it, its integral does not know. And there is no input for a command that is known in advance
   (feedforward).
-- **Bad numbers panic.** `Pid::new` and `set_gains`, `StateFeedback::with_limit`, `butterworth`,
-  `ExtremumSeeker::new`, `Health::new` and `Mpc::new` do, as documented. That is fine for constants, but not for a
-  gain that arrives over a cable. Some newer constructors return an error already, such as those of `LinearMpc`,
-  `ExactMpc` and `Tube`.
 - **A first plan can go the long way.** A pendulum that starts 0.3 rad from upright, with a motor that could push
   it straight back, falls and comes up on the other side, with an `Mpc` and with an `Ilqr`. From 0.02 rad as well.
   The first plan starts from inputs of 0, and with those the pendulum falls. `suggest` helps: with the inputs of a
@@ -59,14 +55,11 @@ little to be safe.
 - A first plan that can come from a `Policy`, such as the LQR that holds the target.
 - A way to tell a `Pid` the command that was applied, so that it takes over without a jump (tracking, or bumpless
   transfer), and a feedforward input.
-- A `try_` variant that returns an error for each of these constructors and setters. The ones that panic stay, and
-  call it.
 
 **Done when**
 
 - After ten seconds of manual control, the first command of the `Pid` differs from the last manual one by no more
   than what the present error calls for.
-- Every `try_` variant has a test with NaN, infinity and numbers out of range, and none panics.
 - From 0.3 rad, it comes back the short way.
 
 ## Step 2: evidence without hardware

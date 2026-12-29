@@ -35,7 +35,7 @@ use nalgebra::ComplexField;
 use num_traits::float::FloatCore;
 
 use crate::{
-    Controller, Elapsed,
+    Controller, Elapsed, Invalid,
     kalman::{Verdict, limit},
     real::{Real, real},
 };
@@ -103,9 +103,24 @@ impl<T: Real, const S: usize> Health<T, S> {
     ///
     /// # Panics
     ///
-    /// If `window` is below 2.
+    /// If `window` is below 2, or if `sigmas` is not finite and above 0.
     pub fn new(window: usize, sigmas: T) -> Self {
-        assert!(window >= 2, "a window needs at least two readings");
+        Self::try_new(window, sigmas).unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// The same as [`new`](Self::new), for numbers that arrive while the program runs.
+    ///
+    /// # Errors
+    ///
+    /// [`Invalid::Window`] if `window` is below 2, and [`Invalid::Limit`] if `sigmas` is not finite and above 0. With NaN, it would call every
+    /// sensor healthy.
+    pub fn try_new(window: usize, sigmas: T) -> Result<Self, Invalid> {
+        if window < 2 {
+            return Err(Invalid::Window);
+        }
+        if !(FloatCore::is_finite(sigmas) && sigmas > T::zero()) {
+            return Err(Invalid::Limit);
+        }
         let tally = Tally {
             readings: 0,
             values: 0,
@@ -113,12 +128,12 @@ impl<T: Real, const S: usize> Health<T, S> {
             lean: T::zero(),
             status: None,
         };
-        Self {
+        Ok(Self {
             window,
             sigmas,
             tolerance: T::zero(),
             tallies: [tally; S],
-        }
+        })
     }
 
     /// Puts up with a constant lean of this many times the expected scatter.

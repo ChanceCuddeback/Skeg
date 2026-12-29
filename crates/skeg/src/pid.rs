@@ -29,7 +29,7 @@
 
 use num_traits::float::FloatCore;
 
-use crate::{Controller, Elapsed};
+use crate::{Controller, Elapsed, Invalid};
 
 /// How strongly a [`Pid`] reacts. `U` is the unit of the output, and `E` that of the measurement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,7 +91,20 @@ impl<T: FloatCore> Pid<T> {
     ///
     /// If a gain is not finite, or if `low` is not below `high`.
     pub fn new(gains: Gains<T>, low: T, high: T) -> Self {
-        assert!(low < high, "the lower limit must be below the upper one");
+        Self::try_new(gains, low, high).unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// The same as [`new`](Self::new), for numbers that arrive while the program runs.
+    ///
+    /// # Errors
+    ///
+    /// [`Invalid::Range`] if `low` is not below `high`, and [`Invalid::Gain`] if a gain is not finite.
+    pub fn try_new(gains: Gains<T>, low: T, high: T) -> Result<Self, Invalid> {
+        // NaN is not below anything.
+        let is_ordered = low < high;
+        if !is_ordered {
+            return Err(Invalid::Range);
+        }
         let mut pid = Self {
             gains,
             low,
@@ -103,8 +116,8 @@ impl<T: FloatCore> Pid<T> {
                 last: None,
             },
         };
-        pid.set_gains(gains);
-        pid
+        pid.try_set_gains(gains)?;
+        Ok(pid)
     }
 
     /// Smooths the derivative over about this many seconds.
@@ -116,13 +129,22 @@ impl<T: FloatCore> Pid<T> {
     ///
     /// If it is negative or not finite.
     #[must_use]
-    pub fn with_smoothing(mut self, seconds: T) -> Self {
-        assert!(
-            seconds.is_finite() && seconds >= T::zero(),
-            "a time must be finite and not negative"
-        );
+    pub fn with_smoothing(self, seconds: T) -> Self {
+        self.try_with_smoothing(seconds)
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// The same as [`with_smoothing`](Self::with_smoothing), for a time that arrives while the program runs.
+    ///
+    /// # Errors
+    ///
+    /// [`Invalid::Time`] if it is negative or not finite.
+    pub fn try_with_smoothing(mut self, seconds: T) -> Result<Self, Invalid> {
+        if !(seconds.is_finite() && seconds >= T::zero()) {
+            return Err(Invalid::Time);
+        }
         self.smoothing = seconds;
-        self
+        Ok(self)
     }
 
     /// Changes the gains while it runs.
@@ -133,18 +155,28 @@ impl<T: FloatCore> Pid<T> {
     ///
     /// If a gain is not finite.
     pub fn set_gains(&mut self, gains: Gains<T>) {
+        self.try_set_gains(gains)
+            .unwrap_or_else(|error| panic!("{error}"));
+    }
+
+    /// The same as [`set_gains`](Self::set_gains), for gains that arrive while the program runs. If they make no sense, it goes on
+    /// with those that it has.
+    ///
+    /// # Errors
+    ///
+    /// [`Invalid::Gain`] if a gain is not finite.
+    pub fn try_set_gains(&mut self, gains: Gains<T>) -> Result<(), Invalid> {
         let Gains {
             proportional,
             integral,
             derivative,
         } = gains;
-        assert!(
-            [proportional, integral, derivative]
-                .iter()
-                .all(|gain| gain.is_finite()),
-            "gains must be finite"
-        );
+        let all = [proportional, integral, derivative];
+        if !all.iter().all(|gain| gain.is_finite()) {
+            return Err(Invalid::Gain);
+        }
         self.gains = gains;
+        Ok(())
     }
 
     /// The present gains.
