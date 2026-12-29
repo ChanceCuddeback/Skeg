@@ -9,12 +9,14 @@ use skeg::{
     real::{Real, real},
 };
 use skeg_body::{
-    Aim, Base, Effort, Floating, Foot, Found, Gait, Inertial, Joint, Limb, Limbs, Link, Pose,
-    Posture, Pull, Reach, Sense, Sought, State, Touch, Walk, Weights, Whole, WholeBody, Wish,
+    Aim, Base, Effort, Feel, Floating, Foot, Found, Gait, Guess, HeightMap, Inertial, Joint, Limb,
+    Limbs, Link, Look, Pose, Posture, Pull, Reach, Sense, Sought, State, Touch, Walk, Weights,
+    Whole, WholeBody, Wish,
 };
 
 pub use crate::g1_links::PARTS;
 use crate::{
+    eye::{Eye, Map},
     g1_links::{LIMBS, PAIRS, PELVIS, ROTOR},
     jump::Jump,
 };
@@ -225,6 +227,62 @@ pub fn touch<S: Real>() -> Touch<S, JOINTS, CORNERS, 24> {
         turn: UnitQuaternion::identity(),
     };
     Touch::new(robot().cast(), feet(1.0), sensor, real(40.0), real(0.008))
+}
+
+/// Its lidar (a Livox MID-360, which hangs upside down in the head) and its depth camera (an Intel `RealSense` D435i, which looks down by 48°).
+///
+/// The places are from `g1_29dof_rev_1_0.urdf` in `unitree_ros` of Unitree (`mid360_joint` and `d435_joint`, both on the torso). The noise is from what the makers say: 2 cm for the lidar, and for
+/// the camera at most 2 % at 2 m, taken as two sigmas. It grows with the square of the distance.
+pub fn eyes() -> [Eye<f64>; 2] {
+    let turn = |roll, pitch| UnitQuaternion::from_euler_angles(roll, pitch, 0.0);
+    // In the file, the axis of the last joint of the waist is y. Here, it is z.
+    let torso = turn(core::f64::consts::FRAC_PI_2, 0.0);
+    let on_torso = |place: [f64; 3], turn, noise| Eye {
+        link: Some(14),
+        pose: Pose {
+            place: torso * Vector3::from(place),
+            turn: torso * turn,
+        },
+        noise,
+    };
+    [
+        on_torso(
+            [0.000_283_5, 0.000_03, 0.428_434],
+            turn(core::f64::consts::PI, 0.051_120_693_790_913_91),
+            [0.02, 0.0],
+        ),
+        on_torso(
+            [0.057_623_5, 0.017_53, 0.429_87],
+            turn(0.0, 0.830_776_723_949_300_9),
+            [0.0, 0.005],
+        ),
+    ]
+}
+
+/// What it knows about the ground, at first nothing.
+pub fn map() -> Map {
+    HeightMap::new(Look {
+        cell: 0.04,
+        // The soles are 17 cm long and 6 cm wide.
+        foot: 0.1,
+        rough: 0.02,
+        steep: 0.35,
+        // `Sense` drifts by up to 7 cm within 18 s and 4 m on level ground, and not while it stands.
+        wander: [0.002, 0.02],
+        unsure: 0.05,
+    })
+}
+
+/// How it feels what the ground is like. At first, it believes that it is as slippery as that, and it never believes in more.
+pub fn feel<S: Real>(friction: f64) -> Feel<S, JOINTS, CORNERS> {
+    let guess = Guess {
+        friction: real(friction),
+        slip: real(0.1),
+        noise: real(3e-3),
+        steep: real(0.1),
+        bends: real(0.1),
+    };
+    Feel::new(robot().cast(), feet(1.0), guess)
 }
 
 /// How it takes steps.

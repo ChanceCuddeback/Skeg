@@ -1,0 +1,26 @@
+[package]
+name = "skeg-urdf"
+description = "Reads robots from URDF files for skeg-body, and writes them as Rust code for a chip. Runs on a computer."
+version.workspace = true
+edition.workspace = true
+# As for `skeg`.
+rust-version = "1.89"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["robotics", "urdf", "dynamics", "ros"]
+categories = ["parser-implementations", "science::robotics"]
+
+[dependencies]
+anyhow.workspace = true
+skeg.workspace = true
+skeg-body.workspace = true
+thiserror = { workspace = true, features = ["std"] }
+urdf-rs.workspace = true
+
+[dev-dependencies]
+# The same robot, written by hand.
+skeg-ur.workspace = true
+
+[lints]
+workspace = true
