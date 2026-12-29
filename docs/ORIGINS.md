@@ -164,7 +164,8 @@ examples/
                        metastable, identify_cart_pole, adaptive_pendulum, iterative_learning
     ua-arm/            follow_path, keep_distance, in_space (a UR5e with `skeg-body`)
     ua-legs/           rimless_wheel, compass_gait, slip, van_der_pol_orbit, zmp_walking,
-                       four_legs, trot, alone, humanoid (robots that stand and walk in MuJoCo, with `skeg-body`)
+                       four_legs, trot, alone, humanoid (robots that stand and walk in MuJoCo, with `skeg-body`),
+                       reach, jump (postures and plans for the whole body)
 reference/
   databook_python/  git submodule: the book's Python notebooks and DATA/
 docs/             SKEG.md: why there are two libraries. MULTIBODY.md: the plan for robots with many joints

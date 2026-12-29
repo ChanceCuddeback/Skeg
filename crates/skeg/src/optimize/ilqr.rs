@@ -1,7 +1,7 @@
 //! Plans ahead with a model by solving an LQR around the last plan, again and again. (Iterative LQR, or
 //! iLQR, and differential dynamic programming, or DDP.)
 //!
-//! [`Ilqr`] does the same job as [`Mpc`](super::Mpc), for the same [`Task`]. It needs fewer rounds because
+//! [`Ilqr`] does the same job as [`Mpc`](super::Mpc), for the same [`Task`](super::Task). It needs fewer rounds because
 //! it knows how the cost bends, and not only how it slopes. And the feedback that keeps the system on the
 //! plan comes for free.
 //!
@@ -18,7 +18,7 @@ use nalgebra::{ComplexField, SMatrix, SVector};
 use num_traits::float::FloatCore;
 
 use super::{
-    Decision, Limit, Plan, Status, Task,
+    AnyTask, Decision, Limit, Plan, Status,
     curved::{Bends, Curved, Order, Sloped, slopes},
     limits::{length, push_back, raise},
     plan::Track,
@@ -26,6 +26,7 @@ use super::{
 };
 use crate::{
     Anytime, Controller, Elapsed,
+    manifold::{Manifold, Space},
     real::{Real, all_finite, real, symmetric},
 };
 
@@ -71,7 +72,7 @@ pub struct IlqrState<S, const N: usize, const M: usize, const H: usize, const C:
 /// the planned one. The second half goes forward with the model, does both, and keeps the new plan if its
 /// cost is really lower. If not, it tries a smaller change.
 ///
-/// `N` is the size of the state, `M` the number of inputs, and `C` that of [other limits](Task::excess).
+/// `N` is the size of the state, `M` the number of inputs, and `C` that of [other limits](super::Task::excess).
 ///
 /// ```
 /// use skeg::{Controller, Elapsed, Policy, nalgebra::{Vector1, Vector2}, real::Real};
@@ -138,7 +139,7 @@ pub struct IlqrState<S, const N: usize, const M: usize, const H: usize, const C:
 ///   box-constrained DDP.) All that it needs to know about a set is the nearest point in it, so
 ///   it can do the same with any other set that has no holes. For one with holes, such as
 ///   [`Choice`](super::sets::Choice), the feedback is 0, and it can get stuck early.
-/// - **[Other limits](Task::excess)** get a price, which rises from round to round until they are kept.
+/// - **[Other limits](super::Task::excess)** get a price, which rises from round to round until they are kept.
 ///   (This is known as an augmented Lagrangian.)
 /// - **Where the cost bends the wrong way,** so that the LQR has no answer, it adds just enough cost for
 ///   changes of the input. It also does that after a round without success. (This is known as
@@ -149,7 +150,7 @@ pub struct IlqrState<S, const N: usize, const M: usize, const H: usize, const C:
 /// - **It finds the best plan close to the last one,** not the best of all, and it does not start where
 ///   all is balanced. See [`Mpc`](super::Mpc#what-it-cannot-do) for what that means. If something moved
 ///   the system far away from the plan, [`suggest`](Self::suggest) a new one.
-/// - **A plan that ran out of time may break the [other limits](Task::excess).** With a single round per
+/// - **A plan that ran out of time may break the [other limits](super::Task::excess).** With a single round per
 ///   step, this is common at first. Look at [`Decision::excess`], and do not rely on this for safety.
 /// - **A plan at a limit has no feedback there.** While an input is at its limit, its gain is 0, even if
 ///   the state is off to the side on which less input would do.
@@ -188,9 +189,20 @@ struct Settings<S> {
 #[derive(Clone, Copy, Debug)]
 struct Path<S, const N: usize, const M: usize, const H: usize> {
     inputs: SMatrix<S, M, H>,
-    /// The state before each step, and the one after the last.
+    /// The state before each step, and the one after the last, as [coordinates](Space::coordinates).
     states: SMatrix<S, N, H>,
     end: SVector<S, N>,
+}
+
+impl<S: Real, const N: usize, const M: usize, const H: usize> Path<S, N, M, H> {
+    /// The state after step `k`, as coordinates.
+    fn after(&self, k: usize) -> SVector<S, N> {
+        if k + 1 < H {
+            self.states.column(k + 1).into_owned()
+        } else {
+            self.end
+        }
+    }
 }
 
 /// What it needs only while it computes.
@@ -284,7 +296,7 @@ struct Later<S, const N: usize> {
 impl<S, P, const N: usize, const M: usize, const H: usize, const C: usize> Ilqr<S, P, N, M, H, C>
 where
     S: Real,
-    P: Task<S, N, M, C>,
+    P: AnyTask<S, N, M, C>,
 {
     /// `seconds` is the time that one step of the task takes. Give it states at about that rate.
     ///
@@ -378,7 +390,7 @@ where
         self
     }
 
-    /// About the [other limits](Task::excess): by how much they may be broken, and how strict it is about
+    /// About the [other limits](super::Task::excess): by how much they may be broken, and how strict it is about
     /// them at first. It gets stricter by itself if that does not do.
     ///
     /// They are 0.01 and 1000 unless you change them. That is good if the cost of a plan is about 10 to
@@ -465,11 +477,9 @@ where
             Phase::Settle(End::OutOfTime)
         } else {
             run.iterations += 1;
-            let end = self
-                .task
-                .final_cost(&Curved::<S, N, 0, Bends<S, N, 0>>::states(
-                    &self.work.path.end,
-                ));
+            let end = self.task.final_cost::<Curved<S, N, 0, Bends<S, N, 0>>>(
+                &P::State::at(&self.work.path.end).moved(&Curved::states(&SVector::zeros())),
+            );
             Phase::Sweep(Sweep {
                 before: H,
                 later: Later {
@@ -511,11 +521,14 @@ where
     /// How the cost from step `k` on changes with the state before it and with its input.
     fn around(&self, k: usize, later: &Later<S, N>) -> Around<S, N, M> {
         let path = &self.work.path;
-        let (x, u) = (
-            path.states.column(k).into_owned(),
-            path.inputs.column(k).into_owned(),
+        let state = P::State::at(&path.states.column(k).into_owned());
+        let after = P::State::at(&path.after(k));
+        let input = path.inputs.column(k).into_owned();
+        let origin = SVector::zeros();
+        let (curved_x, curved_u) = (
+            state.moved(&Curved::states(&origin)),
+            Curved::inputs(&input),
         );
-        let (curved_x, curved_u) = (Curved::states(&x), Curved::inputs(&u));
         let cost: Curved<S, N, M, Bends<S, N, M>> = self.task.cost(k, &curved_x, &curved_u);
         let uu = cost.bends.uu();
         let mut around = Around {
@@ -527,32 +540,33 @@ where
             size: size(&uu),
         };
 
-        // What comes after the step depends on the state then, and the limits also on the input itself.
-        let mut later = *later;
-        let mut direct = Direct::none();
-        if C > 0 {
-            let after = if k + 1 < H {
-                path.states.column(k + 1).into_owned()
-            } else {
-                path.end
-            };
-            direct = self.limits(k, &after, &u, &mut later);
-        }
-
         let (a, b): (SMatrix<S, N, N>, SMatrix<S, N, M>);
         if self.settings.has_bends {
-            let next = self.task.next(&curved_x, &curved_u);
-            a = SMatrix::from_fn(|i, j| next[i].x[j]);
-            b = SMatrix::from_fn(|i, j| next[i].u[j]);
-            for (next, slope) in next.iter().zip(later.slope.iter()) {
-                let uu = next.bends.uu();
-                around.xx += next.bends.xx() * *slope;
-                around.ux += next.bends.ux() * *slope;
-                around.uu += uu * *slope;
-                around.size += size(&uu) * FloatCore::abs(*slope);
+            let next = self.task.next(k, &curved_x, &curved_u);
+            let step: SVector<Curved<S, N, M, Bends<S, N, M>>, N> = after.step_to(&next);
+            a = SMatrix::from_fn(|i, j| step[i].x[j]);
+            b = SMatrix::from_fn(|i, j| step[i].u[j]);
+            for (step, slope) in step.iter().zip(later.slope.iter()) {
+                around.add_bends(&step.bends, *slope);
+            }
+            if C > 0 {
+                let excess: SVector<Curved<S, N, M, Bends<S, N, M>>, C> =
+                    self.task.excess(k, &next, &curved_u);
+                let pushes = self.push(k, &excess, &mut around);
+                for (excess, push) in excess.iter().zip(pushes.iter()) {
+                    around.add_bends(&excess.bends, *push);
+                }
             }
         } else {
-            (_, a, b) = slopes(&self.task.next(&Curved::states(&x), &Curved::inputs(&u)));
+            let input = Curved::inputs(&input);
+            let next = self
+                .task
+                .next(k, &state.moved(&Curved::states(&origin)), &input);
+            (_, a, b) = slopes(&after.step_to(&next));
+            if C > 0 {
+                let excess: SVector<Sloped<S, N, M>, C> = self.task.excess(k, &next, &input);
+                self.push(k, &excess, &mut around);
+            }
         }
         let (a_t, b_t) = (a.transpose(), b.transpose());
         around.x += a_t * later.slope;
@@ -562,66 +576,33 @@ where
         around.ux += push * a;
         around.uu += push * b;
         around.size += size(&(b_t.abs() * later.bend.abs() * b.abs()));
-        if C > 0 {
-            let mixed = direct.ux * b;
-            around.u += direct.u;
-            around.ux += direct.ux * a;
-            around.uu += mixed + mixed.transpose() + direct.uu;
-            around.size += size(&mixed) + size(&mixed.transpose()) + size(&direct.uu);
-        }
         around.uu = symmetric(around.uu);
         around
     }
 
-    /// Adds what the limits after step `k` cost, as far as the state decides. Returns the rest.
-    fn limits(
-        &self,
-        k: usize,
-        after: &SVector<S, N>,
-        input: &SVector<S, M>,
-        later: &mut Later<S, N>,
-    ) -> Direct<S, N, M> {
-        if self.settings.has_bends {
-            let excess: SVector<Curved<S, N, M, Bends<S, N, M>>, C> =
-                self.task
-                    .excess(k, &Curved::states(after), &Curved::inputs(input));
-            let (mut direct, pushes) = self.push(k, &excess, later);
-            for (excess, push) in excess.iter().zip(pushes.iter()) {
-                later.bend += excess.bends.xx() * *push;
-                direct.ux += excess.bends.ux() * *push;
-                direct.uu += excess.bends.uu() * *push;
-            }
-            direct
-        } else {
-            let excess: SVector<Sloped<S, N, M>, C> =
-                self.task
-                    .excess(k, &Curved::states(after), &Curved::inputs(input));
-            self.push(k, &excess, later).0
-        }
-    }
-
-    /// The same without the bends of the limits themselves. Also returns how hard each limit pushes back.
+    /// Adds what the limits after step `k` cost, but not how they bend themselves. Returns how hard each limit pushes back.
     fn push<B: Order<S, N, M>>(
         &self,
         k: usize,
         excess: &SVector<Curved<S, N, M, B>, C>,
-        later: &mut Later<S, N>,
-    ) -> (Direct<S, N, M>, SVector<S, C>) {
+        around: &mut Around<S, N, M>,
+    ) -> SVector<S, C> {
         let prices = &self.work.prices;
         let limit = |row| self.task.limit(row);
         let wish = excess.map(|excess| excess.value) * prices.weight + prices.prices.column(k);
         let pushes = push_back(&wish, limit);
-        let mut direct = Direct::none();
         for (excess, push) in excess.iter().zip(pushes.iter()) {
-            later.slope += excess.x * *push;
-            direct.u += excess.u * *push;
+            around.x += excess.x * *push;
+            around.u += excess.u * *push;
         }
         // How the push changes: `share` times the change along these slopes.
         let mut add = |x: &SVector<S, N>, u: &SVector<S, M>, share: S| {
             let (strong_x, strong_u) = (x * (prices.weight * share), u * (prices.weight * share));
-            later.bend += strong_x * x.transpose();
-            direct.ux += strong_u * x.transpose();
-            direct.uu += strong_u * u.transpose();
+            around.xx += strong_x * x.transpose();
+            around.ux += strong_u * x.transpose();
+            let uu = strong_u * u.transpose();
+            around.uu += uu;
+            around.size += size(&uu);
         };
         let mut first = 0;
         for row in 0..C {
@@ -654,7 +635,7 @@ where
             }
             first = row + 1;
         }
-        (direct, pushes)
+        pushes
     }
 
     /// Looks at what came out on the way back.
@@ -707,7 +688,7 @@ where
         let cost = roll(&self.task, prices, &run.from, trial, |k, state| {
             path.inputs.column(k)
                 + changes.column(k) * part
-                + gains[k] * (state - path.states.column(k))
+                + gains[k] * state.minus(&P::State::at(&path.states.column(k).into_owned()))
         });
         // If the rest is lost in the rounding of the cost, the slopes still know the way. So it goes there
         // once, unless that is clearly worse, and there is nothing more to find.
@@ -763,14 +744,8 @@ where
         let mut raised = self.work.prices;
         let (mut worst, mut most) = (S::zero(), S::zero());
         for k in 0..H {
-            let after = if k + 1 < H {
-                path.states.column(k + 1).into_owned()
-            } else {
-                path.end
-            };
-            let excess = self
-                .task
-                .excess(k, &after, &path.inputs.column(k).into_owned());
+            let input = path.inputs.column(k).into_owned();
+            let excess = self.task.excess(k, &self.after(k), &input);
             let mut column = raised.prices.column(k).into_owned();
             let (off, broken) = raise(&mut column, &excess, raised.weight, |row| {
                 self.task.limit(row)
@@ -810,21 +785,28 @@ where
         ControlFlow::Break((status, most))
     }
 
+    /// The state after step `k` of the best plan so far, with all that its limits have to know.
+    fn after(&self, k: usize) -> P::State {
+        let path = &self.work.path;
+        if P::State::COMPLETE {
+            return P::State::at(&path.after(k));
+        }
+        let state = P::State::at(&path.states.column(k).into_owned());
+        self.task
+            .next(k, &state, &path.inputs.column(k).into_owned())
+    }
+
     /// The cost of the best plan so far, at new prices.
     fn reckon(&self) -> S {
         let path = &self.work.path;
-        let mut cost = self.task.final_cost(&path.end);
+        let mut cost = self.task.final_cost(&P::State::at(&path.end));
         for k in 0..H {
             let input = path.inputs.column(k).into_owned();
-            let after = if k + 1 < H {
-                path.states.column(k + 1).into_owned()
-            } else {
-                path.end
-            };
-            cost += self
-                .task
-                .cost(k, &path.states.column(k).into_owned(), &input);
-            cost += self.work.prices.cost(&self.task, k, &after, &input);
+            let state = P::State::at(&path.states.column(k).into_owned());
+            cost += self.task.cost(k, &state, &input);
+            if C > 0 {
+                cost += self.work.prices.cost(&self.task, k, &self.after(k), &input);
+            }
         }
         cost
     }
@@ -900,14 +882,14 @@ fn roll<S, P, const N: usize, const M: usize, const H: usize, const C: usize>(
     prices: &Prices<S, C, H>,
     from: &SVector<S, N>,
     path: &mut Path<S, N, M, H>,
-    choose: impl Fn(usize, &SVector<S, N>) -> SVector<S, M>,
+    choose: impl Fn(usize, &P::State) -> SVector<S, M>,
 ) -> S
 where
     S: Real,
-    P: Task<S, N, M, C>,
+    P: AnyTask<S, N, M, C>,
 {
     let allowed = task.allowed();
-    let mut state = *from;
+    let mut state = P::State::at(from);
     let mut cost = S::zero();
     // A set would turn NaN into some number.
     let mut is_fine = true;
@@ -915,14 +897,14 @@ where
         let mut input = choose(k, &state);
         is_fine &= all_finite(&input);
         allowed.project(&mut input);
-        path.states.set_column(k, &state);
+        path.states.set_column(k, &state.coordinates());
         path.inputs.set_column(k, &input);
         cost += task.cost(k, &state, &input);
-        state = task.next(&state, &input);
+        state = task.next(k, &state, &input);
         cost += prices.cost(task, k, &state, &input);
     }
-    path.end = state;
-    if is_fine && all_finite(&state) {
+    path.end = state.coordinates();
+    if is_fine && all_finite(&path.end) {
         cost + task.final_cost(&state)
     } else {
         <S as FloatCore>::nan()
@@ -1027,11 +1009,11 @@ impl<S: Real, const C: usize, const H: usize> Prices<S, C, H> {
         &self,
         task: &P,
         k: usize,
-        after: &SVector<S, N>,
+        after: &P::State,
         input: &SVector<S, M>,
     ) -> S
     where
-        P: Task<S, N, M, C>,
+        P: AnyTask<S, N, M, C>,
     {
         if C == 0 {
             return S::zero();
@@ -1039,24 +1021,6 @@ impl<S: Real, const C: usize, const H: usize> Prices<S, C, H> {
         let excess = task.excess(k, after, input);
         let pushes = self.pushes(k, &excess, |row| task.limit(row));
         pushes.norm_squared() * real(0.5) / self.weight
-    }
-}
-
-/// How the cost of the limits after a step depends on its input directly, and not through the state.
-#[derive(Clone, Copy, Debug)]
-struct Direct<S, const N: usize, const M: usize> {
-    u: SVector<S, M>,
-    ux: SMatrix<S, M, N>,
-    uu: SMatrix<S, M, M>,
-}
-
-impl<S: Real, const N: usize, const M: usize> Direct<S, N, M> {
-    fn none() -> Self {
-        Self {
-            u: SVector::zeros(),
-            ux: SMatrix::zeros(),
-            uu: SMatrix::zeros(),
-        }
     }
 }
 
@@ -1087,6 +1051,15 @@ struct Best<S, const N: usize, const M: usize> {
 }
 
 impl<S: Real, const N: usize, const M: usize> Around<S, N, M> {
+    /// Adds some bends that count this much.
+    fn add_bends(&mut self, bends: &Bends<S, N, M>, share: S) {
+        let uu = bends.uu();
+        self.xx += bends.xx() * share;
+        self.ux += bends.ux() * share;
+        self.uu += uu * share;
+        self.size += size(&uu) * FloatCore::abs(share);
+    }
+
     /// The best change of an input, and how it depends on the state.
     fn best(&self, allowed: &impl Set<S, M>, input: &SVector<S, M>, caution: S) -> Best<S, N, M> {
         let with = |share: S| {
@@ -1251,15 +1224,15 @@ impl<S, P, const N: usize, const M: usize, const H: usize, const C: usize> Contr
     for Ilqr<S, P, N, M, H, C>
 where
     S: Real,
-    P: Task<S, N, M, C>,
+    P: AnyTask<S, N, M, C>,
 {
     type Scalar = S;
-    type Input = SVector<S, N>;
+    type Input = P::State;
     type Output = Decision<S, M>;
     type State = IlqrState<S, N, M, H, C>;
 
     /// `None` also if the model gives NaN or infinity for the state.
-    fn step(&mut self, state: &SVector<S, N>, time: Elapsed<S>) -> Option<Decision<S, M>> {
+    fn step(&mut self, state: &P::State, time: Elapsed<S>) -> Option<Decision<S, M>> {
         if !self.begin(state, time) {
             return None;
         }
@@ -1281,10 +1254,11 @@ impl<S, P, const N: usize, const M: usize, const H: usize, const C: usize> Anyti
     for Ilqr<S, P, N, M, H, C>
 where
     S: Real,
-    P: Task<S, N, M, C>,
+    P: AnyTask<S, N, M, C>,
 {
-    fn begin(&mut self, state: &SVector<S, N>, time: Elapsed<S>) -> bool {
-        if !(all_finite(state) && time.is_valid()) {
+    fn begin(&mut self, state: &P::State, time: Elapsed<S>) -> bool {
+        let from = state.coordinates();
+        if !(all_finite(&from) && time.is_valid()) {
             self.run = None;
             return false;
         }
@@ -1306,7 +1280,7 @@ where
         let relaxed = self.work.prices.weight * real(0.2);
         self.work.prices.weight = FloatCore::max(relaxed, self.settings.weight);
         self.run = Some(Run {
-            from: *state,
+            from,
             phase: Phase::Repair,
             steps,
             rest: steps.map_or_else(S::zero, |steps| passed - real(steps as f64)),
@@ -1347,7 +1321,7 @@ where
 mod tests {
     use nalgebra::{Vector1, Vector2};
 
-    use super::*;
+    use super::{super::Task, *};
     use crate::optimize::Number;
 
     #[test]
@@ -1435,20 +1409,26 @@ mod tests {
                 z.fixed_rows::<3>(0).into_owned(),
                 z.fixed_rows::<2>(3).into_owned(),
             );
-            let mut later = Later {
-                slope: SVector::zeros(),
-                bend: SMatrix::zeros(),
+            let mut around = Around {
+                x: SVector::zeros(),
+                u: SVector::zeros(),
+                xx: SMatrix::zeros(),
+                ux: SMatrix::zeros(),
+                uu: SMatrix::zeros(),
+                size: 0.0,
             };
-            let direct = control.limits(0, &x, &u, &mut later);
+            let excess: SVector<Sloped<f64, 3, 2>, 6> =
+                Task::excess(&Cones, 0, &Curved::states(&x), &Curved::inputs(&u));
+            control.push(0, &excess, &mut around);
             let mut slope = SVector::<f64, 5>::zeros();
-            slope.fixed_rows_mut::<3>(0).copy_from(&later.slope);
-            slope.fixed_rows_mut::<2>(3).copy_from(&direct.u);
+            slope.fixed_rows_mut::<3>(0).copy_from(&around.x);
+            slope.fixed_rows_mut::<2>(3).copy_from(&around.u);
             let mut bend = SMatrix::<f64, 5, 5>::zeros();
-            bend.fixed_view_mut::<3, 3>(0, 0).copy_from(&later.bend);
-            bend.fixed_view_mut::<2, 3>(3, 0).copy_from(&direct.ux);
+            bend.fixed_view_mut::<3, 3>(0, 0).copy_from(&around.xx);
+            bend.fixed_view_mut::<2, 3>(3, 0).copy_from(&around.ux);
             bend.fixed_view_mut::<3, 2>(0, 3)
-                .copy_from(&direct.ux.transpose());
-            bend.fixed_view_mut::<2, 2>(3, 3).copy_from(&direct.uu);
+                .copy_from(&around.ux.transpose());
+            bend.fixed_view_mut::<2, 2>(3, 3).copy_from(&around.uu);
             (slope, bend)
         };
         // In how many points each cone was inside, below its tip, and in between.
