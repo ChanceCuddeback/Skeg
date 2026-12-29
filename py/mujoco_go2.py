@@ -4,7 +4,8 @@
     cargo build --release -p ua-legs
     python py/mujoco_go2.py jumps         # with a controller that knows its motors, and with one that does not
     python py/mujoco_go2.py loads         # the same with something heavy on its back that nobody told it about
-    python py/mujoco_go2.py stairs        # with each planner of `skeg_body::steps`, and without one. The stairs are others in each case, and it has to see them
+    python py/mujoco_go2.py stairs        # with each planner of `skeg_body::steps`, and without one. The stairs are others in each case, and it has to see them.
+                                          # With names behind it, such as `none exact`, only those
 
 It only has its own sensors, and its motors are always real ones here, see `does` in `mujoco_legs.py`. All that are compared get the same cases, and all cases are the same each time. Each table also goes to `output/go2`, as JSON.
 """
@@ -115,9 +116,13 @@ def loads(pool, cases=30):
     return rows
 
 
+PLANNERS = ("none", "exact", "tree", "nearest", "sparse", "grid", "route")
+
+
 def stairs(pool, cases=20):
+    chosen = [name for name in PLANNERS if name in sys.argv] or PLANNERS
     rows = [dict(count(pool, climbed, f"{100 * rise:.0f} cm, planner: {planner}", [(rise, planner, False, case, 18) for case in range(cases)]), rise=rise, planner=planner, knows=False)
-            for rise in (0.05, 0.1, 0.15, -0.05, -0.1) for planner in ("none", "exact", "tree", "nearest", "sparse", "grid", "route")]
+            for rise in (0.05, 0.1, 0.15, -0.05, -0.1) for planner in chosen]
     rows += [dict(count(pool, climbed, f"{100 * rise:.0f} cm, without planner, knows its motors", [(rise, "none", True, case, 18) for case in range(cases)]), rise=rise, planner="none", knows=True)
              for rise in (0.05, 0.1, 0.15, -0.05, -0.1)]
     return rows

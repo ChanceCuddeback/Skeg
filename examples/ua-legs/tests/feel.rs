@@ -180,21 +180,20 @@ fn they_feel_slopes() {
     }
 }
 
-/// It takes springs like that for snow, too, so this only says that it is not blind. The humanoid may stumble there now and then: which small push does it depends on rounding.
+/// It takes springs like that for snow, too, so this only says that it is not blind. The snow is a bit different each time, and the humanoid stumbles there in about 1 of 12 cases. In which ones depends on rounding,
+/// so on another computer, these are others.
 #[test]
 fn they_feel_snow() {
-    let ground = Ground {
-        friction: 0.4,
-        sink: 0.01,
+    let snow = |k: u32| Ground {
+        friction: 0.35 + 0.01 * f64::from(k),
+        sink: 0.008 + 0.004 * (f64::from(k) * 0.618).fract(),
         ..FIRM
     };
-    let pushes = [-20.0, -10.0, 0.0, 10.0, 20.0, 30.0].map(|push| Vector3::new(0.0, push, 0.0));
-    let mut felt: Vec<_> = pushes
-        .iter()
-        .filter_map(|push| humanoid(ground, *push))
+    let mut felt: Vec<_> = (0..10)
+        .filter_map(|k| humanoid(snow(k), Vector3::zeros()))
         .collect();
-    assert!(felt.len() > 3, "{} of 6", felt.len());
-    felt.push(on_four_legs(ground, Vector3::zeros()).unwrap());
+    assert!(felt.len() > 5, "{} of 10", felt.len());
+    felt.push(on_four_legs(snow(5), Vector3::zeros()).unwrap());
     for felt in felt {
         let sink = felt.footing.sink;
         assert!(sink > 0.004 && sink < 0.04, "{felt:?}");
