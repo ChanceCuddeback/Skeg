@@ -1,0 +1,35 @@
+<?xml version="1.0"?>
+<!--
+A bead that slides on a beam without friction, while a motor tilts the beam. The further out the bead is, the heavier it is for the motor. (Ball and beam. A ball would also roll, which a tree
+of joints cannot do.)
+-->
+<robot name="bead_on_beam">
+  <link name="ground"/>
+  <link name="beam">
+    <inertial>
+      <origin xyz="0 0 0"/>
+      <mass value="0.5"/>
+      <inertia ixx="0" ixy="0" ixz="0" iyy="0.04" iyz="0" izz="0.04"/>
+    </inertial>
+  </link>
+  <link name="bead">
+    <inertial>
+      <origin xyz="0 0 0"/>
+      <mass value="0.1"/>
+      <inertia ixx="0" ixy="0" ixz="0" iyy="0" iyz="0" izz="0"/>
+    </inertial>
+  </link>
+  <joint name="tilt" type="continuous">
+    <origin xyz="0 0 0"/>
+    <parent link="ground"/>
+    <child link="beam"/>
+    <axis xyz="0 -1 0"/>
+  </joint>
+  <joint name="slide" type="prismatic">
+    <origin xyz="0 0 0"/>
+    <parent link="beam"/>
+    <child link="bead"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="-10" upper="10" effort="0" velocity="0"/>
+  </joint>
+</robot>

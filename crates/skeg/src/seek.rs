@@ -30,7 +30,7 @@ use nalgebra::ComplexField;
 use num_traits::float::FloatCore;
 
 use crate::{
-    Controller, Elapsed,
+    Controller, Elapsed, Invalid,
     real::{Real, real},
 };
 
@@ -76,14 +76,31 @@ impl<T: Real> ExtremumSeeker<T> {
     ///
     /// # Panics
     ///
-    /// If the amplitude or the frequency is not above 0, or if `low` is not below `high`.
+    /// If the amplitude or the frequency is not finite and above 0, if the gain is not finite, or if `low` is not below `high`.
     pub fn new(wiggle: Wiggle<T>, gain: T, low: T, high: T) -> Self {
-        assert!(
-            wiggle.amplitude > T::zero() && wiggle.hertz > T::zero(),
-            "it cannot find anything without a wiggle"
-        );
-        assert!(low < high, "the lower limit must be below the upper one");
-        Self {
+        Self::try_new(wiggle, gain, low, high).unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// The same as [`new`](Self::new), for numbers that arrive while the program runs.
+    ///
+    /// # Errors
+    ///
+    /// [`Invalid::Wiggle`] if the amplitude or the frequency is not finite and above 0, [`Invalid::Gain`] if the gain is not finite, and
+    /// [`Invalid::Range`] if `low` is not below `high`.
+    pub fn try_new(wiggle: Wiggle<T>, gain: T, low: T, high: T) -> Result<Self, Invalid> {
+        let is_size = |x: T| FloatCore::is_finite(x) && x > T::zero();
+        if !(is_size(wiggle.amplitude) && is_size(wiggle.hertz)) {
+            return Err(Invalid::Wiggle);
+        }
+        if !FloatCore::is_finite(gain) {
+            return Err(Invalid::Gain);
+        }
+        // NaN is not below anything.
+        let is_ordered = low < high;
+        if !is_ordered {
+            return Err(Invalid::Range);
+        }
+        Ok(Self {
             wiggle,
             gain,
             low,
@@ -93,7 +110,7 @@ impl<T: Real> ExtremumSeeker<T> {
                 phase: T::zero(),
                 average: None,
             },
-        }
+        })
     }
 
     /// Starts somewhere else. Values outside of the limits are moved to the nearest one.

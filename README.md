@@ -51,6 +51,7 @@ small interface, `Controller`.
 | [`skeg`](crates/skeg) | controllers, estimators, filters and planners | chips: no `std`, no heap, fixed sizes, on `nalgebra` |
 | [`skeg-body`](crates/skeg-body) | how robots with joints move, on a fixed or a free base. Whole-body control, steps, and an estimate of where the robot is | as `skeg` |
 | [`skeg-ur`](crates/skeg-ur) | what is special about the arms of Universal Robots: the numbers of a UR5e, and a wrapper for its torques | as `skeg` |
+| [`skeg-urdf`](crates/skeg-urdf) | reads a robot from a URDF file for `skeg-body`, and writes it as Rust code for a chip | a computer |
 | [`skeg-lab`](crates/skeg-lab) and `skeg-lab-*` | designs and checks what `skeg` runs, and a general numerical toolbox | a computer: any size, `f64`, mostly on `faer` |
 
 **What belongs where.** If it reacts to a measurement in real time, it belongs into `skeg`. If it needs a data set,
@@ -205,7 +206,7 @@ package. (The package names have a historical prefix. The [roadmap](ROADMAP.md) 
 
 ## How it is checked against other implementations
 
-**With stored answers.** `skeg`, `skeg-body`, `skeg-ur` and `skeg-lab-optimal` are compared with Drake, MuJoCo,
+**With stored answers.** `skeg`, `skeg-body`, `skeg-ur`, `skeg-urdf` and `skeg-lab-optimal` are compared with Drake, MuJoCo,
 IPOPT, Clarabel, OSQP and SciPy. The answers are small text files in `tests/reference`, so these tests need no
 Python and run in CI. The scripts that wrote them are in `py/` and `py/underactuated`. For example, to compute some
 of them again and compare:
@@ -267,3 +268,5 @@ Branches (`main` / `dev` / `feature/*`), CI and the lint policy are described in
 
 MIT or Apache-2.0, as you like. The repository began as a reproduction of a book by Brunton & Kutz, see
 [`docs/ORIGINS.md`](docs/ORIGINS.md).
+
+The robots in [`crates/skeg-urdf/tests/robots`](crates/skeg-urdf/tests/robots) belong to those who described them. Each file has its own license at the top. They are only for tests.

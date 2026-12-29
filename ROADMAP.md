@@ -28,6 +28,7 @@ Version 0.1.1. Done:
   allocation, tables, regions and funnels, tuning by trial, extremum seeking, and design for sampled systems.
 - **`skeg-body` and `skeg-ur`:** arms, robots with a free base, whole-body control, steps, and an estimate from a
   robot's own sensors. In MuJoCo, a robot with four legs and a humanoid walk with it. A UR5e has its numbers.
+- **`skeg-urdf`:** reads other robots from URDF files, and writes them as Rust code for a chip.
 - **`skeg-lab`:** the toolbox, and a comparison of `skeg` with it in
   [`tests/chip.rs`](crates/skeg-lab/tests/chip.rs).
 - **CI:** tests, lints and docs, and builds for Cortex-M0, Cortex-M4F, Cortex-M33 and RISC-V.
@@ -39,41 +40,9 @@ Clock cycles have been counted on an emulated Cortex-M4F. **Nothing has run on r
 **Problem.** A review found places where the code does less than its docs promise, or where the docs promise too
 little to be safe.
 
-- **`skeg_lab_optimal::lqr` accepts costs that are negative in some direction.** It refuses asymmetric ones.
-  `design::lqr` and `design::steady_kalman` took both until a check was added, with a test: a cost of
-  `diag(1, -0.5)` gave a stabilizing gain where the docs promise `NoSolution`.
 - **A `Pid` cannot be told what really happened.** If something else takes over, such as a person or a second
   controller behind it, its integral does not know. And there is no input for a command that is known in advance
   (feedforward).
-- **Bad numbers panic.** `Pid::new` and `set_gains`, `StateFeedback::with_limit`, `butterworth`,
-  `ExtremumSeeker::new`, `Health::new` and `Mpc::new` do, as documented. That is fine for constants, but not for a
-  gain that arrives over a cable. Some newer constructors return an error already, such as those of `LinearMpc`,
-  `ExactMpc` and `Tube`.
-- **Without a price, one absurd reading throws a `LinearMpc` off for seconds.** It starts each plan from the last
-  one and its prices, and a reading that is finite but far beyond the limits makes the prices huge. A cart that
-  has to stay within 1 m got one reading of 1000 m and then right ones. For 39 to 52 steps of 0.1 s the plans were
-  not solved, and the cart went to between 2.3 and 4.2 m. Its docs warn of states that no plan can save, and say
-  to set a price, because on real hardware it can happen. With a price of 1 to 10 000, the cart was back to its
-  usual plan after 2 steps, and by its docs a state that no input can save then gives `Stuck`. There is a test for
-  the reading now, and the docs name a single reading. But a `LinearMpc` with limits on its outputs still has no
-  price unless you set one. Without one, it says `OutOfTime` where an `ExactMpc` says `Stuck`.
-- **Alone, a `NoiseLearner` is fooled by a sensor that freezes.** A value that never changes looks like a sensor
-  without noise. With two thermometers that scatter by 0.2 and 5 degrees, the better one froze. Its learned noise
-  and that of the motion went to 0, the filter claimed an uncertainty of 0, and the estimate stayed at the frozen
-  value: up to 7 degrees off after 10 minutes, and 17 after 45. A gate does not help. A `Health` behind it does: it
-  called the sensor quiet within two of its windows in 320 of 320 runs, and without that sensor the filter was as
-  good as it claimed. There is a test for that now, and the docs of `learn` say so. Its example still has no
-  `Health`.
-- **Without a gate, a few glitches spoil what a `NoiseLearner` learns.** The docs say that a reading that is far off
-  counts less, and the example has no gate. With one reading in 200 off by 50 degrees, the squared error was 70
-  times what the filter claimed. With a gate of 4, it was as claimed.
-- **One wrong reading sends a balanced pendulum once around, with an `Mpc` or an `Ilqr`.** It stood upright, and one
-  reading said 5 rad/s. The command for that reading hardly moved it. But the next plans started from the one for
-  the wrong state, and with right readings again, the pendulum fell, went around once, and stood after 41 to 48
-  steps of 0.05 s. With 100 rad/s, it took up to 74 steps and three turns. One that never got the reading did not
-  move. The docs say that a plan stays close to the last one, and name `suggest`, but nothing notices the case.
-  For an `Ilqr`, what it remembered before the reading, given back with `restore`, or a suggested plan straight
-  back kept it within 0.007 rad. Both need somebody who notices the reading.
 - **A first plan can go the long way.** A pendulum that starts 0.3 rad from upright, with a motor that could push
   it straight back, falls and comes up on the other side, with an `Mpc` and with an `Ilqr`. From 0.02 rad as well.
   The first plan starts from inputs of 0, and with those the pendulum falls. `suggest` helps: with the inputs of a
@@ -83,34 +52,14 @@ little to be safe.
 
 **What we add**
 
-- A planner that does not let one reading replace a good plan. For example, it also tries the plan from before
-  the last reading, or one that you name, and keeps the cheaper one, for the price of one more pass. And how far a
-  state is from where the last plan expected it, in the answer, so that the caller can refuse a reading.
 - A first plan that can come from a `Policy`, such as the LQR that holds the target.
-- An example for `learn` with a `Health` behind it, which stops using a sensor that is called quiet. And a gate in
-  the docs and the example, or far readings count so little that it does not need one.
-
-- The check of `design::lqr` in `skeg_lab_optimal::lqr` as well.
-- A decision: should limits on the outputs of a `LinearMpc` have a price unless you say otherwise, or should
-  `with_outputs` ask for one? Its own docs say that hardware needs it.
 - A way to tell a `Pid` the command that was applied, so that it takes over without a jump (tracking, or bumpless
   transfer), and a feedforward input.
-- A `try_` variant that returns an error for each of these constructors and setters. The ones that panic stay, and
-  call it.
 
 **Done when**
 
-- In `skeg_lab_optimal::lqr`, random negative costs are all refused, and costs that are 0 in some directions
-  still work.
 - After ten seconds of manual control, the first command of the `Pid` differs from the last manual one by no more
   than what the present error calls for.
-- Every `try_` variant has a test with NaN, infinity and numbers out of range, and none panics.
-- After one reading of 1000 m, a `LinearMpc` as the first example of its docs builds it is back to its usual plan
-  within a few steps, and the cart stays within its limits. The same test runs for every planner.
-- The example of `learn` goes on with a sensor that freezes, and its estimate stays within what the filter claims.
-- With one reading in 200 far off, the squared error is at most twice what the filter claims, as the example is
-  written.
-- After one reading of 5 rad/s, a pendulum that stood upright stays within 0.05 rad, with an `Mpc` and an `Ilqr`.
 - From 0.3 rad, it comes back the short way.
 
 ## Step 2: evidence without hardware
