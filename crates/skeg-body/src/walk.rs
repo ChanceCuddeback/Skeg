@@ -1108,14 +1108,19 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
                     .filter(|other| self.is_together(f, *other))
                     .filter_map(|other| edge(height, &feet[other].0, &goals[other]))
                     .reduce(FloatCore::max);
+                // If somebody chose its place, a foot takes its time for a stair, and the plan knows about that. Otherwise, it has to be there in time.
+                let pace = memory.kept.map(|_| self.pace());
                 // Not faster than usual. The feet that stand would lose their weight.
                 let falls = edge.map(|edge| {
+                    if pace.is_none() {
+                        return S::zero();
+                    }
                     let low = FloatCore::max(edge, goals[f].z) + self.gait.lift * real::<S>(CLOSE);
                     self.takes(low - goals[f].z) * self.gait.seconds / self.gait.hurry
                 });
                 // If a part of it is below some ground, it goes up first. Otherwise, its toe gets stuck at the next stair.
                 let under = (0..F)
-                    .filter(|other| self.is_together(f, *other))
+                    .filter(|other| pace.is_some() && self.is_together(f, *other))
                     .filter_map(|other| under(ground, off, &feet[other].0))
                     .reduce(FloatCore::max);
                 let rises = under.map_or_else(S::zero, |high| {
@@ -1129,7 +1134,7 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
                     under.is_some(),
                     edge.zip(falls),
                     self.gait.lift,
-                    self.pace(),
+                    pace,
                     times,
                 ));
             }
@@ -1187,20 +1192,28 @@ fn closest<S: Real>(
 /// In each direction, that is what brings it there in time and at rest with the least effort, from wherever it is. So it needs no path that it has to stay on, and
 /// the goal may move. If something is in its way, `edge` says how high that is, and how long it takes to come down behind it.
 /// If it `waits`, it only goes up.
-/// It never goes 1 m faster than in `pace` s, and shorter ways as much slower as if it always sped up in the same way.
+/// If there is a `pace`, it never goes 1 m faster than in so many s, and shorter ways as much slower as if it always sped up in the same way. So it may land late.
 fn swing<S: Real>(
     (place, speed): &(Vector3<S>, Vector3<S>),
     goal: &Vector3<S>,
     waits: bool,
     edge: Option<(S, S)>,
     lift: S,
-    pace: S,
+    pace: Option<S>,
     [since, seconds]: [S; 2],
 ) -> Vector3<S> {
     let least = real(LEAST);
     let gentle = |goal: S, place: S, speed: S, left: S| {
         let left = FloatCore::max(left, least);
         ((goal - place) * real(6.0) / left - speed * real(4.0)) / left
+    };
+    // The least time for so many m.
+    let takes = |far: S| pace.map_or_else(S::zero, |pace| pace * ComplexField::sqrt(far));
+    let is_blocked = edge.is_some();
+    let close = if pace.is_some() {
+        lift * real(CLOSE)
+    } else {
+        lift
     };
     let left = seconds - since;
     let half = seconds * real(0.5);
@@ -1212,14 +1225,14 @@ fn swing<S: Real>(
     let across = left - falls;
     let far = Vector2::new(goal.x - place.x, goal.y - place.y).norm();
     // If it is late, it lands late.
-    let across = FloatCore::max(across, pace * ComplexField::sqrt(far));
+    let across = FloatCore::max(across, takes(far));
     let up = if since < half {
         gentle(edge + lift, place.z, speed.z, left - half)
-    } else if falls > S::zero() && across > least {
-        gentle(edge + lift * real(CLOSE), place.z, speed.z, across)
-    } else if left > S::zero() || place.z > goal.z + real(BUMP) {
+    } else if is_blocked && across > least {
+        gentle(edge + close, place.z, speed.z, across)
+    } else if left > S::zero() || pace.is_some() && place.z > goal.z + real(BUMP) {
         let far = FloatCore::max(place.z - goal.z, S::zero());
-        let left = FloatCore::max(left, pace * ComplexField::sqrt(far));
+        let left = FloatCore::max(left, takes(far));
         gentle(goal.z, place.z, speed.z, left)
     } else {
         // There should be some ground here. If there is, it presses harder and harder, until somebody notices.
@@ -1227,7 +1240,7 @@ fn swing<S: Real>(
     };
     // Close to an edge, that is 4 cm from here.
     let (goal, across) = if waits {
-        (place, pace * real(0.2))
+        (place, takes(real(0.04)))
     } else {
         (goal, across)
     };
@@ -1416,7 +1429,8 @@ mod tests {
     }
 
     /// Lets a foot go by 0.3 m in 0.3 s over some ground, with 5 cm to spare. Says how close to the ground it came on the way, from 2 cm after the start to 2 cm before the end, and where it ended.
-    fn swung(height: impl Fn(f64) -> f64) -> (f64, Vector3<f64>) {
+    /// If it `takes` its time, somebody planned the step.
+    fn swung(height: impl Fn(f64) -> f64, takes: bool) -> (f64, Vector3<f64>) {
         let goal = Vector3::new(0.3, 0.0, height(0.3));
         let (mut place, mut speed) = (Vector3::new(0.0, 0.0, height(0.0)), Vector3::zeros());
         let (dt, mut least) = (0.001, f64::INFINITY);
@@ -1424,7 +1438,9 @@ mod tests {
             let edge = edge(|place| Some(height(place.x)), &place, &goal);
             let time = f64::from(i) * dt;
             let pace = 0.15 / 0.6_f64.sqrt();
-            let edge = edge.map(|edge| (edge, pace * (edge.max(goal.z) + 0.02 - goal.z).sqrt()));
+            let falls = |edge: f64| pace * (edge.max(goal.z) + 0.02 - goal.z).sqrt();
+            let edge = edge.map(|edge| (edge, if takes { falls(edge) } else { 0.0 }));
+            let pace = takes.then_some(pace);
             speed += swing(&(place, speed), &goal, false, edge, 0.05, pace, [time, 0.3]) * dt;
             place += speed * dt;
             if place.x > 0.02 && place.x < 0.28 {
@@ -1437,17 +1453,19 @@ mod tests {
     #[test]
     fn a_foot_clears_edges() {
         // Level ground, slopes, and stairs up and down with their edges somewhere on the way.
-        for steep in [0.0, 0.2, -0.2] {
-            let (least, end) = swung(|x| x * steep);
-            assert!(least > 0.0 && (end.z - 0.3 * steep).abs() < 0.005, "{end}");
-        }
-        for (rise, at) in [(0.1, 0.15), (0.1, 0.2), (-0.1, 0.1), (-0.1, 0.24)] {
-            let (least, end) = swung(|x| if x > at { rise } else { 0.0 });
-            assert!(least > 0.0, "{rise} m at {at} m: {least} m");
-            assert!(
-                (end.x - 0.3).abs() < 0.005 && (end.z - rise).abs() < 0.02,
-                "{end}"
-            );
+        for takes in [false, true] {
+            for steep in [0.0, 0.2, -0.2] {
+                let (least, end) = swung(|x| x * steep, takes);
+                assert!(least > 0.0 && (end.z - 0.3 * steep).abs() < 0.005, "{end}");
+            }
+            for (rise, at) in [(0.1, 0.15), (0.1, 0.2), (-0.1, 0.1), (-0.1, 0.24)] {
+                let (least, end) = swung(|x| if x > at { rise } else { 0.0 }, takes);
+                assert!(least > 0.0, "{rise} m at {at} m: {least} m");
+                assert!(
+                    (end.x - 0.3).abs() < 0.005 && (end.z - rise).abs() < 0.02,
+                    "{end}"
+                );
+            }
         }
     }
 

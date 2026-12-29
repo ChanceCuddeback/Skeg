@@ -14,7 +14,8 @@ Writes runs to `examples/ua-legs/tests/reference`: it stands (`stand.txt`), it w
 counts how many shoves it survives. For the robot with four legs, that takes a few minutes, and for the humanoid half an hour. `--table humanoid` counts only those.
 With `--terrain`, nobody pushes, but it walks on slopes, on slippery ground and in snow. `--terrain humanoid --assume 0.2` does that for the humanoid only, and tells its controller that friction.
 With `--how`, it has more than that, and you can put these together with a `+`: `knows` (somebody tells it the slope), `feels` (its feet feel how steep, how slippery and how soft the ground is, and the friction
-is only what it believes at first), `looks` (it has eyes, and a map of the ground), `plans` (it plans three steps ahead). So a robot with everything that it can find out alone is `--how feels+looks`.
+is only what it believes at first), `looks` (it has eyes, and a map of the ground), `plans` (it plans three steps ahead), and `exact`, `tree`, `nearest`, `sparse`, `route` or `grid` (that planner chooses
+where to step on stairs, see `docs/FOOTHOLDS.md`). So a robot with everything that it can find out alone is `--how feels+looks`.
 
 With `--controller path`, all of that uses another program. It gets the same arguments and has to speak like `in_mujoco`, so different kinds of controllers can be compared on the same ground.
 """

@@ -253,6 +253,11 @@ It helps the humanoid a bit after very hard shoves, because later steps make up 
 
 Limits for friction in the plan did not help, so there are none.
 
+### Stairs, gaps and stones
+
+`Walk::step_by` asks a `Planner` where to step, so that each foot lands on one flat piece of ground. The planner also chooses how long the step takes, and how to push with flat feet meanwhile. `Pieces` finds those
+pieces in a `HeightMap`. There are six planners to choose from, and `Exact` is the one to begin with: [how they compare, what works, and what does not](../../docs/FOOTHOLDS.md).
+
 ### Feeling slopes, ice and snow
 
 `Feel` finds out with the feet alone what the ground is like, so that nobody has to guess it:
@@ -374,7 +379,7 @@ The longer times are for a program with both robots, because the compiler then s
 - **No friction.** It is in the joints of every real robot, and often the largest error.
 - **`Follow` knows no limits** of positions, speeds or torques. For those, there is `skeg::safety`. `WholeBody` knows positions and torques.
 - **It cannot run or climb.** `Walk` always has some feet on the ground, and it expects that this is about level and firm, unless a `Terrain` says something else. Without one,
-  plates of 2 cm and slopes of 5° are fine, but the humanoid falls on 10°. In loose snow, it falls anyway. It does not look for good places to step on, so it falls on stairs of 10 cm.
+  plates of 2 cm and slopes of 5° are fine, but the humanoid falls on 10°. In loose snow, it falls anyway. On stairs, use `Walk::step_by` with a planner.
 - **`Walk` keeps still what does not walk.** Arms help with the balance, but only because `WholeBody` finds that this is best at the moment. Nothing plans ahead with them.
 - **`Feel` does not see ice before it steps on it.** While a robot stands still, its feet do not push sideways, so they feel nothing. It needs to know the pushes to about 2 % of the load. In the simulation,
   `Touch` does. With gears that rub, it may not, and then force sensors in the feet are better.

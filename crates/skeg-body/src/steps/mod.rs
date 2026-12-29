@@ -422,6 +422,47 @@ mod tests {
     }
 
     #[test]
+    fn it_does_not_change_its_mind_for_nothing() {
+        // Two pieces that are almost as good as each other. It stays with the one where it was about to land, unless the other one is much better.
+        situations(|situation, choices| {
+            let free = situation.solve().unwrap().places[0];
+            let side = Vector2::new(0.0, 0.1);
+            let mut choices = *choices;
+            choices.regions = [[None; PIECES]; STEPS];
+            for (i, side) in [side, -side].into_iter().enumerate() {
+                choices.regions[0][i] = Some(square(&(free + side)));
+            }
+            for (kept, i) in [(side, 0), (-side, 1)] {
+                choices.kept = Some(free + kept);
+                choices.switch = 1e3;
+                for name in 0..3 {
+                    let region = match name {
+                        0 => Exact::default().plan(situation, &choices),
+                        1 => TreeSearch::default().plan(situation, &choices),
+                        _ => Nearest::default().plan(situation, &choices),
+                    };
+                    assert_eq!(region.unwrap().1, choices.regions[0][i]);
+                }
+            }
+        });
+    }
+
+    /// A square with sides of 6 cm.
+    fn square(middle: &Vector2<f64>) -> Region<f64> {
+        let ways = [Vector2::x(), -Vector2::x(), Vector2::y(), -Vector2::y()];
+        Region {
+            edges: from_fn(|i| {
+                ways.get(i).map(|way| Edge {
+                    way: *way,
+                    most: way.dot(middle) + 0.03,
+                })
+            }),
+            at: Vector3::zeros(),
+            up: Vector3::z(),
+        }
+    }
+
+    #[test]
     fn nobody_needs_ground_that_is_not_there() {
         // If it knows nothing about the ground, all of them plan as if every place was fine.
         situations(|situation, choices| {
