@@ -890,16 +890,16 @@ impl<S: Real> Task<S, 2, 1> for Upright {
     }
 }
 
-fn upright_after(x: &Vector2<f32>, u: f32) -> Vector2<f32> {
-    Task::<f32, 2, 1>::next(&Upright, x, &Vector1::new(u))
+fn upright_after(x: Vector2<f32>, u: f32) -> Vector2<f32> {
+    Task::<f32, 2, 1>::next(&Upright, &x, &Vector1::new(u))
 }
 
 /// What a simple feedback does from a state: straight back.
-fn straight_back<const H: usize>(from: &Vector2<f32>) -> SMatrix<f32, 1, H> {
-    let mut x = *from;
+fn straight_back<const H: usize>(from: Vector2<f32>) -> SMatrix<f32, 1, H> {
+    let mut x = from;
     SMatrix::from_fn(|_, _| {
         let u = (-20.0 * x[0] - 4.0 * x[1]).clamp(-5.0, 5.0);
-        x = upright_after(&x, u);
+        x = upright_after(x, u);
         u
     })
 }
@@ -911,12 +911,12 @@ fn a_suggested_plan_is_for_a_state_without_time_in_between() {
     // The largest angle on the way, if the first step comes after so much time.
     let furthest = |first: f32| {
         let mut control = Ilqr::<f32, _, 2, 1, 50>::new(Upright, 0.05);
-        control.suggest(straight_back(&start));
+        control.suggest(straight_back(start));
         let (mut x, mut furthest) = (start, 0.0_f32);
         for n in 0..100 {
             let time = Elapsed::seconds(if n == 0 { first } else { 0.05 });
             let decision = control.step(&x, time).unwrap();
-            x = upright_after(&x, decision.input[0]);
+            x = upright_after(x, decision.input[0]);
             furthest = furthest.max(x[0].abs());
         }
         furthest
@@ -938,7 +938,7 @@ fn a_wrong_reading_that_is_refused_does_no_harm() {
             let mut noise = |size: f32| rng.normal() as f32 * size;
             let mut control = $planner;
             let mut x = Vector2::new(noise(0.02), 0.0);
-            control.suggest(straight_back(&x));
+            control.suggest(straight_back(x));
             // Where the last plan leads, and the time since then.
             let (mut expected, mut time) = (None, 0.0);
             let (mut furthest, mut refused) = (0.0_f32, 0);
@@ -960,11 +960,11 @@ fn a_wrong_reading_that_is_refused_does_no_harm() {
                     control.plan().command(&expected, DT).unwrap()[0]
                 } else {
                     let decision = control.step(&reading, Elapsed::seconds(time)).unwrap();
-                    expected = Some(upright_after(&reading, decision.input[0]));
+                    expected = Some(upright_after(reading, decision.input[0]));
                     time = DT;
                     decision.input[0]
                 };
-                x = upright_after(&x, u) + Vector2::new(0.0, noise(0.01));
+                x = upright_after(x, u) + Vector2::new(0.0, noise(0.01));
                 furthest = furthest.max(x[0].abs());
             }
             (furthest, refused)
