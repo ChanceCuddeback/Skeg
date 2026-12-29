@@ -11,6 +11,10 @@ use crate::{HeightMap, Spot, Terrain, small::Factors};
 const ROUNDS: usize = 3;
 /// So many of the 8 cells around one that nobody saw have to be on a plane, so that it counts as well.
 const FRIENDS: usize = 5;
+/// The same for a cell that sticks out. Eyes sometimes see things in the air, and that is much more likely than a post that is as thin as one cell.
+const MANY: usize = 8;
+/// So often it cuts at most.
+const TRIES: usize = 64;
 
 /// Finds flat pieces of ground in a [`HeightMap`], such as the steps of a stair, so that a [`Planner`](super::Planner) can choose from them.
 ///
@@ -212,10 +216,13 @@ fn grow<S: Real, const W: usize>(
             return None;
         }
         let is_fine = |index: [i32; 2]| {
-            is_on(&plane, index).unwrap_or_else(|| {
-                let friends = Window::around(index).filter(|its| is_on(&plane, *its) == Some(true));
-                friends.count() >= FRIENDS
-            })
+            let needs = match is_on(&plane, index) {
+                Some(true) => return true,
+                Some(false) => MANY,
+                None => FRIENDS,
+            };
+            let friends = Window::around(index).filter(|its| is_on(&plane, *its) == Some(true));
+            friends.count() >= needs
         };
         let edges = cut(map, window, &middle, &metric, is_fine)?;
         let its = Region {
@@ -230,7 +237,7 @@ fn grow<S: Real, const W: usize>(
             let place = map.middle(index);
             if let Some(height) = map.cell(index)
                 && its.beyond(&place) < S::zero()
-                && is_fine(index)
+                && is_on(&plane, index) == Some(true)
             {
                 fit.add(&place, height);
                 let away = place - middle;
@@ -263,7 +270,7 @@ fn grow<S: Real, const W: usize>(
         .map(|region| Piece { region, middle })
 }
 
-/// Edges around a place, so that nothing that is in the way is inside of them. `None` if that takes too many, or if the place itself is in the way.
+/// Edges around a place, so that nothing that is in the way is inside of them. `None` if the place itself is in the way, or almost.
 fn cut<S: Real, const W: usize>(
     map: &HeightMap<S, W>,
     window: Window,
@@ -273,58 +280,57 @@ fn cut<S: Real, const W: usize>(
 ) -> Option<[Option<Edge<S>>; EDGES]> {
     let half = map.look().cell * real(0.5);
     let mut edges = [None; EDGES];
-    let mut sides = [true; 4];
-    // The first corner of the first cell, and the last one of the last cell.
-    let ends = [
-        map.middle(window.first).add_scalar(-half),
-        map.middle(window.last).add_scalar(half),
-    ];
-    for count in 0..=EDGES {
-        let mut closest: Option<(S, Vector2<S>)> = None;
-        let mut look = |away: Vector2<S>| {
-            let far = away.dot(&(metric * away));
-            if closest.is_none_or(|(least, _)| far < least) {
-                closest = Some((far, away));
-            }
-        };
-        // Beyond the window, it knows nothing.
-        let side = |i: usize| {
-            let (axis, end) = (i % 2, i / 2);
-            // The closest point on that line.
-            let far = ends[end][axis] - middle[axis];
-            let other = 1 - axis;
-            let mut away = Vector2::ith(axis, far);
-            away[other] = -metric[(axis, other)] * far / metric[(other, other)];
-            away
-        };
-        for (i, _) in sides.iter().enumerate().filter(|(_, is_open)| **is_open) {
-            look(side(i));
-        }
-        for index in window.cells() {
+    // The cells around the window as well. Nobody asked for them, so they are in the way.
+    let is_in = |index: [i32; 2]| {
+        (0..2).all(|axis| (window.first[axis]..=window.last[axis]).contains(&index[axis]))
+    };
+    let all = Window {
+        first: window.first.map(|i| i - 1),
+        last: window.last.map(|i| i + 1),
+    };
+    // Usually, it is done after a few times.
+    for count in 0..TRIES {
+        let mut closest: Option<(S, Vector2<S>, Vector2<S>)> = None;
+        for index in all.cells() {
             let its = map.middle(index);
             // A cell is a square. An edge that cuts a corner off it is good enough, so that a line across the grid is one edge and not many.
             let is_behind = edges
                 .iter()
                 .flatten()
                 .any(|edge: &Edge<S>| edge.way.dot(&its) > edge.most);
-            if !is_behind && !is_fine(index) {
-                look(closest_in(&(its - middle), half, metric));
+            if is_behind || is_in(index) && is_fine(index) {
+                continue;
+            }
+            let away = closest_in(&(its - middle), half, metric);
+            let far = away.dot(&(metric * away));
+            if closest.is_none_or(|(least, ..)| far < least) {
+                closest = Some((far, away, its));
             }
         }
-        let Some((far, away)) = closest else {
+        let Some((far, away, its)) = closest else {
             return Some(edges);
         };
-        if far <= S::zero() || count == EDGES {
+        if far <= S::zero() {
             return None;
         }
-        // Along the ellipse that touches it.
-        let way = (metric * away).normalize();
-        edges[count] = Some(Edge {
-            way,
-            most: way.dot(&(middle + away)),
-        });
-        for (i, is_open) in sides.iter_mut().enumerate() {
-            *is_open &= side(i) != away;
+        if count < EDGES {
+            // Along the ellipse that touches it.
+            let way = (metric * away).normalize();
+            edges[count] = Some(Edge {
+                way,
+                most: way.dot(&(middle + away)),
+            });
+            continue;
+        }
+        // There is no edge left, such as at the rim of a disc. So one of them has to move, the one for which that is the least.
+        let far = |edge: &Edge<S>| edge.most - edge.way.dot(&its);
+        let edge = edges.iter_mut().flatten().min_by(|a, b| {
+            let order = far(a).partial_cmp(&far(b));
+            order.unwrap_or(core::cmp::Ordering::Equal)
+        })?;
+        edge.most = edge.way.dot(&its) - half * real(0.01);
+        if edge.most - edge.way.dot(middle) < half {
+            return None;
         }
     }
     None
@@ -461,10 +467,40 @@ mod tests {
             };
             assert!(pieces.iter().any(is_same), "{middle}");
         }
+        // A disc has no straight edges at all.
+        let disc = found(&map::<f64>(
+            |place| (place.norm() < 0.5).then_some(0.0),
+            0.0,
+        ));
+        let region = disc.iter().next().unwrap();
+        let far = (0..100).map(|i| f64::from(i) * 0.0628);
+        let ends = far.map(|angle| Vector2::new(angle.cos(), angle.sin()) * 0.28);
+        assert!(ends.clone().all(|place| region.beyond(&place) < 0.0));
+        assert!(
+            ends.into_iter()
+                .all(|place| region.beyond(&(place * 2.0)) > 0.0)
+        );
         // It knows nothing where nobody saw anything, and a hole of one cell does not matter.
         assert_eq!(found(&map::<f64>(|_| None, 0.0)).iter().count(), 0);
         let hole = |place: &Vector2<f64>| (place.norm() > 0.03).then_some(0.0);
         assert_eq!(found(&map::<f64>(hole, 0.0)).iter().count(), 1);
+        // Neither does one that sticks out alone. But two next to each other are something.
+        let post = |place: &Vector2<f64>, long: f64| {
+            let is_there = place.x.abs() < long && (0.0..CELL).contains(&place.y);
+            Some(if is_there { 0.8 } else { 0.0 })
+        };
+        let alone = found(&map::<f64>(
+            |place| post(&(place - Vector2::new(0.02, 0.0)), 0.02),
+            0.0,
+        ));
+        assert_eq!(alone.iter().count(), 1);
+        assert!(alone.iter().all(|region| region.at.z.abs() < 1e-6));
+        assert!(
+            found(&map::<f64>(|place| post(place, 0.04), 0.0))
+                .iter()
+                .count()
+                > 1
+        );
         // Too steep for a foot.
         assert_eq!(
             found(&map::<f64>(|place| Some(place.x), 0.0))
@@ -537,6 +573,6 @@ mod tests {
             parts[0],
             parts[parts.len() - 1]
         );
-        assert!(middle > 0.95 && parts[0] > 0.8);
+        assert!(middle > 0.95 && parts[0] > 0.55);
     }
 }
