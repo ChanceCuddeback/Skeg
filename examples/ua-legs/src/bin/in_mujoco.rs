@@ -4,7 +4,7 @@
 //! Then it reads one line for each step: the time, where everything is, how it moves, which feet touch the ground, and what a gyroscope and an accelerometer say. It answers with the torques
 //! of the motors, what it wants the ground to do to each foot, whether that was the best that there is, and where it thinks that it is and how fast it moves.
 //!
-//! The first argument is what to do: `stand`, `trot` or `leap` for the robot with four legs, and `walk`, `reach` or `jump` for the humanoid. The second one is the friction that it believes in. If there is a third one,
+//! The first argument is what to do: `stand`, `trot` or `leap` for the robot with four legs, `walk`, `reach` or `jump` for the humanoid, and `go2` for a Go2 that trots. The second one is the friction that it believes in. If there is a third one,
 //! `alone`, it does not look at where it is and how it moves, but works that out from its gyroscope, its accelerometer, its joints and its feet. With `numb`, it does not even have switches in its
 //! feet, and works out which of them stand from what its motors have to do.
 //!
@@ -15,6 +15,7 @@
 //! - `looks`: it has eyes, and walks by the map that they and its feet make. Then, there are more kinds of lines, see [`Watch::listen`], and it also writes down its eyes.
 //! - `sees`: the same, but the map does not change how it walks. With `sees-only`, its feet do not correct the map.
 //! - `plans`: it plans three steps ahead instead of one.
+//! - `exact`, `nearest`, `sparse`, `grid`, `route`, `tree`: that [`Planner`](skeg_body::steps::Planner) chooses where to step, so that no foot lands on an edge. With `knows:0.1/0.3/0.4`, somebody told it that stairs of 10 cm, 30 cm deep, begin after 0.4 m.
 
 use std::io::{BufRead, Write, stdin, stdout};
 
@@ -24,12 +25,14 @@ use skeg::{
     nalgebra::{Quaternion, SVector, UnitQuaternion, Vector2, Vector3},
 };
 use skeg_body::{
-    Aim, Effort, Feel, Felt, Floating, Foot, Footing, Joints, Pose, Seen, Sense, Spot, State, Step,
-    Strained, Terrain, Touch, Trodden, Walk, Whole, WholeBody, Wish,
+    Aim, Effort, Feel, Felt, Floating, Foot, Footing, Joints, Motor, Pose, Seen, Sense, Spot,
+    State, Step, Strained, Terrain, Touch, Trodden, Walk, Whole, WholeBody, Wish,
+    steps::{EDGES, Edge, Region},
 };
 use ua_legs::{
+    choose::Chooser,
     eye::{Eye, Map},
-    four_legs, g1,
+    four_legs, g1, go2,
     jump::Planned,
     sight::Watch,
 };
@@ -62,6 +65,8 @@ struct Machine<const N: usize, const F: usize> {
     sensor: [f64; 3],
     /// Friction in each joint, in N m. The controller does not know about it.
     sticky: f64,
+    /// What its motors can really do. The controller does not know about that either.
+    motors: [Motor<f64>; N],
     eyes: [Eye<f64>; 2],
 }
 
@@ -105,7 +110,10 @@ impl<const N: usize, const F: usize> Machine<N, F> {
         );
         write(
             "more",
-            [self.radius, self.sticky].into_iter().chain(self.sensor),
+            [self.radius, self.sticky]
+                .into_iter()
+                .chain(self.sensor)
+                .chain(self.motors.iter().flat_map(Motor::numbers)),
         );
     }
 
@@ -275,23 +283,91 @@ impl<const N: usize, const F: usize> Machine<N, F> {
     }
 }
 
-/// Ground that goes up after the first 0.4 m by so much for each m.
-struct Slope(f32);
+/// What somebody told it about the ground.
+enum Told {
+    /// It goes up after the first 0.4 m by so much for each m.
+    Slope(f32),
+    /// Some stairs begin after so many m, each so high and so deep.
+    Stairs { rise: f32, depth: f32, edge: f32 },
+}
 
-impl Terrain<f32> for Slope {
-    fn spot(&self, place: &Vector2<f32>) -> Option<Spot<f32>> {
-        let far = place.x - 0.4;
-        let rise = if far > 0.0 { self.0 } else { 0.0 };
-        Some(Spot {
-            height: rise * far,
-            up: Vector3::new(-rise, 0.0, 1.0).normalize(),
+/// How many stairs there are.
+const STAIRS: u8 = 12;
+
+impl Told {
+    /// `10`, or `0.1/0.3/0.4`.
+    fn read(what: &str) -> anyhow::Result<Self> {
+        let numbers: Result<Vec<f32>, _> = what.split('/').map(str::parse).collect();
+        Ok(match numbers?[..] {
+            [slope] => Self::Slope(slope.to_radians().tan()),
+            [rise, depth, edge] => Self::Stairs { rise, depth, edge },
+            _ => anyhow::bail!("a slope, or three numbers for stairs"),
         })
+    }
+}
+
+impl Terrain<f32> for Told {
+    fn spot(&self, place: &Vector2<f32>) -> Option<Spot<f32>> {
+        Some(match self {
+            Self::Slope(rise) => {
+                let far = place.x - 0.4;
+                let rise = if far > 0.0 { *rise } else { 0.0 };
+                Spot {
+                    height: rise * far,
+                    up: Vector3::new(-rise, 0.0, 1.0).normalize(),
+                }
+            }
+            Self::Stairs { rise, depth, edge } => {
+                let stair = ((place.x - edge) / depth + 1.0).floor();
+                Spot {
+                    height: rise * stair.clamp(0.0, f32::from(STAIRS)),
+                    up: Vector3::z(),
+                }
+            }
+        })
+    }
+
+    fn regions(&self, place: &Vector2<f32>, within: f32, tell: &mut dyn FnMut(Region<f32>)) {
+        let Self::Stairs { rise, depth, edge } = self else {
+            return;
+        };
+        for stair in 0..=STAIRS {
+            let number = f32::from(stair);
+            // The floor before and behind them goes on for a while.
+            let from = if stair > 0 {
+                edge + depth * (number - 1.0)
+            } else {
+                -10.0
+            };
+            let to = if stair < STAIRS {
+                edge + depth * number
+            } else {
+                20.0
+            };
+            if place.x < from - within || place.x > to + within {
+                continue;
+            }
+            let mut region = Region {
+                edges: [None; EDGES],
+                at: Vector3::new(from, 0.0, rise * number),
+                up: Vector3::z(),
+            };
+            region.edges[0] = Some(Edge {
+                way: Vector2::x(),
+                most: to,
+            });
+            region.edges[1] = Some(Edge {
+                way: -Vector2::x(),
+                most: -from,
+            });
+            tell(region);
+        }
     }
 }
 
 /// All that the robot has to find out about the ground.
 struct Ground<const N: usize, const F: usize> {
-    told: Option<Slope>,
+    told: Option<Told>,
     watch: Option<Watch<N, F>>,
     /// Whether it walks by the map of the one who watches.
     looks: bool,
@@ -305,8 +381,8 @@ const BELOW: f32 = 0.05;
 
 impl<const N: usize, const F: usize> Terrain<f32> for Ground<N, F> {
     fn spot(&self, place: &Vector2<f32>) -> Option<Spot<f32>> {
-        if let Some(slope) = &self.told {
-            return slope.spot(place);
+        if let Some(told) = &self.told {
+            return told.spot(place);
         }
         let seen = || self.watch.as_ref().filter(|_| self.looks)?.spot(place);
         let felt = || self.feel.as_ref()?.spot(place);
@@ -327,20 +403,34 @@ impl<const N: usize, const F: usize> Terrain<f32> for Ground<N, F> {
         let seen = self.watch.as_ref().filter(|_| self.looks);
         seen?.safe(place, within)
     }
+
+    fn regions(&self, place: &Vector2<f32>, within: f32, tell: &mut dyn FnMut(Region<f32>)) {
+        if let Some(told) = &self.told {
+            told.regions(place, within, tell);
+        } else if let Some(watch) = self.watch.as_ref().filter(|_| self.looks) {
+            watch.regions(place, within, tell);
+        }
+    }
 }
 
 /// Walks where somebody wants it to go.
 fn walks<const N: usize, const F: usize>(
     mut walk: Walk<f32, N, F>,
+    chooses: Option<Chooser>,
     wish: impl Fn(f32) -> Wish<f32>,
 ) -> impl Plan<N, F> {
+    let mut planner = chooses;
     move |now, state, touching, ground, time| {
         let seen = Seen {
             state,
             touching,
             wish: wish(now),
         };
-        walk.step_on(&seen, ground, time)
+        if let Some(planner) = &mut planner {
+            walk.step_by(&seen, ground, planner, time)
+        } else {
+            walk.step_on(&seen, ground, time)
+        }
     }
 }
 
@@ -381,15 +471,12 @@ fn main() -> anyhow::Result<()> {
     let friction = arguments.next().map_or(Ok(0.3), |x| x.parse())?;
     let how = arguments.next().unwrap_or_default();
     let has = |what: &str| how.split('+').any(|word| word == what);
-    // Somebody told it how steep the ground is, in degrees.
+    let chooser = how.split('+').find_map(Chooser::new);
+    // Somebody told it how steep the ground is, in degrees, or how high and deep stairs are and where they begin, in m.
     let told = how
         .split('+')
         .find_map(|word| word.strip_prefix("knows:"))
-        .map(|slope| {
-            slope
-                .parse()
-                .map(|slope: f32| Slope(slope.to_radians().tan()))
-        })
+        .map(Told::read)
         .transpose()?;
     // It does not care whether its limbs hit each other.
     let is_careless = arguments.next().is_some_and(|how| how == "careless");
@@ -405,6 +492,7 @@ fn main() -> anyhow::Result<()> {
             start: g1::standing(),
             sensor: g1::SENSOR,
             sticky: 0.3,
+            motors: g1::motors(),
             eyes: g1::eyes(),
         };
         let (control, limbs) = (g1::control::<f32>(friction), g1::limbs());
@@ -434,7 +522,7 @@ fn main() -> anyhow::Result<()> {
                 is_alone.then(g1::sense),
                 (is_numb || feels).then(g1::touch),
                 ground,
-                walks(g1::walk(), |_| STAYS),
+                walks(g1::walk(), None, |_| STAYS),
                 |now, state, aim, friction| {
                     let control = believing(&control, friction);
                     let pulls = g1::hand(1).pulls(control.robot(), state, &g1::circle(now), 200.0);
@@ -446,7 +534,7 @@ fn main() -> anyhow::Result<()> {
             is_alone.then(g1::sense),
             (is_numb || feels).then(g1::touch),
             ground,
-            walks(planning(g1::walk(), has("plans")), g1::stroll),
+            walks(planning(g1::walk(), has("plans")), chooser, g1::stroll),
             |_, state, aim, friction| {
                 let control = believing(&control, friction);
                 if is_careless {
@@ -457,6 +545,43 @@ fn main() -> anyhow::Result<()> {
             },
         );
     }
+    if what == "go2" {
+        anyhow::ensure!(
+            !watches && !feels,
+            "nobody has given the Go2 eyes, or feet that feel the ground"
+        );
+        let robot = Machine {
+            robot: go2::robot(),
+            feet: go2::feet(1.0),
+            radius: go2::RADIUS,
+            ends: go2::ends(),
+            start: go2::standing(),
+            sensor: go2::sensor().place.into(),
+            sticky: go2::STICKY,
+            motors: go2::motors(),
+            // It never uses them.
+            eyes: four_legs::eyes(),
+        };
+        let control = go2::control::<f32>(friction);
+        let ground = Ground {
+            told,
+            watch: None,
+            looks: false,
+            feel: None,
+            stands: [None; _],
+        };
+        return robot.run(
+            is_alone.then(go2::sense),
+            is_numb.then(go2::touch),
+            ground,
+            walks(
+                planning(go2::walk(), has("plans")),
+                chooser,
+                four_legs::stroll,
+            ),
+            |_, state, aim, _| control.step(state, aim),
+        );
+    }
     let robot = Machine {
         robot: four_legs::robot(),
         feet: four_legs::feet(1.0),
@@ -465,6 +590,7 @@ fn main() -> anyhow::Result<()> {
         start: four_legs::standing(),
         sensor: [0.02, 0.0, 0.03],
         sticky: 0.0,
+        motors: four_legs::motors(),
         eyes: four_legs::eyes(),
     };
     let control = four_legs::control::<f32>(friction);
@@ -498,7 +624,11 @@ fn main() -> anyhow::Result<()> {
             sense,
             touch,
             ground,
-            walks(planning(four_legs::walk(), has("plans")), four_legs::stroll),
+            walks(
+                planning(four_legs::walk(), has("plans")),
+                chooser,
+                four_legs::stroll,
+            ),
             effort,
         )
     } else {

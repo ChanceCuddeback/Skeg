@@ -104,8 +104,6 @@ cargo run --release --bin body_free -- laws      # or: held balance symmetry rat
 In this order. The points were in step 1 of the roadmap unless it says otherwise.
 
 1. **Ask the owner, do not decide:**
-   - `Pid`: a way to tell it the command that was applied, and a feedforward input. That adds to what a `Pid` saves,
-     and step 6 of the roadmap wants a number for the format of saved states first.
    - Solvers will not be `Copy` (decided, step 2 of the roadmap). When to do it is open.
 2. **Then step 2 of the roadmap:** scenes for the plain controllers in `tools/on-chip`, budgets, and a job in CI. That
    needs `rustup target add thumbv7em-none-eabihf`, so a session in the cloud can only do it if
@@ -132,6 +130,9 @@ nothing. Both follow from the model and the distance to the target now.
 
 The first plan of an `Mpc`, an `Ilqr` or a `SamplingMpc` can come from a `Policy`, with `suggest_from`. The roadmap said that
 a pendulum falls from 0.02 rad as well. The one in the tests does not, and from 0.3 rad only if the plans are long.
+
+A `Pid` can follow somebody else who is in charge, and be told a part of its output in advance. That did not need the new
+format of saved states that this plan expected: the command that was applied only changes its integral.
 
 And once more, a finding was a mistake in the experiment: `Sense` seemed to be off by 3 cm, but it had been started while the
 robot moved. Its docs say not to.

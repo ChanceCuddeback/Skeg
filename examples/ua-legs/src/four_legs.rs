@@ -6,13 +6,14 @@ use skeg::{
     real::{Real, real},
 };
 use skeg_body::{
-    Aim, Base, Feel, Floating, Foot, Gait, Guess, HeightMap, Inertial, Joint, Link, Look, Pose,
-    Sense, State, Step, Touch, Walk, Weights, Whole, WholeBody, Wish,
+    Aim, Base, Feel, Floating, Foot, Gait, Guess, HeightMap, Inertial, Joint, Link, Look, Motor,
+    Pose, Sense, State, Step, Touch, Walk, Weights, Whole, WholeBody, Wish,
 };
 
 use crate::{
     eye::{Eye, Map},
     jump::Jump,
+    motors,
 };
 
 /// Three for each leg.
@@ -104,6 +105,11 @@ pub fn control<S: Real>(friction: f64) -> Control<S> {
         joints: real(0.01),
         feet: real(10.0),
     })
+}
+
+/// The motors that it really has. It is like robots that you can buy, so they are those of a [Go2](crate::go2), but without the second gear at the knees. Its controller does not know that.
+pub fn motors() -> [Motor<f64>; JOINTS] {
+    [motors::go2(); JOINTS]
 }
 
 /// On its feet with bent knees, on the ground at a height of 0.

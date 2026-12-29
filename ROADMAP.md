@@ -27,7 +27,7 @@ Version 0.1.1. Done:
   LQR, sampling), tubes against gusts, moving horizon estimation, small least-squares problems, a safety filter,
   allocation, tables, regions and funnels, tuning by trial, extremum seeking, and design for sampled systems.
 - **`skeg-body` and `skeg-ur`:** arms, robots with a free base, whole-body control, steps, and an estimate from a
-  robot's own sensors. In MuJoCo, a robot with four legs and a humanoid walk with it. A UR5e has its numbers.
+  robot's own sensors. In MuJoCo, a made-up robot with four legs, a Go2 and a humanoid walk with it. A UR5e has its numbers.
 - **`skeg-urdf`:** reads other robots from URDF files, and writes them as Rust code for a chip.
 - **`skeg-lab`:** the toolbox, and a comparison of `skeg` with it in
   [`tests/chip.rs`](crates/skeg-lab/tests/chip.rs).
@@ -37,22 +37,8 @@ Clock cycles have been counted on an emulated Cortex-M4F. **Nothing has run on r
 
 ## Step 1: do what the docs say
 
-**Problem.** A review found places where the code does less than its docs promise, or where the docs promise too
-little to be safe.
-
-- **A `Pid` cannot be told what really happened.** If something else takes over, such as a person or a second
-  controller behind it, its integral does not know. And there is no input for a command that is known in advance
-  (feedforward).
-
-**What we add**
-
-- A way to tell a `Pid` the command that was applied, so that it takes over without a jump (tracking, or bumpless
-  transfer), and a feedforward input.
-
-**Done when**
-
-- After ten seconds of manual control, the first command of the `Pid` differs from the last manual one by no more
-  than what the present error calls for.
+Done. [The plan after the review](docs/plans/2026-12-28-after-the-review.md) says what was found, and what nobody has
+looked at.
 
 ## Step 2: evidence without hardware
 
@@ -277,6 +263,7 @@ one to the next.
 - **Orientations in `Mhe`.** `Mpc` and `Ilqr` have them. How is in
   [`docs/SKEG.md`](docs/SKEG.md#orientations-in-the-optimizer).
 - **Problems written in Python** that become Rust code, as in OpEn. The solver would not have to change.
+- **Motors like real ones.** They get weaker the faster they turn, in the simulations. What is left is in [a plan](docs/plans/2026-12-28-real-motors.md): a controller that knows that, friction with a source, and heat.
 - **Robots with many joints.** [`docs/MULTIBODY.md`](docs/MULTIBODY.md#what-to-do-next) has its own order: slopes
   in closed form, rougher ground, contact on a computer.
 

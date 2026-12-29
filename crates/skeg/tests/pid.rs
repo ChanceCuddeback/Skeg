@@ -167,6 +167,119 @@ fn gains_that_are_not_finite_are_refused() {
     let _ = Pid::new(gains(f64::NAN, 0.0, 0.0), -1.0, 1.0);
 }
 
+/// Somebody steers by hand for ten seconds. Then the controller takes over where they left off.
+#[test]
+fn it_takes_over_from_a_person_without_a_jump() {
+    let new = || Pid::new(gains(4.0, 8.0, 0.1), 0.0, 100.0).with_smoothing(0.02);
+    let (mut told, mut not_told) = (new(), new());
+    let (dt, tau, target) = (0.01, 0.5, 30.0);
+    let time = Elapsed::seconds(dt);
+    let (mut y, mut by_hand, mut change) = (0.0, 0.0, 0.0);
+    for i in 0..1000 {
+        by_hand = 25.0 + 10.0 * (0.01 * f64::from(i)).sin();
+        assert!(told.follow(&at(target, y), by_hand, time));
+        not_told.step(&at(target, y), time).unwrap();
+        change = (by_hand - y) / tau * dt;
+        y += change;
+    }
+    // What the integral calls for in this one step, and what the other parts make of the new reading.
+    let first = told.step(&at(target, y), time).unwrap();
+    let called_for = 8.0 * (target - y).abs() * dt + (4.0 + 0.1 / dt) * f64::abs(change);
+    assert!((first - by_hand).abs() < called_for, "{first} {by_hand}");
+    let jump = not_told.step(&at(target, y), time).unwrap() - by_hand;
+    assert!(jump.abs() > 10.0 * called_for, "{jump} {called_for}");
+    // From there, it gets to the target.
+    first_order(&mut told, &mut y, target, 0.0, 10.0);
+    assert!((y - target).abs() < 1e-3, "{y}");
+}
+
+/// With exact numbers: what it follows, and then one step of the integral.
+#[test]
+fn what_it_follows_is_where_it_goes_on() {
+    let mut pid = Pid::new(gains(2.0, 4.0, 0.5), -100.0, 100.0);
+    pid.set_feedforward(3.0);
+    let time = Elapsed::seconds(0.25);
+    assert!(pid.follow(&at(5.0, 1.0), 20.0, time));
+    assert_eq!(pid.step(&at(5.0, 1.0), Elapsed::seconds(0.0)), Some(20.0));
+    // The error is 4 for a quarter of a second.
+    assert_eq!(pid.step(&at(5.0, 1.0), time), Some(24.0));
+    // What is applied after a step, such as by an actuator that is slower than it was told.
+    assert!(pid.follow(&at(5.0, 1.0), 21.0, Elapsed::seconds(0.0)));
+    assert_eq!(pid.step(&at(5.0, 1.0), Elapsed::seconds(0.0)), Some(21.0));
+}
+
+/// It cannot go on beyond its own limits, and does not have to work that off later.
+#[test]
+fn it_follows_only_up_to_its_limits() {
+    let mut pid = Pid::new(gains(1.0, 1.0, 0.0), 0.0, 10.0);
+    let (rest, time) = (at(0.0, 0.0), Elapsed::seconds(0.0));
+    assert!(pid.follow(&rest, 50.0, time));
+    assert_eq!(pid.step(&rest, time), Some(10.0));
+    assert_eq!(pid.step(&at(0.0, 1.0), time), Some(9.0));
+}
+
+/// Nothing would ever remove an offset from a controller without an integral, so it does not get one.
+#[test]
+fn without_an_integral_there_is_nothing_to_go_on_with() {
+    let mut pid = Pid::new(gains(2.0, 0.0, 0.0), -10.0, 10.0);
+    let time = Elapsed::seconds(0.1);
+    assert!(pid.follow(&at(1.0, 0.0), 7.0, time));
+    assert_eq!(pid.step(&at(1.0, 0.0), time), Some(2.0));
+}
+
+/// The command that holds the target is known, so there is no error to begin with.
+#[test]
+fn what_is_known_in_advance_needs_no_error() {
+    let run = |known: f64| {
+        let mut pid = Pid::new(gains(4.0, 8.0, 0.0), -100.0, 100.0);
+        pid.set_feedforward(known);
+        let (mut y, mut worst) = (10.0, 0.0_f64);
+        for _ in 0..5000 {
+            first_order(&mut pid, &mut y, 10.0, 3.0, 1e-3);
+            worst = worst.max((y - 10.0).abs());
+        }
+        worst
+    };
+    // At rest, u = y - push tau.
+    assert!(run(10.0 - 3.0 * 0.5) < 1e-9);
+    assert!(run(0.0) > 1.0);
+}
+
+#[test]
+fn what_is_known_counts_towards_the_limits() {
+    let mut pid = Pid::new(gains(0.0, 1.0, 0.0), 0.0, 10.0);
+    pid.set_feedforward(9.0);
+    let input = at(1.0, 0.0);
+    for _ in 0..100 {
+        let u = pid.step(&input, Elapsed::seconds(0.5)).unwrap();
+        assert!(u <= 10.0, "{u}");
+    }
+    // The integral has stopped at the limit, so it is over as soon as the error is.
+    let u = pid.step(&at(0.0, 1.0), Elapsed::seconds(1.0)).unwrap();
+    assert!(u < 9.6, "{u}");
+}
+
+#[test]
+fn nonsense_is_not_followed() {
+    let mut pid = Pid::new(gains(1.0, 1.0, 1.0), -100.0, 100.0);
+    pid.step(&at(1.0, 0.0), Elapsed::seconds(0.1));
+    let before = pid.state();
+    for (measured, applied, dt) in [
+        (f64::NAN, 1.0, 0.1),
+        (0.0, f64::NAN, 0.1),
+        (0.0, f64::INFINITY, 0.1),
+        (0.0, 1.0, -0.1),
+        (f64::MAX, 1.0, 1e-300),
+    ] {
+        assert!(!pid.follow(&at(-f64::MAX, measured), applied, Elapsed::seconds(dt)));
+        assert_eq!(pid.state(), before);
+    }
+    pid.set_feedforward(f64::NAN);
+    let input = at(1.0, 0.5);
+    assert_eq!(pid.step(&input, Elapsed::seconds(0.1)), None);
+    assert_eq!(pid.state(), before);
+}
+
 /// Another part can hold the output down while the integral builds up. It must not build up beyond what the output can be.
 #[test]
 fn the_integral_does_not_grow_beyond_what_the_output_can_be() {
