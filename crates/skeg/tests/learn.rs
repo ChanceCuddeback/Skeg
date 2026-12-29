@@ -5,7 +5,8 @@ mod common;
 
 use common::Rng;
 use skeg::{
-    kalman::{Estimate, LinearMotion, Motion, RootEstimate},
+    health::{Condition, Health},
+    kalman::{Estimate, LinearMotion, Motion, RootEstimate, Verdict},
     learn::NoiseLearner,
     nalgebra::{Matrix1, Matrix2, RowVector2, Vector1, Vector2, try_convert},
     real::{Real, real},
@@ -406,4 +407,76 @@ fn about_everything_is_the_usual_correction() {
     let other = about.correct_about(&known, None, residual, jacobian, &noises, &[3, 0, 2, 1]);
     assert_eq!(one.known, other.known);
     assert_eq!(usual, about);
+}
+
+/// A temperature that wanders, and two thermometers that scatter by 0.2 and 5 degrees. After 5 minutes, the better one
+/// freezes. Gives the reading at which [`Health`] called it quiet, and the squared error of the last 100 s in units of
+/// what the filter claims, which is 1 if the claim is right.
+fn frozen_thermometer(
+    seed: u64,
+    learner: NoiseLearner<f32, 1, 3>,
+    window: usize,
+) -> (Option<usize>, f64) {
+    const GUESS: [f32; 3] = [0.1, 0.2, 5.0];
+    const FREEZES: usize = 3000;
+    let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let mut learner = learner;
+    let mut health = Health::<f32, 2>::new(window, 4.0);
+    let mut known = RootEstimate::new(Estimate::new(Vector1::new(20.0), Matrix1::new(100.0)));
+    let (mut truth, mut frozen, mut quiet) = (20.0_f64, None, None);
+    let (mut sum, mut count) = (0.0, 0.0);
+    for i in 0..9000 {
+        truth += f64::sqrt(0.01 * 0.1) * rng.normal();
+        let density = (GUESS[0] * learner.scale(0)).powi(2);
+        let step = LinearMotion::random_walk(density).step(&known.estimate().mean, 0.1);
+        known = known.moved(&step);
+        learner.moved(&step.transition, &[(0, step.noise)]);
+
+        let sensor = i % 2;
+        let mut reading = truth + [0.2, 5.0][sensor] * rng.normal();
+        if sensor == 0 && i >= FREEZES {
+            reading = *frozen.get_or_insert(reading);
+        }
+        // Nobody listens to a sensor that was called quiet.
+        if !(sensor == 0 && quiet.is_some()) {
+            let source = 1 + sensor;
+            let noise = Matrix1::new((GUESS[source] * learner.scale(source)).powi(2));
+            let off = Vector1::new(reading as f32) - known.estimate().mean;
+            let learned = learner.correct(&known, None, off, Matrix1::new(1.0), &[(source, noise)]);
+            known = learned.known;
+            let verdict = Verdict {
+                sensor,
+                ..learned.verdict
+            };
+            let report = health.judge(&verdict);
+            if report.is_some_and(|report| report.sensor == 0 && report.status == Condition::Quiet)
+            {
+                quiet = Some(i);
+            }
+        }
+        if i >= 8000 {
+            let estimate = known.estimate();
+            sum += (f64::from(estimate.mean[0]) - truth).powi(2)
+                / f64::from(estimate.covariance[(0, 0)]);
+            count += 1.0;
+        }
+    }
+    (quiet, sum / count)
+}
+
+#[test]
+fn a_sensor_that_freezes_is_noticed_and_the_filter_stays_honest() {
+    for window in [50, 200] {
+        for seed in 1..=20 {
+            let (quiet, error) = frozen_thermometer(seed, NoiseLearner::new([10.0; 3]), window);
+            // Not before it froze, and within two windows after. The sensor reports every second step.
+            let in_time = 3000..=3000 + 4 * window;
+            assert!(
+                quiet.is_some_and(|i| in_time.contains(&i)),
+                "{window} {seed}: {quiet:?}"
+            );
+            // Within two of its standard deviations, on average.
+            assert!(error < 4.0, "{window} {seed}: {error}");
+        }
+    }
 }

@@ -269,6 +269,9 @@ fn moved_on<S: Real, const R: usize, const H: usize>(
 ///   settle, and its prices grow from step to step, which takes long to undo. **[Set a price](Self::with_price)
 ///   if that can happen.** On real hardware it can. Look at [`Decision::excess`], and do not rely on this for
 ///   safety.
+/// - **Without a price, one reading that is far off does the same,** such as from a sensor with a glitch. A cart
+///   that has to stay within 1 m got one reading of 1000 m. Its plans were not solved for 5 s after that, and it
+///   went to 4 m. With a price, it was back to its usual plan after 2 steps.
 /// - **A plan that keeps the limits now may lead where that is impossible.** It only sees `H` steps ahead.
 ///   Plan at least as long as it takes to stop.
 /// - **It does not know how wrong the model is.** A constant push leads to a constant error. If you can

@@ -45,6 +45,11 @@ pub trait Number<S>:
     + Mul<S, Output = Self>
     + Div<S, Output = Self>
 {
+    /// How often it can be differentiated: 0 for a plain number, 1 if it knows its slope, and 2 if it also knows how that changes.
+    ///
+    /// A model that has a shortcut for slopes needs this, or it would be wrong for more. If in doubt, 2 is always right.
+    const ORDER: usize = 2;
+
     /// The number without its slope.
     fn value(self) -> S;
 
@@ -139,6 +144,8 @@ fn sin_cos<S: Real>(angle: S) -> (S, S) {
 }
 
 impl<S: Real> Number<S> for S {
+    const ORDER: usize = 0;
+
     fn value(self) -> S {
         self
     }
@@ -227,6 +234,8 @@ impl<S: Real, const D: usize> Slope<S, D> {
 }
 
 impl<S: Real, const D: usize> Number<S> for Slope<S, D> {
+    const ORDER: usize = 1;
+
     fn value(self) -> S {
         self.value
     }

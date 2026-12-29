@@ -1,6 +1,6 @@
 # Why there are two libraries
 
-December 2026. How the control and estimation code is divided, and why.
+December 2026. How the control and estimation code is divided, and why. What it is all for is in [VISION.md](VISION.md).
 
 ## The goal
 
@@ -200,22 +200,20 @@ to 1 %.
 
 ### Orientations in the optimizer
 
-`Mpc` and `Mhe` only know vectors. For now, the state can be the step from a fixed orientation. The docs of `optimize`
-say how, and what that costs. To do it properly:
+`Mpc` and `Ilqr` plan with any state that is a `Space`, and not only with vectors. What that took:
 
-- **The state has to be a family of types.** A model is written for any `Number`, and the solver runs it once with plain
-  numbers and once with numbers that carry a slope. So `Manifold` would need a way to get from one to the
-  other, for instance an associated type.
-- **Slopes of steps.** `Mpc` asks how `next(state)` changes with each element of the state. For an orientation it would
-  have to ask for the step between `next(state.plus(e))` and `next(state)`, at `e = 0`. The formulas for exponential and logarithm
-  divide 0 by 0 right there, and a `Number` has no `if`. They have to be written so that they need none.
-- **What is remembered.** A plan keeps the state before each step, and its gains multiply how far the real one is
-  from that. That becomes `minus`. `Mhe` needs the same for what it knows about the start of its window.
+- **The state is a family of types.** A model is written for any `Number`, and the solver runs it once with plain
+  numbers and once with numbers that carry a slope. So a `Space` is a `Manifold` that says what the same state is with other numbers in it (`Space::With`).
+- **Slopes of steps.** The solver asks for the step between `next(state.plus(e))` and `next(state)`, at `e = 0`. The formulas for exponential and logarithm
+  divide 0 by 0 right there. So each type looks at the value, and takes the first terms of a series if it is small.
+- **What is remembered.** Gains multiply the step from the planned state to the real one. A plan writes each state down as the step from one that never changes, and turns that back into a state before it
+  computes with it. So it does not matter that such steps jump after half a turn, and saved plans look the same as before.
+- **`AnyTask` next to `Task`.** Every `Task` is an `AnyTask`, so nobody has to change anything. The price is that Rust lets nobody implement `AnyTask` for `f32` and `f64` at once.
+- **A model may change from step to step,** and say something about a step that is no part of the state, such as how hard the ground pushed (`Noted`). Limits can look at that. A robot that jumps needs
+  both.
 
-The solver itself would not change. What it varies are inputs and pushes, and these are vectors either way.
+If somebody turns the whole room, the plan stays the same to 1e-7 (`tests/space.rs`). `Mhe` still needs vectors.
 
 ## Later
 
-- A bias for each sensor as part of the filter.
-- What else OpEn has: writing a problem in Python and getting the Rust code for it.
-- Measurements on a real chip.
+This list is part of the [roadmap](../ROADMAP.md) now.

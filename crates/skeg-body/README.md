@@ -72,12 +72,14 @@ A `Tree` stands on the ground. A `Floating` is the same tree on a `Base` that is
 | How heavy is it? | `Floating::mass` | mass matrix |
 | How do points move? | `Floating::point`, `Floating::moving_point`, `Floating::jacobian` | |
 | How much does it move and turn as a whole? | `Floating::momentum`, `Floating::center_of_mass` | centroidal momentum |
-| Where is it a moment later? | `Floating::step` | simulation, by the Runge-Kutta method |
+| Something holds some of its points, such as the ground its feet. How does it speed up, and what pushes them? | `Floating::held` | constrained forward dynamics |
+| Where is it a moment later? | `Floating::step`, and `State::coast` for plans | simulation, by the Runge-Kutta and the semi-implicit Euler method |
 
 The base **moves in the axes of the room, and turns about its own axes.** Position sensors and gyroscopes see it like that, and [MuJoCo](https://mujoco.org) counts like that. A force on the base
 acts at the origin of its axes.
 
-`Pose` and `State` are no vectors, because an orientation is none. They implement `skeg::manifold::Manifold`, so the filters and `StateFeedback` of `skeg` work with them.
+`Pose` and `State` are no vectors, because an orientation is none. They implement `skeg::manifold::Manifold`, so the filters and `StateFeedback` of `skeg` work with them. They are
+also a `Space`, and most methods take numbers that carry slopes. So `Ilqr` and `Mpc` can plan with the whole robot.
 
 ### Standing on something
 
@@ -112,6 +114,36 @@ Here `C` is the number of limits of your `WholeBody`, and 16 more. It only looks
 at a hip is close, but one that swings at it is urgent. These limits give way if nothing else helps, because a robot that touches itself is better off than one that has no torques at all.
 
 It works for any robot, also for two arms on one table. Nothing plans a way around: a hand that wants to go through a hip stops in front of it.
+
+### Hands, and anything else that should be somewhere
+
+A `Reach` is a part of a robot that should be somewhere: a hand, a tool, a camera or a foot. It works for any link. There are two things to do with it.
+
+**While the robot moves,** `Reach::pulls` says how all joints should speed up so that the hand goes to a place and stays there, and `WholeBody::step_towards` does that along with everything else:
+
+```text
+let pulls = hand.pulls(control.robot(), &state, &sought, 100.0);
+let effort = control.step_towards::<6, J, 16, C>(&state, &aim, &pulls, &bounds);
+```
+
+Here `J` is the number `K` of your `WholeBody`, and 6 more. The aim can come from `Walk`, so a robot can reach for something and still take a step if somebody pushes it.
+
+**Before it moves,** `Posture` finds out how to stand so that the hand is there (inverse kinematics). It works for arms on a table as well as for a whole humanoid. You say what should be where with
+`Reach::steps`, and what must not happen: `Limbs::gaps` keeps limbs apart, and `Floating::balance` keeps the center of mass above the feet. Ends of joints always hold.
+
+Both take the same simple things, a `Pull` and a `Bound`: a direction in which the robot can move, and how far it should go or has to go at least. So you can add your own.
+
+In the example `reach`, a humanoid puts its hand on a shelf, far to its side and close to the ground, to less than 1 mm and in a few ms on a PC. And while it stands in `MuJoCo` and somebody shoves it with 120 N, its hand
+draws a circle, and is never off by more than 13 mm.
+
+### Plans for the whole body
+
+`skeg::optimize::ilqr` can plan with a `Floating`, because that says how everything changes with its state. In the example `jump`, a robot with four legs and a humanoid both plan a jump of 30 cm, with
+the same code. They only know when their feet leave the ground and when they are back. That the ground cannot pull, how slippery it is, and what motors and joints can do are limits of the plan. In `MuJoCo`,
+which knows nothing about the plan, they land 27 cm further ahead and stand.
+
+**This is for a computer.** For 60 steps, the robot with 12 joints takes some seconds, and the humanoid 7 minutes. And a planner uses every mistake of a model: with steps of 20 ms, it first let a hip kick
+with 38 rad/s, and got speed from nowhere. So look at what comes out, and do not trust a plan only because it is `Solved`.
 
 ### Taking steps, on any number of legs
 
@@ -350,7 +382,8 @@ The longer times are for a program with both robots, because the compiler then s
 - **`Sense` does not see the room.** Its place, its height and which way it looks drift: in a minute with 14 shoves, its height by 10 cm, and its place by 4 cm. For a goal in the room, somebody
   has to tell it with `Sense::see`. It has to start while the robot stands still, and it expects level ground if feet are round.
 - **No simulation of contact.** `Floating::step` lets robots fall through the floor, unless you say how the floor pushes. For that, we use `MuJoCo`.
-- **No slopes along the state of a robot with a free base.** Only along forces, from `Floating::response`. The safety filter needs no more than that, but planners do.
+- **`Posture` finds the best posture nearby,** and no way there. If it gets stuck, start from somewhere else.
+- **Slopes come from numbers that carry them,** and not from formulas of their own. That is exact, but formulas would be some times faster.
 - **No closed loops of links.**
 
 ## How we know that it is right
@@ -372,5 +405,8 @@ For `Sense`, there is a robot whose motion is known exactly. Without noise, it f
 
 For `HeightMap`, numpy and scipy work out the same in other ways: many readings of a cell as one problem of least squares, what a foot tells as a normal distribution of all cells, and the plane
 below a foot (`py/map_reference.py`). They agree to 1e-7 m or better.
+
+Slopes along the state of a robot with a free base, also if something holds it, are the same as from small steps, and so are the slopes of slopes. For `Posture`, Drake looks for the same with its own inverse kinematics, for
+24 random trees with 12 joints. It never finds anything better.
 
 The numbers of the G1 come from `MuJoCo` Menagerie. Its forces, its center of mass and its feet are the same as those of the original there, to 1e-5 N m and 1e-8 m (`py/g1_links.py`).

@@ -17,6 +17,7 @@ assert_eq!(heater.step(&reading, Elapsed::START), Some(20.0));
 ```
 
 > **Status:** early. The API will change, and it has not run on real hardware yet.
+> What comes next is in the [roadmap](https://github.com/ChanceCuddeback/Skeg/blob/main/ROADMAP.md).
 
 ## What belongs in here
 
@@ -40,7 +41,7 @@ A model starts in the project that needs it. If a second one wants it as well, i
 | `kalman` | Kalman filter for several sensors at different rates, extended for nonlinear models, aware of your commands | you want to know what you cannot measure directly |
 | `learn` | learns how noisy each sensor is while a Kalman filter runs | you do not know the noise, or it changes, and do not want to tune it by hand |
 | `ukf` | unscented Kalman filter | the model is strongly curved, or you do not want to work out its derivatives |
-| `manifold` | makes `feedback`, `kalman` and `ukf` work for orientations and other states that are not vectors | something turns in space, or an angle goes all the way round |
+| `manifold` | makes `feedback`, `kalman`, `ukf`, `optimize::Mpc` and `optimize::ilqr` work for orientations and other states that are not vectors | something turns in space, or an angle goes all the way round |
 | `health` | notices sensors that drift, scatter or freeze | you run a `kalman` filter |
 | `filter` | Butterworth filters | readings come at a fixed rate, and a delay is fine |
 | `optimize` | model predictive control, moving horizon estimation, and a solver (PANOC) for any smooth problem with limits | something has limits that you must plan for or that you know about, and you have computing time. It works in small portions, so that it can run next to a loop with hard deadlines |

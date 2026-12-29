@@ -179,7 +179,25 @@ Again, each fall showed something that was wrong for all robots:
 - A push that is not possible was made shorter, and not moved to the closest point of the feet.
 - Feet that stood were told not to speed up, but not to stop. So a foot that had begun to tip went on. This one change brought it from 6 to 29 of 30 on rough ground.
 
-## What came after that: ground that is not level
+## What came after the humanoid: hands, postures, and plans for the whole body
+
+- **One simple thing for all wishes.** A `Pull` is a direction in which the robot can move, and how far it should go. `Reach` makes six of them for a hand, `WholeBody` takes them as accelerations and
+  `Posture` as steps. Limits are the same with `Bound`. So balance, limbs and hands need nothing of each other.
+- **`Posture` is inverse kinematics,** for arms and for robots with a free base. Drake finds nothing better in 24 cases. The first version judged a step by a fixed and high price for each broken limit, and then it could
+  hardly move along a limit that bends. Now that price is twice what the limit really pushes back.
+- **`Floating` has slopes along its state.** Solving with numbers that carry slopes would take long. So it solves with plain numbers, puts the answer into the inverse dynamics with slopes, and what is missing there
+  is the slope of the answer. For second derivatives, it does that twice.
+- **`Ilqr` and `Mpc` plan with orientations** now. See [SKEG.md](SKEG.md#orientations-in-the-optimizer).
+- **Two robots plan a jump with the same code,** and do it in MuJoCo. The one with four legs lands 27.5 cm ahead, and the humanoid 27 cm, where both planned 30.
+
+What went wrong on the way to that jump:
+
+- From standing still, the planner found nothing. It needs an idea that already works. So it begins with a hop of 0.1 s, and lets that grow.
+- The first plan was `Solved`, and impossible: a hip kicked with 38 rad/s in the last step on the ground, and the robot got momentum from nowhere because a step of 20 ms was too coarse for that. A plot of how hard the
+  ground pushes showed it, below 0 in the air. Now the flight is simulated by a better method, fast joints cost something, and a test looks at the momentum of every step.
+- Four corners of a foot that lands not quite level want four different things. Without some give, pushes became a million times the weight.
+
+## At the same time: ground that is not level
 
 `Walk` asks a `Terrain` about the ground. Three parts were built side by side, each checked against the simulation and then put together:
 
@@ -194,7 +212,8 @@ What is still open: loose snow, stairs of 10 cm, and how much the height drifts 
 
 ## What to do next
 
-- **Part 4,** fast slopes. Plans for the whole robot need them, such as for a jump or a climb.
+- **Part 4,** slopes from formulas instead of numbers that carry them. It would make plans several times faster. The slopes that there are now make it easy to test.
+- **Plans that decide themselves** when feet touch the ground.
 - **Stairs and stones:** the plan has to choose a stair for each of the next feet and stay with it. `HeightMap::safe` knows where one can stand, but a foot that decides at the last moment brings the robot out of balance.
 - **Feeling the ground with two legs.** `Touch` is good enough for four legs, but a humanoid on rough ground falls more often than not with it. It could learn from how fast a foot moves, and not only
   from forces.

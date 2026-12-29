@@ -81,6 +81,22 @@ pub struct Bound<S, const N: usize> {
     pub least: S,
 }
 
+/// Something that should happen: a direction in which the robot should move by some amount, or as close to that as it can.
+///
+/// All ways to move get multiplied with `along` and added up. That should be `by`. For [`WholeBody::step_towards`], ways to move are accelerations, and for a [`Posture`](crate::Posture), they are
+/// steps.
+///
+/// [`Reach`](crate::Reach) makes such pulls for a hand. You can also make your own from whatever is in proportion to how the robot moves, such as [`Floating::center_moves`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pull<S, const N: usize> {
+    /// How much each way to move counts.
+    pub along: Whole<S, N>,
+    /// How much it should be.
+    pub by: S,
+    /// How bad it is to be off by 1. Twice as much counts four times.
+    pub weight: S,
+}
+
 /// What to do now. From [`WholeBody::step`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Effort<S, const N: usize, const F: usize> {
@@ -263,7 +279,24 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
         aim: &Aim<S, N, F>,
         bounds: &[Option<Bound<S, N>>; P],
     ) -> Option<Effort<S, N, F>> {
-        const { assert!(D == C + P, "D is one limit more than C for each bound") };
+        self.step_towards::<0, K, P, D>(state, aim, &[], bounds)
+    }
+
+    /// The same, but some more things should happen, such as that a hand goes somewhere. `R` is how many, and `J = K + R`.
+    ///
+    /// They compete with the [`Aim`], as their weights and [its own](Weights) say. The joints in it usually pull an arm back to where it rests, but that has little weight.
+    #[must_use]
+    pub fn step_towards<const R: usize, const J: usize, const P: usize, const D: usize>(
+        &self,
+        state: &State<S, N>,
+        aim: &Aim<S, N, F>,
+        pulls: &[Option<Pull<S, N>>; R],
+        bounds: &[Option<Bound<S, N>>; P],
+    ) -> Option<Effort<S, N, F>> {
+        const {
+            assert!(J == K + R, "J is one number more than K for each pull");
+            assert!(D == C + P, "D is one limit more than C for each bound");
+        };
         let WholeMass {
             base,
             coupling,
@@ -275,7 +308,7 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
         let share = base[(0, 0)];
         // All in one place, because copies of matrices take time.
         let mut problem = Squares {
-            effect: SMatrix::<S, K, U>::zeros(),
+            effect: SMatrix::<S, J, U>::zeros(),
             demand: SVector::zeros(),
             pull: SVector::repeat(self.weights.joints),
             preferred: SVector::from_fn(|i, _| if i < N { wanted.joints[i] } else { S::zero() }),
@@ -354,18 +387,29 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
             problem.pull.fixed_rows_mut::<3>(N + 3 * f).copy_from(&pull);
         }
 
-        for (p, bound) in bounds.iter().enumerate() {
-            problem.high[C + p] = <S as FloatCore>::infinity();
-            let Some(Bound { along, least }) = bound else {
-                continue;
-            };
-            // How the base speeds up follows from the numbers.
+        // How much of a direction there is for each of the numbers, and anyway. How the base speeds up follows from the numbers.
+        let seen = |along: &Whole<S, N>| {
             let on_base = joined(&along.moving, &along.turning);
             let mut column = speeding.tr_mul(&on_base);
             let mut own = column.fixed_rows_mut::<N>(0);
             own += along.joints;
-            problem.limited.set_column(C + p, &column);
-            problem.low[C + p] = *least - on_base.dot(&anyway);
+            (column, on_base.dot(&anyway))
+        };
+        for (p, bound) in bounds.iter().enumerate() {
+            problem.high[C + p] = <S as FloatCore>::infinity();
+            if let Some(Bound { along, least }) = bound {
+                let (column, already) = seen(along);
+                problem.limited.set_column(C + p, &column);
+                problem.low[C + p] = *least - already;
+            }
+        }
+        for (r, pull) in pulls.iter().enumerate() {
+            if let Some(Pull { along, by, weight }) = pull {
+                let (column, already) = seen(along);
+                let row = (column * *weight).transpose();
+                problem.effect.set_row(K + r, &row);
+                problem.demand[K + r] = (*by - already) * *weight;
+            }
         }
 
         let best = problem.solve_in_place()?;
@@ -393,9 +437,9 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
     }
 
     /// What we want beyond what happens anyway, and what each number does for that.
-    fn ask<const D: usize>(
+    fn ask<const J: usize, const D: usize>(
         &self,
-        problem: &mut Squares<S, U, K, D>,
+        problem: &mut Squares<S, U, J, D>,
         state: &State<S, N>,
         aim: &Aim<S, N, F>,
         feet: &[Contact<S, N>; F],

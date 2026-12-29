@@ -9,8 +9,8 @@ and somebody pushes it. The controller does not know that. Arms and legs are sol
     python py/mujoco_legs.py --table
     python py/mujoco_legs.py --terrain
 
-Writes runs to `examples/ua-legs/tests/reference`: it stands (`stand.txt`), it walks (`trot.txt`), and a humanoid does (`walk.txt`). Tests and the examples `four_legs`, `trot`, `alone` and
-`humanoid` read them. With `--table`, it only
+Writes runs to `examples/ua-legs/tests/reference`: it stands (`stand.txt`), it walks (`trot.txt`), a humanoid does (`walk.txt`), and both jump and reach for something (`whole.txt`). Tests and the examples `four_legs`, `trot`, `alone`,
+`humanoid`, `jump` and `reach` read them. With `--table`, it only
 counts how many shoves it survives. For the robot with four legs, that takes a few minutes, and for the humanoid half an hour. `--table humanoid` counts only those.
 With `--terrain`, nobody pushes, but it walks on slopes, on slippery ground and in snow. `--terrain humanoid --assume 0.2` does that for the humanoid only, and tells its controller that friction.
 With `--how`, it has more than that, and you can put these together with a `+`: `knows` (somebody tells it the slope), `feels` (its feet feel how steep, how slippery and how soft the ground is, and the friction
@@ -86,7 +86,7 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, n
 
     # What can hit something, other than the feet: for each shape, its link and points around it.
     hulls = []
-    if what == "walk" and solid:
+    if radius == 0 and solid:
         lines = (Path(__file__).parent / "g1_shapes.txt").read_text().splitlines()[1:]
         hulls = [(int(link), " ".join(points)) for link, *points in map(str.split, lines)]
     assets = "".join(f'<mesh name="hull{i}" vertex="{points}"/>' for i, (_, points) in enumerate(hulls))
@@ -324,3 +324,15 @@ if __name__ == "__main__":
     print(f"walk: {'fine' if run[-1, 0] > 17.9 else 'fell'} after {run[-1, 0]:.1f} s")
     record(answers, "walk", run, ("time", "pose", "moving", "feet", "thinks"))
     answers.save(tolerance=1e-3)
+
+    # Both robots jump as the example `jump` has planned, and the humanoid draws a circle with its hand while somebody shoves it.
+    answers = Answers("whole", __file__)
+    answers.file = ROOT / "examples/ua-legs/tests/reference/whole.txt"
+    for what, n, f, seconds, shoves in (("leap", 12, 4, 3, []), ("jump", 29, 8, 3, []), ("reach", 29, 8, 12, [(5.0, 0.1, (0, 120, 0)), (8.0, 0.1, (-120, 0, 0))])):
+        run = simulate(0.4, 0.6, what, shoves, seconds)
+        print(f"{what}: {'fine' if run[-1, 0] > seconds - 0.1 else 'fell'} after {run[-1, 0]:.1f} s")
+        first = 14 + 2 * n + n + 3 * f + 1
+        kept = dict(time=(0, 1), seen=(1, 8 + n), pushes=(first, first + 3 * f), feet=(first + 3 * f, first + 6 * f))
+        for part, columns in kept.items():
+            answers[f"{what}.{part}"] = [float(f"{x:.5g}") for x in np.ravel(run[::10, slice(*columns)])]
+    answers.save(tolerance=1e-2)

@@ -1,9 +1,8 @@
 use num_traits::float::FloatCore;
 use skeg::{
-    manifold::Manifold,
+    manifold::{Manifold, Space},
     nalgebra::{
-        ComplexField, Matrix3, Quaternion, SMatrix, SVector, Scalar, UnitQuaternion, Vector3,
-        try_convert,
+        Matrix3, Quaternion, SMatrix, SVector, Scalar, UnitQuaternion, Vector3, try_convert,
     },
     optimize::Number,
     real::{Real, real},
@@ -44,7 +43,7 @@ impl<S: Real> Pose<S> {
     pub fn moved(&self, moving: &Vector3<S>, turning: &Vector3<S>, seconds: S) -> Self {
         Self {
             place: self.place + moving * seconds,
-            turn: self.turn * turned(&(turning * seconds)),
+            turn: self.turn * turned::<S, S>(&(turning * seconds)),
         }
     }
 
@@ -57,41 +56,112 @@ impl<S: Real> Pose<S> {
             turn: UnitQuaternion::new_normalize(Quaternion::from(self.turn.coords.map(to))),
         }
     }
+}
 
-    pub(crate) fn matrix(&self) -> Matrix3<S> {
-        self.turn.to_rotation_matrix().into_inner()
+impl<T: Scalar + Copy> Pose<T> {
+    /// From its own axes to those of the room.
+    pub(crate) fn matrix<S: Real>(&self) -> Matrix3<T>
+    where
+        T: Number<S>,
+    {
+        let [x, y, z, w]: [T; 4] = self.turn.coords.into();
+        let twice = |a: T, b: T| (a * b) + (a * b);
+        let one = T::one();
+        Matrix3::new(
+            one - twice(y, y) - twice(z, z),
+            twice(x, y) - twice(w, z),
+            twice(x, z) + twice(w, y),
+            twice(x, y) + twice(w, z),
+            one - twice(x, x) - twice(z, z),
+            twice(y, z) - twice(w, x),
+            twice(x, z) - twice(w, y),
+            twice(y, z) + twice(w, x),
+            one - twice(x, x) - twice(y, y),
+        )
     }
+}
+
+/// First `other`, then `turn`.
+pub(crate) fn after<S: Real, T: Number<S>>(
+    turn: &Quaternion<T>,
+    other: &Quaternion<T>,
+) -> Quaternion<T> {
+    let ([b, c, d, a], [f, g, h, e]): ([T; 4], [T; 4]) = (turn.coords.into(), other.coords.into());
+    Quaternion::new(
+        a * e - b * f - c * g - d * h,
+        a * f + b * e + c * h - d * g,
+        a * g - b * h + c * e + d * f,
+        a * h + b * g - c * f + d * e,
+    )
+}
+
+/// Rounding lets the length drift away from 1.
+pub(crate) fn whole_turn<S: Real, T: Number<S>>(turn: &Quaternion<T>) -> UnitQuaternion<T> {
+    let square = turn
+        .coords
+        .iter()
+        .fold(T::zero(), |sum, x| sum + x.squared());
+    let share = T::one() / square.sqrt();
+    UnitQuaternion::new_unchecked(Quaternion::from(turn.coords.map(|x| x * share)))
 }
 
 /// A turn about an axis by its length, in rad. (The exponential map.)
 ///
 /// Like [`UnitQuaternion::from_scaled_axis`]. But that one takes sines in `f64` on a chip, even for `f32`.
-pub(crate) fn turned<S: Real>(axis: &Vector3<S>) -> UnitQuaternion<S> {
-    let half = axis * real::<S>(0.5);
-    let square = half.norm_squared();
-    let (share, cos) = if square < real(1e-3) {
+pub(crate) fn turned<S: Real, T: Number<S>>(axis: &Vector3<T>) -> UnitQuaternion<T> {
+    let half = axis.map(|x| x * real::<S>(0.5));
+    let square = half[0].squared() + half[1].squared() + half[2].squared();
+    let (share, cos) = if square.value() < real(1e-3) {
         // Most turns within a step are so small that a few terms are exact.
         let series = |terms: [f64; 4]| {
             let sum = terms
                 .iter()
                 .rev()
-                .fold(S::zero(), |sum, term| sum * square + real(*term));
-            S::one() - square * sum
+                .fold(T::zero(), |sum, term| sum * square + real::<S>(*term));
+            T::one() - square * sum
         };
         (
             series([1.0 / 6.0, -1.0 / 120.0, 1.0 / 5040.0, 0.0]),
             series([0.5, -1.0 / 24.0, 1.0 / 720.0, -1.0 / 40320.0]),
         )
     } else {
-        let angle = ComplexField::sqrt(square);
-        let (sin, cos) = Number::<S>::sin_cos(angle);
+        let angle = square.sqrt();
+        let (sin, cos) = angle.sin_cos();
         (sin / angle, cos)
     };
-    UnitQuaternion::new_unchecked(Quaternion::from_parts(cos, half * share))
+    UnitQuaternion::new_unchecked(Quaternion::new(
+        cos,
+        half[0] * share,
+        half[1] * share,
+        half[2] * share,
+    ))
+}
+
+/// The shortest turn that does the same, as an axis times an angle. (The logarithm.) It also has the right slopes at 0.
+fn axis_of<S: Real, T: Number<S>>(turn: &Quaternion<T>) -> Vector3<T> {
+    // `q` and `-q` are the same turn.
+    let sign: S = if turn.coords[3].value() < S::zero() {
+        -S::one()
+    } else {
+        S::one()
+    };
+    let [x, y, z, cos] = turn.coords.map(|x| x * sign).into();
+    let square = x.squared() + y.squared() + z.squared();
+    let share = if square.value() < real(1e-3) {
+        // `2 asin(sin) / sin`
+        [2.0, 1.0 / 3.0, 3.0 / 20.0, 5.0 / 56.0, 35.0 / 576.0]
+            .iter()
+            .rev()
+            .fold(T::zero(), |sum, term| sum * square + real::<S>(*term))
+    } else {
+        let sin = square.sqrt();
+        sin.atan2(cos) * real::<S>(2.0) / sin
+    };
+    Vector3::new(x * share, y * share, z * share)
 }
 
 /// How it moves, and how it turns.
-fn parts<S: Real>(step: &SVector<S, 6>) -> [Vector3<S>; 2] {
+fn parts<T: Scalar>(step: &SVector<T, 6>) -> [Vector3<T>; 2] {
     [0, 3].map(|first| step.fixed_rows::<3>(first).into_owned())
 }
 
@@ -115,10 +185,39 @@ impl<S: Real> Manifold<S, 6> for Pose<S> {
 
     fn transport(&self, step: &SVector<S, 6>) -> SMatrix<S, 6, 6> {
         let [_, turning] = parts(step);
-        let back = turned(&-turning).to_rotation_matrix();
+        let back = turned::<S, S>(&-turning).to_rotation_matrix();
         let mut matrix = SMatrix::<S, 6, 6>::identity();
         matrix.fixed_view_mut::<3, 3>(3, 3).copy_from(back.matrix());
         matrix
+    }
+}
+
+impl<S: Real> Space<S, 6> for Pose<S> {
+    type With<T: Number<S>> = Pose<T>;
+
+    fn origin() -> Self {
+        Self::origin()
+    }
+
+    fn moved<T: Number<S>>(&self, step: &SVector<T, 6>) -> Pose<T> {
+        let [moving, turning] = parts(step);
+        let own = Quaternion::from(self.turn.coords.map(Into::into));
+        Pose {
+            place: moving.zip_map(&self.place, |moving, place| moving + place),
+            turn: UnitQuaternion::new_unchecked(after(&own, &turned::<S, T>(&turning))),
+        }
+    }
+
+    fn step_to<T: Number<S>>(&self, to: &Pose<T>) -> SVector<T, 6> {
+        let back = Quaternion::from(self.turn.conjugate().coords.map(Into::into));
+        let turning = axis_of(&after(&back, &to.turn));
+        SVector::from_fn(|i, _| {
+            if i < 3 {
+                to.place[i] - self.place[i]
+            } else {
+                turning[i - 3]
+            }
+        })
     }
 }
 

@@ -454,3 +454,83 @@ fn inputs_need_limits() {
         Range::within(f64::INFINITY),
     );
 }
+
+/// `check` promises `None` if a number is not finite, also one from the model.
+#[test]
+fn a_room_that_is_not_a_number_now_gives_no_command() {
+    /// The room to a wall at 1 m. It is not a number where the system stands still, as 0 / 0 would be.
+    struct Undefined;
+
+    impl<S: Real> Barriers<S, 2, 1, 1> for Undefined {
+        fn next<T: Number<S>>(&self, x: &Vector2<T>, u: &Vector1<T>) -> Vector2<T> {
+            let dt = T::constant(0.01);
+            Vector2::new(x[0] + x[1] * dt, x[1] + u[0] * dt)
+        }
+
+        fn room<T: Number<S>>(&self, x: &Vector2<T>) -> Vector1<T> {
+            if x[1].value() == S::zero() {
+                Vector1::new(T::constant(f64::NAN))
+            } else {
+                Vector1::new(T::one() - x[0])
+            }
+        }
+    }
+
+    let filter = SafetyFilter::new(Undefined, Range::within(2.0_f32));
+    for wanted in [0.5, -0.5, 0.0] {
+        let checked = filter.check(&Vector2::zeros(), &Vector1::new(wanted));
+        assert_eq!(checked, None, "{wanted}");
+    }
+    // Where the room is a number, it answers.
+    let moving = Vector2::new(0.0, 0.1);
+    assert!(filter.check(&moving, &Vector1::new(0.5)).is_some());
+}
+
+/// The docs say what it costs if a command lasts longer than the step of the model, and that a margin covers it.
+#[test]
+fn a_margin_covers_steps_that_come_late() {
+    /// A cart with a wall at 1 m, in steps of 0.01 s. Its brakes can do 2 m/s².
+    #[derive(Clone, Copy)]
+    struct Cart;
+
+    impl<S: Real> Barriers<S, 2, 1, 1> for Cart {
+        fn next<T: Number<S>>(&self, x: &Vector2<T>, u: &Vector1<T>) -> Vector2<T> {
+            let dt = T::constant(0.01);
+            let half = T::constant(0.5);
+            Vector2::new(x[0] + x[1] * dt + u[0] * dt * dt * half, x[1] + u[0] * dt)
+        }
+
+        fn room<T: Number<S>>(&self, x: &Vector2<T>) -> Vector1<T> {
+            Vector1::new(braking(T::one() - x[0], -x[1], T::constant(2.0)))
+        }
+    }
+
+    // How far beyond the wall it gets in 60 s with the pedal down, if each command lasts for so many steps.
+    let beyond = |margin: f32, lasts: usize| {
+        let filter =
+            SafetyFilter::new(Cart, Range::within(2.0_f32)).with_margin(Vector1::new(margin));
+        let (mut x, mut furthest) = (Vector2::<f32>::zeros(), f32::MIN);
+        for _ in 0..6000 / lasts {
+            let safe = filter.check(&x, &Vector1::new(2.0)).unwrap();
+            for _ in 0..lasts {
+                x = Barriers::<f32, 2, 1, 1>::next(&Cart, &x, &safe.input);
+                furthest = furthest.max(x[0] - 1.0);
+            }
+        }
+        furthest
+    };
+    assert!(beyond(0.0, 1) < 1e-4);
+    assert!(
+        (0.0005..0.002).contains(&beyond(0.0, 2)),
+        "{}",
+        beyond(0.0, 2)
+    );
+    assert!(
+        (0.01..0.03).contains(&beyond(0.0, 10)),
+        "{}",
+        beyond(0.0, 10)
+    );
+    for lasts in [2, 10] {
+        assert!(beyond(0.01, lasts) < 0.0, "{lasts}");
+    }
+}

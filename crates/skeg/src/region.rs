@@ -92,6 +92,9 @@ pub struct Region<T, const N: usize> {
 
 impl<T: Real, const N: usize> Region<T, N> {
     /// A region without angles.
+    ///
+    /// `shape` has to be symmetric, and must not be negative in any direction. Nothing checks that: with a shape that is
+    /// negative somewhere, states that are far away count as inside.
     pub fn new(center: SVector<T, N>, shape: SMatrix<T, N, N>, level: T) -> Self {
         Self {
             center,

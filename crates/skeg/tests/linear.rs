@@ -494,3 +494,46 @@ fn hopeless_systems_still_get_a_plan() {
     println!("{stuck} plans were stuck or late");
     assert!(stuck > 100, "they are not hopeless enough");
 }
+
+/// One reading that is far off, such as from a sensor with a glitch, asks for what no plan can do. The docs say to
+/// set a price if that can happen.
+#[test]
+fn with_a_price_one_absurd_reading_does_no_lasting_harm() {
+    let model = cart(0.1);
+    let task = cart_task(2.0).with_outputs(RowVector2::new(1.0, 0.0), Range::within(1.0));
+    let control = LinearMpc::<f64, 2, 1, 20, 1>::new(task, 0.1)
+        .unwrap()
+        .with_price(100.0);
+    // How far the cart gets from the middle, how many plans were not solved, and where it ends.
+    let run = |absurd: Option<f64>| {
+        let (mut control, mut x) = (control, Vector2::new(0.7, 0.6));
+        let mut input = control.step(&x, start()).unwrap().input;
+        let (mut furthest, mut unsolved) = (0.0_f64, 0);
+        for n in 0..100 {
+            x = model.transition * x + model.input * input;
+            furthest = furthest.max(x[0].abs());
+            let reading = match absurd {
+                Some(far) if n == 0 => Vector2::new(far, 0.0),
+                _ => x,
+            };
+            let decision = control.step(&reading, Elapsed::seconds(0.1)).unwrap();
+            unsolved += u32::from(decision.status != Status::Solved);
+            input = decision.input;
+        }
+        (furthest, unsolved, x)
+    };
+    let (usual, ..) = run(None);
+    for far in [1e3, 1e6] {
+        let (furthest, unsolved, end) = run(Some(far));
+        println!(
+            "{far}: {furthest} m instead of {usual} m, {unsolved} plans not solved, ends at {end}"
+        );
+        // The wall is at 1 m. The command for the absurd reading acts for one step, which costs a few cm.
+        assert!(
+            furthest < 1.0 && furthest < usual + 0.05,
+            "{far}: {furthest}"
+        );
+        assert!(unsolved <= 3, "{far}: {unsolved}");
+        assert!(end.norm() < 0.05, "{far}: {end}");
+    }
+}
