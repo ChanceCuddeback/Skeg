@@ -24,8 +24,8 @@ use skeg::{
     nalgebra::{Quaternion, SVector, UnitQuaternion, Vector2, Vector3},
 };
 use skeg_body::{
-    Aim, Effort, Feel, Felt, Floating, Foot, Footing, Joints, Pose, Seen, Sense, Spot, State, Step,
-    Strained, Terrain, Touch, Trodden, Walk, Whole, WholeBody, Wish,
+    Aim, Effort, Feel, Felt, Floating, Foot, Footing, Joints, Motor, Pose, Seen, Sense, Spot,
+    State, Step, Strained, Terrain, Touch, Trodden, Walk, Whole, WholeBody, Wish,
 };
 use ua_legs::{
     eye::{Eye, Map},
@@ -62,8 +62,8 @@ struct Machine<const N: usize, const F: usize> {
     sensor: [f64; 3],
     /// Friction in each joint, in N m. The controller does not know about it.
     sticky: f64,
-    /// How fast each joint can turn, in rad/s, if somebody knows. The controller does not know about that either.
-    fastest: Option<[f64; N]>,
+    /// What its motors can really do. The controller does not know about that either.
+    motors: [Motor<f64>; N],
     eyes: [Eye<f64>; 2],
 }
 
@@ -110,7 +110,7 @@ impl<const N: usize, const F: usize> Machine<N, F> {
             [self.radius, self.sticky]
                 .into_iter()
                 .chain(self.sensor)
-                .chain(self.fastest.into_iter().flatten()),
+                .chain(self.motors.iter().flat_map(Motor::numbers)),
         );
     }
 
@@ -410,7 +410,7 @@ fn main() -> anyhow::Result<()> {
             start: g1::standing(),
             sensor: g1::SENSOR,
             sticky: 0.3,
-            fastest: None,
+            motors: g1::motors(),
             eyes: g1::eyes(),
         };
         let (control, limbs) = (g1::control::<f32>(friction), g1::limbs());
@@ -476,7 +476,7 @@ fn main() -> anyhow::Result<()> {
             start: go2::standing(),
             sensor: go2::sensor().place.into(),
             sticky: go2::STICKY,
-            fastest: Some(go2::fastest()),
+            motors: go2::motors(),
             // It never uses them.
             eyes: four_legs::eyes(),
         };
@@ -504,7 +504,7 @@ fn main() -> anyhow::Result<()> {
         start: four_legs::standing(),
         sensor: [0.02, 0.0, 0.03],
         sticky: 0.0,
-        fastest: None,
+        motors: four_legs::motors(),
         eyes: four_legs::eyes(),
     };
     let control = four_legs::control::<f32>(friction);

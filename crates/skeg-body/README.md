@@ -342,6 +342,8 @@ From the maker, or from a URDF file. [`skeg-urdf`](https://github.com/ChanceCudd
 copy them by hand: if each joint there has the axis `0 0 1`, the numbers mean the same here. `Tree::new` refuses what cannot be, such as an inertia that
 no body has.
 
+How strong a motor is depends on how fast it turns. `Motor` says how much, from four numbers that some makers publish. The controllers do not use it yet, but simulations can.
+
 Look out for `Link::rotor`, the inertia of the motor behind its gears. Makers seldom publish it, and for a light wrist it is most of what there is.
 
 ## How long it takes

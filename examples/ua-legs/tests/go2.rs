@@ -1,4 +1,6 @@
 //! The Go2 of Unitree stands, trots and takes shoves, with the same controllers as the made-up robot in `trot.rs`: on a simple floor of springs, and in `MuJoCo`, which does not run here.
+//!
+//! Its motors get weaker the faster they turn, as those of the real one. The controller does not know that.
 
 mod floor;
 mod sensors;
@@ -10,7 +12,7 @@ use skeg::{
     nalgebra::{Quaternion, Rotation2, SVector, UnitQuaternion, Vector2, Vector3},
 };
 use skeg_body::{Seen, State, Wish};
-use ua_legs::go2::{control, ends, fastest, feet, robot, sense, sensor, standing, walk};
+use ua_legs::go2::{control, ends, feet, motors, robot, sense, sensor, standing, walk};
 
 const NOWHERE: Wish<f32> = Wish {
     moving: Vector2::new(0.0, 0.0),
@@ -30,7 +32,7 @@ fn run(
     alone: Option<u64>,
 ) -> (Vec<State<f64, 12>>, usize) {
     let start = standing::<f64>();
-    let mut world = World::new(robot(), feet(1.0), start);
+    let mut world = World::new(robot(), feet(1.0), start).with_motors(motors());
     let (control, mut walk) = (control::<f32>(0.3), walk::<f32>());
     let mut sensors = alone.map(|seed| Sensors::new(seed, sense(), sensor().place, &start));
     let (mut states, mut in_air) = (Vec::new(), 0);
@@ -190,21 +192,40 @@ fn it_strolls_in_mujoco() {
     let left = speed(6.72, 7.68);
     assert!((left - Vector2::new(0.0, 0.3)).norm() < 0.05, "{left}");
 
-    // All of that is within what its motors can do.
-    let (mut fast, mut strong) = (0.0_f64, 0.0_f64);
-    let most = [23.7, 23.7, 45.43];
+    // Its motors can do nearly all that the controller asks for.
+    let (mut weak, mut count) = (0, 0);
     for (seen, torques) in seen.iter().zip(&torques) {
-        for (i, limit) in fastest().iter().enumerate() {
-            fast = fast.max(seen[25 + i].abs() / limit);
-            strong = strong.max(torques[i].abs() / most[i % 3]);
+        for (i, motor) in motors().iter().enumerate() {
+            weak += usize::from((motor.does(torques[i], seen[25 + i]) - torques[i]).abs() > 1e-3);
+            count += 1;
         }
     }
-    println!("{fast:.2} of its speed, and {strong:.2} of its strength");
-    assert!(fast < 0.9 && strong < 0.8, "{fast} {strong}");
+    println!("a motor was too weak in {weak} of {count} cases");
+    assert!(weak * 100 < count, "{weak} of {count}");
 }
 
-/// It only has its own sensors, with noise and a delay, and 2 kg on its back that nobody told it about. There are plates on the ground, and it takes four shoves of 150 N. And its motors
-/// do not turn faster than those of the real one.
+/// `Motor` and the simulation in Python are written twice, so they have to say the same.
+#[test]
+fn motors_in_mujoco_are_the_same() {
+    let (speeds, asked, gives) = (
+        recorded::<12>("alone.turning"),
+        recorded::<12>("alone.torques"),
+        recorded::<12>("alone.gives"),
+    );
+    let (mut off, mut weak) = (0.0_f64, 0);
+    for ((speeds, asked), gives) in speeds.iter().zip(&asked).zip(&gives) {
+        for (i, motor) in motors().iter().enumerate() {
+            off = off.max((motor.does(asked[i], speeds[i]) - gives[i]).abs());
+            weak += usize::from((asked[i] - gives[i]).abs() > 1e-3);
+        }
+    }
+    println!("off by {off:.1e} N m, and a motor was too weak {weak} times");
+    // The numbers in the file have 7 digits.
+    assert!(off < 1e-4, "{off}");
+    assert!(weak > 0, "nothing was hard for it");
+}
+
+/// It only has its own sensors, with noise and a delay, and 2 kg on its back that nobody told it about. There are plates on the ground, and it takes four shoves of 150 N.
 #[test]
 fn it_survives_a_lot_in_mujoco() {
     let (times, poses) = (recorded::<1>("alone.time"), recorded::<7>("alone.pose"));

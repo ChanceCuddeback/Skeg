@@ -8,9 +8,12 @@ use skeg::{
     real::{Real, real},
 };
 use skeg_body::{
-    Floating, Foot, Gait, Inertial, Pose, Sense, State, Touch, Walk, Weights, Whole, WholeBody,
+    Floating, Foot, Gait, Inertial, Motor, Pose, Sense, State, Touch, Walk, Weights, Whole,
+    WholeBody,
 };
 use skeg_urdf::Robot;
+
+use crate::motors;
 
 /// Three for each leg: a hip that moves sideways, a hip that swings, and a knee. First the two legs in front, and first the left ones.
 pub const JOINTS: usize = 12;
@@ -72,10 +75,13 @@ pub fn ends() -> [[f64; 2]; JOINTS] {
     core::array::from_fn(|i| said(robot.joints()[i].ends))
 }
 
-/// How fast each joint can turn, in rad/s. Its controller does not know about that.
-pub fn fastest() -> [f64; JOINTS] {
+/// Its real motors. Its controller does not know that they get weaker if they turn fast.
+///
+/// Unitree only publishes one kind. The file says that the knees are 1.92 times stronger than the hips, and as much slower, so there has to be a second gear behind the same motor.
+pub fn motors() -> [Motor<f64>; JOINTS] {
     let robot = file();
-    core::array::from_fn(|i| said(robot.joints()[i].fastest))
+    let strongest = |i: usize| said(robot.joints()[i].strongest);
+    core::array::from_fn(|i| motors::go2().geared(strongest(i) / strongest(0)))
 }
 
 /// Where its gyroscope and its accelerometer are.

@@ -1,5 +1,5 @@
 use skeg::nalgebra::{Matrix3, Rotation3, Vector3};
-use skeg_body::{BadTree, Base, Floating, Joint, Link, Tree};
+use skeg_body::{BadTree, Base, Floating, Joint, Link, Motor, Tree};
 
 use crate::{BadRobot, read, write};
 
@@ -34,6 +34,17 @@ pub struct JointInfo {
     pub damping: f64,
     /// How much it resists as soon as it moves, in N m or N. `skeg-body` does not use it.
     pub friction: f64,
+}
+
+impl JointInfo {
+    /// Its motor, as far as the file knows it: equally strong until it is as fast as it can be, and then nothing. A real one gets weaker before that, so ask its maker.
+    ///
+    /// `None` if the file does not say how strong it is. If it does not say how fast it is, that has no end.
+    pub fn motor(&self) -> Option<Motor<f64>> {
+        let strongest = self.strongest?;
+        let fastest = self.fastest.unwrap_or(f64::INFINITY);
+        Some(Motor::new(strongest, strongest, fastest, fastest))
+    }
 }
 
 /// Where a link of the file is.
