@@ -11,6 +11,7 @@ use super::{
 };
 use crate::{
     Anytime, Controller, Elapsed,
+    format::Format,
     kalman::{Estimate, Offset, Prediction, RootEstimate},
     real::{Real, all_finite, real},
     root,
@@ -115,6 +116,7 @@ pub struct MheState<
     const H: usize,
     const C: usize,
 > {
+    format: Format<1>,
     /// What it knew about the oldest state in the window before the reading that belongs to it.
     before: RootEstimate<S, N>,
     /// How many of the following are in use, from the oldest on.
@@ -249,6 +251,7 @@ where
             system,
             outliers: None,
             memory: MheState {
+                format: Format,
                 before: RootEstimate::new(start),
                 count: 0,
                 inputs: SMatrix::zeros(),

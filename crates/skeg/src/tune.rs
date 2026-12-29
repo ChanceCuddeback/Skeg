@@ -70,6 +70,7 @@ use num_traits::float::FloatCore;
 
 use crate::{
     Controller, Elapsed,
+    format::Format,
     optimize::sampling::Noise,
     real::{Real, all_finite, real},
 };
@@ -85,6 +86,7 @@ use crate::{
     ))
 )]
 pub struct TunerState<S, const P: usize> {
+    format: Format<1>,
     best: SVector<S, P>,
     /// What the present trial changes, in sizes: 1 or -1 for each number, or 0 in the first one.
     change: SVector<S, P>,
@@ -132,6 +134,7 @@ impl<S: Real, const P: usize> Tuner<S, P> {
             low: SVector::repeat(-<S as FloatCore>::infinity()),
             high: SVector::repeat(<S as FloatCore>::infinity()),
             state: TunerState {
+                format: Format,
                 best: start,
                 change: SVector::zeros(),
                 usual: None,
@@ -213,6 +216,7 @@ impl<S: Real, const P: usize> Tuner<S, P> {
             usual,
             noise,
             trials,
+            ..
         } = &mut self.state;
         let before = usual.unwrap_or(cost);
         let mut surprise = cost - before;

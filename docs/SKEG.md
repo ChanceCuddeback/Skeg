@@ -42,6 +42,10 @@ designs over.
   within 2 minutes in 18 of 20 tilted positions, and was sure of itself. Nothing showed its heading, which grew very uncertain. Now none does.
   Two details matter: `root - gain * (jacobian * root)` and not `(1 - gain * jacobian) * root`, which always rounds down, and no
   variance is ever subtracted from another. Filters save their root as well, so states that were saved by 0.1.0 cannot be read.
+- **Each saved state begins with the number of its format.** Its bytes have no names, so those of another version could be read as
+  something else: an old integral as a new derivative. The number is one byte, and takes no memory while a program runs. A state
+  inside another has its own, so a change counts once. `tests/formats.rs` spells out what each saves, and fails if somebody changes that.
+  It cannot see a number that only changes its unit. Recorded inputs and outputs have no number: they have to stay readable.
 - **Sampled designs only.** The continuous LQR of `skeg-lab` is unstable for the cart-pendulum at 10 Hz
   with a low cost for the force. `skeg::design` works on sampled systems, so that cannot happen.
 - **The Riccati equation without large matrices.** Rust cannot express "twice the size of the state" as
@@ -147,6 +151,12 @@ about 5 of the passes that count now. They were made without feedback.) A pendul
 These change a bit with any change of the last digits. In an earlier count, one of the 60 hovered around
 straight down for 7 s first. From there, all plans of 1 s cost about the same, so nothing tells it where to
 go. `suggest` helps.
+
+**Where does the first plan start?** From inputs of 0, unless you say otherwise. For something that falls over, that can be the wrong
+start. A pendulum 0.3 rad from upright, with a motor that could push it straight back, fell and came up on the other
+side, with plans of 1.5 s from an `Mpc`, an `Ilqr` and a `SamplingMpc`. With plans of 0.75 s, the first two pushed it
+back. `suggest_from` starts from what a `Policy` would do. With the LQR that holds the target, all three
+came straight back.
 
 **How long is a step?** That matters more. With a motor of 5 N and 10 iterations per step, 5 starts with
 each of 5 pendulums, 4 of which are 10 to 20 % heavier, lighter, longer or shorter than the model says:

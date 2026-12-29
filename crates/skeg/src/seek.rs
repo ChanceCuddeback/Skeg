@@ -31,6 +31,7 @@ use num_traits::float::FloatCore;
 
 use crate::{
     Controller, Elapsed, Invalid,
+    format::Format,
     real::{Real, real},
 };
 
@@ -49,6 +50,7 @@ pub struct Wiggle<T> {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SeekerState<T> {
+    format: Format<1>,
     best: T,
     /// Where the wiggle is, in rad from 0 to 2π.
     phase: T,
@@ -106,6 +108,7 @@ impl<T: Real> ExtremumSeeker<T> {
             low,
             high,
             state: SeekerState {
+                format: Format,
                 best: (low + high) * real::<T>(0.5),
                 phase: T::zero(),
                 average: None,
@@ -149,6 +152,7 @@ impl<T: Real> Controller for ExtremumSeeker<T> {
             best,
             phase,
             average,
+            ..
         } = self.state;
 
         // What the last output did, compared to the average. That follows five times slower than the
@@ -165,6 +169,7 @@ impl<T: Real> Controller for ExtremumSeeker<T> {
             return None;
         }
         self.state = SeekerState {
+            format: Format,
             best,
             phase,
             average: Some(average),

@@ -68,6 +68,7 @@ use super::{
 use crate::{
     Anytime, Controller, Elapsed,
     design::{DesignError, Sampled},
+    format::Format,
     real::{Real, all_finite, real, symmetric},
 };
 
@@ -439,6 +440,7 @@ struct Backup<S, I, const N: usize, const M: usize> {
     ))
 )]
 pub struct TubeMpcState<S, P, I, const N: usize, const M: usize> {
+    format: Format<1>,
     planner: P,
     /// Where the system without gusts was at the last step, and where it is at the next one. `None` before the first
     /// one.
@@ -712,6 +714,7 @@ where
 
     fn state(&self) -> Self::State {
         TubeMpcState {
+            format: Format,
             planner: self.planner.state(),
             planned: self.planned,
             backup: self.backup,

@@ -37,30 +37,8 @@ Clock cycles have been counted on an emulated Cortex-M4F. **Nothing has run on r
 
 ## Step 1: do what the docs say
 
-**Problem.** A review found places where the code does less than its docs promise, or where the docs promise too
-little to be safe.
-
-- **A `Pid` cannot be told what really happened.** If something else takes over, such as a person or a second
-  controller behind it, its integral does not know. And there is no input for a command that is known in advance
-  (feedforward).
-- **A first plan can go the long way.** A pendulum that starts 0.3 rad from upright, with a motor that could push
-  it straight back, falls and comes up on the other side, with an `Mpc` and with an `Ilqr`. From 0.02 rad as well.
-  The first plan starts from inputs of 0, and with those the pendulum falls. `suggest` helps: with the inputs of a
-  simple feedback, both hold it. But only if the next step says that no time has passed. Otherwise the plan is
-  moved on by that time first, and without its first input it lets the pendulum fall as well. The docs of
-  `suggest` say so now, with a test.
-
-**What we add**
-
-- A first plan that can come from a `Policy`, such as the LQR that holds the target.
-- A way to tell a `Pid` the command that was applied, so that it takes over without a jump (tracking, or bumpless
-  transfer), and a feedforward input.
-
-**Done when**
-
-- After ten seconds of manual control, the first command of the `Pid` differs from the last manual one by no more
-  than what the present error calls for.
-- From 0.3 rad, it comes back the short way.
+Done. [The plan after the review](docs/plans/2026-12-28-after-the-review.md) says what was found, and what nobody has
+looked at.
 
 ## Step 2: evidence without hardware
 
@@ -213,8 +191,6 @@ nothing helps with that. `learn` does not help either: it learns how large noise
 - `Controller` is also what filters and `Health` implement. The output of `Health` is an option, so its `step`
   returns `Option<Option<Report>>`.
 - `None` does not say what was wrong: the time, the input, or a computation that failed.
-- States that were saved by 0.1.0 cannot be read by 0.1.1, and nothing in the bytes says which version they are
-  from. There is no changelog.
 - All crates share one version, so a new kind of plot in the lab would be a new version of `skeg`.
 - [Surf](https://github.com/ChanceCuddeback/Surf) depends on a bare git revision, which says nothing about what
   changed since the last one.
@@ -222,14 +198,12 @@ nothing helps with that. `learn` does not help either: it learns how large noise
 **What we add**
 
 - A name for the trait that fits all that implement it, and a reason instead of `None`.
-- A number for the format of each saved state, and a `CHANGELOG.md` with every change of one.
 - Versions for `skeg`, `skeg-body` and `skeg-ur` that do not follow those of the lab.
 - A git tag for each version. Skeg stays a git dependency, and Surf pins a tag.
 
 **Done when**
 
 - Every refused input in the tests says why, and the enum of reasons can grow.
-- Bytes from another format are refused with an error, and never read as something else.
 - Every tag has an entry in the changelog, and the version in the manifests matches it.
 - Surf builds with the tagged version, and its recordings of the present format either replay to the same bits or
   are refused.

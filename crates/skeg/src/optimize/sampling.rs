@@ -23,9 +23,15 @@ use core::task::Poll;
 use nalgebra::{ComplexField, SMatrix, SVector};
 use num_traits::{NumCast, float::FloatCore};
 
-use super::{Plan, Task, limits::broken, plan::Track, sets::Set};
+use super::{
+    Plan, Task,
+    limits::broken,
+    plan::{Track, inputs_of},
+    sets::Set,
+};
 use crate::{
-    Anytime, Controller, Elapsed,
+    Anytime, Controller, Elapsed, Policy,
+    format::Format,
     real::{Real, all_finite, real},
 };
 
@@ -174,6 +180,7 @@ pub struct Choice<S, const M: usize> {
     ))
 )]
 pub struct SamplingState<S, const N: usize, const M: usize, const H: usize> {
+    format: Format<1>,
     /// The state that the plan starts from.
     from: SVector<S, N>,
     inputs: SMatrix<S, M, H>,
@@ -395,6 +402,7 @@ where
             rounds: 1,
             weight: real(1000.0),
             memory: SamplingState {
+                format: Format,
                 from: SVector::zeros(),
                 inputs: SMatrix::zeros(),
                 passed: S::zero(),
@@ -484,6 +492,31 @@ where
     pub fn suggest(&mut self, inputs: SMatrix<S, M, H>) {
         self.memory.inputs = inputs;
         self.memory.passed = S::zero();
+    }
+
+    /// Starts to plan with what a [`Policy`] would do from a state, such as an [LQR](crate::design::lqr) that holds the target, or the
+    /// last [`Plan`] of another solver. The policy may ask for more than is allowed. Then the plan does what comes closest.
+    ///
+    /// A first plan of zeros can lead far away for something that falls over, and the solver then looks for the best way from
+    /// there. A pendulum that a motor could have pushed straight back from 0.3 rad fell and came up on the other side, with plans of
+    /// 1.5 s. With an LQR as the start, it came straight back.
+    ///
+    /// Do this before the first step, or after something threw the system off. Then give the same state to the next step, with a time of 0, as for
+    /// [`suggest`](Self::suggest).
+    ///
+    /// `false` if the policy has no answer on the way, such as a plan that is too short. Then nothing changes.
+    #[must_use = "it tells whether the policy had an answer"]
+    pub fn suggest_from<L>(&mut self, state: &SVector<S, N>, policy: &L) -> bool
+    where
+        L: Policy<Scalar = S, State = SVector<S, N>, Command = SVector<S, M>>,
+    {
+        let next = |_: usize, x: &SVector<S, N>, u: &SVector<S, M>| self.task.next(x, u);
+        let inputs = inputs_of(policy, state, self.step, &self.task.allowed(), next);
+        let Some(inputs) = inputs else {
+            return false;
+        };
+        self.suggest(inputs);
+        true
     }
 
     /// The last plan, for a loop that is faster than this. See [`Plan`].
@@ -827,6 +860,7 @@ where
             return Poll::Ready(None);
         }
         self.memory = SamplingState {
+            format: Format,
             from: run.from,
             inputs: run.center,
             passed: run.passed,

@@ -49,6 +49,7 @@ use num_traits::float::FloatCore;
 
 use crate::{
     Controller, Elapsed, Invalid, Policy,
+    format::Format,
     kalman::{Actuated, Fused, Kalman, KalmanState, SensorModel},
     manifold::Manifold,
     real::{Real, all_finite},
@@ -200,6 +201,7 @@ pub struct Steering<T, const N: usize, const M: usize> {
     ))
 )]
 pub struct LqgState<T, const N: usize, const M: usize, S> {
+    format: Format<1>,
     filter: KalmanState<T, N, S>,
     command: SVector<T, M>,
 }
@@ -261,6 +263,7 @@ impl<T: Real, const N: usize, const M: usize, S: SensorModel<T, N>> Controller f
 
     fn state(&self) -> Self::State {
         LqgState {
+            format: Format,
             filter: self.filter.state(),
             command: *self.filter.motion().command(),
         }

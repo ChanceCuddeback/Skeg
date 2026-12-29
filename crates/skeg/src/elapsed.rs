@@ -59,6 +59,10 @@ pub trait Controller {
     /// What to do about it.
     type Output;
     /// Everything it remembers from one step to the next. Settings are not part of it.
+    ///
+    /// Those of this crate can be saved with the feature `serde`. They begin with the number of their format, and bytes from
+    /// a version with another format are an error. They do not say which sizes and which kind of number they are for,
+    /// such as the steps of a plan, or `f32`. So read them into the same type, and check that no bytes are left.
     type State;
 
     /// Handles one input.

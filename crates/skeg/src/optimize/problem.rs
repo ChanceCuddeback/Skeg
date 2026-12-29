@@ -10,6 +10,7 @@ use super::{
 };
 use crate::{
     Anytime, Controller, Elapsed,
+    format::Format,
     real::{Real, all_finite, real},
 };
 
@@ -126,6 +127,7 @@ pub struct Optimizer<S, P, const M: usize, const C: usize = 0, const K: usize = 
     ))
 )]
 pub struct OptimizerState<S, const M: usize, const C: usize> {
+    format: Format<1>,
     choice: SVector<S, M>,
     limits: Limits<S, C, 1>,
 }
@@ -142,6 +144,7 @@ where
         Self {
             problem,
             memory: OptimizerState {
+                format: Format,
                 choice: SVector::zeros(),
                 limits: Limits::new(search.weight),
             },
@@ -220,7 +223,11 @@ where
         let choice = *self.search.best();
         // If time ran out before the first cost, nobody has checked it yet.
         Poll::Ready(outcome.ok().filter(|_| all_finite(&choice)).map(|outcome| {
-            self.memory = OptimizerState { choice, limits };
+            self.memory = OptimizerState {
+                format: Format,
+                choice,
+                limits,
+            };
             Answer {
                 choice,
                 status: outcome.status,

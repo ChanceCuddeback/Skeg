@@ -66,6 +66,7 @@ use num_traits::float::FloatCore;
 
 use crate::{
     Controller, Elapsed, Policy,
+    format::Format,
     real::{Real, all_finite, real},
 };
 
@@ -393,6 +394,8 @@ pub struct Choice<T, const M: usize> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SwitchState<T> {
+    /// It starts at 101, because this began with a 0 or a 1 when there was no number.
+    format: Format<101>,
     active: Option<(usize, T)>,
 }
 
@@ -504,6 +507,7 @@ where
 
     fn state(&self) -> SwitchState<T> {
         SwitchState {
+            format: Format,
             active: self.active,
         }
     }

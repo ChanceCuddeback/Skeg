@@ -104,8 +104,6 @@ cargo run --release --bin body_free -- laws      # or: held balance symmetry rat
 In this order. The points were in step 1 of the roadmap unless it says otherwise.
 
 1. **Ask the owner, do not decide:**
-   - `Pid`: a way to tell it the command that was applied, and a feedforward input. That adds to what a `Pid` saves,
-     and step 6 of the roadmap wants a number for the format of saved states first.
    - Solvers will not be `Copy` (decided, step 2 of the roadmap). When to do it is open.
 2. **Then step 2 of the roadmap:** scenes for the plain controllers in `tools/on-chip`, budgets, and a job in CI. That
    needs `rustup target add thumbv7em-none-eabihf`, so a session in the cloud can only do it if
@@ -129,6 +127,15 @@ The first four points, later on the same day, in pull requests #72 to #75:
 Then the owner decided that limits on the outputs of a `LinearMpc` have a price unless somebody sets one. While that was
 tried, `ExactMpc` turned out to have one that was too low for a target far away, and 0 if the end of the plan costs
 nothing. Both follow from the model and the distance to the target now.
+
+The first plan of an `Mpc`, an `Ilqr` or a `SamplingMpc` can come from a `Policy`, with `suggest_from`. The roadmap said that
+a pendulum falls from 0.02 rad as well. The one in the tests does not, and from 0.3 rad only if the plans are long.
+
+A `Pid` can follow somebody else who is in charge, and be told a part of its output in advance. That did not need the new
+format of saved states that this plan expected: the command that was applied only changes its integral.
+
+Each saved state begins with the number of its format now, and [`CHANGELOG.md`](../../CHANGELOG.md) lists the changes. A number that
+starts at 1 would not have been enough for `Health` and `Switch`: their old bytes could begin with a 1 as well.
 
 And once more, a finding was a mistake in the experiment: `Sense` seemed to be off by 3 cm, but it had been started while the
 robot moved. Its docs say not to.

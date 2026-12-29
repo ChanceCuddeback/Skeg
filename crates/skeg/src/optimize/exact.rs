@@ -63,6 +63,7 @@ use super::{
 use crate::{
     Anytime, Controller, Elapsed,
     design::DesignError,
+    format::Format,
     real::{Real, all_finite, real, symmetric},
 };
 
@@ -87,6 +88,7 @@ const NEAR: f64 = 4.0;
     ))
 )]
 pub struct ExactMpcState<S, const V: usize> {
+    format: Format<1>,
     /// Above 0 at an upper limit, below 0 at a lower one, and 0 where there is room.
     pushes: SVector<S, V>,
     /// How much of a step has passed since the plan last moved on.
@@ -96,6 +98,7 @@ pub struct ExactMpcState<S, const V: usize> {
 impl<S: Real, const V: usize> ExactMpcState<S, V> {
     fn blank() -> Self {
         Self {
+            format: Format,
             pushes: SVector::zeros(),
             passed: S::zero(),
         }
@@ -1109,6 +1112,7 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const V: usize, co
             return None;
         }
         self.memory = ExactMpcState {
+            format: Format,
             pushes: self.work.pushes,
             passed: run.passed,
         };
