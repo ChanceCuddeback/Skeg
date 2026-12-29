@@ -458,6 +458,7 @@ pub fn jump(ahead: f64, friction: f64) -> Jump<JOINTS, CORNERS, { 3 * CORNERS }>
             ..foot
         }),
         strongest: SVector::from_fn(|i, _| PARTS[i].strongest),
+        motors: None,
         ends: [0, 1].map(|end| SVector::from_fn(|i, _| PARTS[i].ends[end])),
         start,
         goal,

@@ -771,13 +771,14 @@ mod g1;
 /// No scene jumps, and planning that needs a heap. But the robots say what a jump would need, so this only has the same shape.
 mod jump {
     use skeg::nalgebra::SVector;
-    use skeg_body::{Floating, Foot, State};
+    use skeg_body::{Floating, Foot, Motor, State};
 
     #[allow(dead_code, reason = "see above")]
     pub struct Jump<const N: usize, const F: usize, const R: usize> {
         pub robot: Floating<f64, N>,
         pub feet: [Foot<f64>; F],
         pub strongest: SVector<f64, N>,
+        pub motors: Option<[Motor<f64>; N]>,
         pub ends: [SVector<f64, N>; 2],
         pub start: State<f64, N>,
         pub goal: State<f64, N>,
@@ -788,6 +789,9 @@ mod jump {
 
 #[path = "../../../examples/ua-legs/src/g1_links.rs"]
 mod g1_links;
+
+#[path = "../../../examples/ua-legs/src/motors.rs"]
+mod motors;
 
 /// Asks it something in random states.
 fn ask_on_legs(
@@ -859,9 +863,19 @@ extern "C" fn legs_torques(steps: u32, _: u32) {
     });
 }
 
+/// Four legs, and with `--rounds 1`, their controller knows its motors.
+fn on_legs(friction: f64, rounds: u32) -> four_legs::Control<f32> {
+    let control = four_legs::control(friction);
+    if rounds == 1 {
+        control.with_motors(four_legs::motors().map(|motor| motor.cast()))
+    } else {
+        control
+    }
+}
+
 /// It stands, and is a bit off: up to about so many m and rad, and five times that per second.
-fn stand(steps: u32, off: f64) {
-    let control = four_legs::control::<f32>(0.6);
+fn stand(steps: u32, off: f64, rounds: u32) {
+    let control = on_legs(0.6, rounds);
     let home = four_legs::standing::<f32>();
     let wanted = four_legs::Wanted {
         pose: home.pose,
@@ -890,20 +904,20 @@ fn stand(steps: u32, off: f64) {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn legs_stand(steps: u32, _: u32) {
-    stand(steps, 0.01);
+extern "C" fn legs_stand(steps: u32, rounds: u32) {
+    stand(steps, 0.01, rounds);
 }
 
 /// Something hit it hard. What it wants is too much for friction, so many numbers are at a limit.
 #[unsafe(no_mangle)]
-extern "C" fn legs_bumped(steps: u32, _: u32) {
-    stand(steps, 0.2);
+extern "C" fn legs_bumped(steps: u32, rounds: u32) {
+    stand(steps, 0.2, rounds);
 }
 
 /// It walks and gets hit all the time: `Walk` decides, and `WholeBody` finds the torques for that. The state is one that could be, but it does not follow from the last one.
 #[unsafe(no_mangle)]
-extern "C" fn legs_walk(steps: u32, _: u32) {
-    let control = four_legs::control(0.3);
+extern "C" fn legs_walk(steps: u32, rounds: u32) {
+    let control = on_legs(0.3, rounds);
     walk_with(
         steps,
         |state, aim| black_box(&control).step(state, aim),

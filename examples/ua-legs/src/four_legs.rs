@@ -354,6 +354,7 @@ pub fn jump(ahead: f64, friction: f64) -> Jump<JOINTS, FEET, { 3 * FEET }> {
         robot: robot(),
         feet: feet(friction),
         strongest: SVector::repeat(STRONGEST),
+        motors: None,
         ends: [0, 1].map(|end| SVector::from_fn(|i, _| ENDS[i % 3][end])),
         start,
         goal,

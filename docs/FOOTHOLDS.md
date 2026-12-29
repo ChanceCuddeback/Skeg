@@ -100,8 +100,23 @@ What did not help: a stronger will to stay with a choice, to wait longer at the 
 
 1. **A plan that knows that legs have mass.** That is where the reserve goes.
 2. **A trot.** On the simple floor in Rust, a planner helps four legs up short stairs (26 cm deep and 10 or 12 cm high: 16 of 16 instead of 10), but down stairs of 5 cm, they fall each time, and never without one. So give
-   it to a humanoid, and not to four legs yet. We do not know the reason.
+   it to a humanoid, and not to four legs yet. We do not know the reason. A Go2 in MuJoCo says the same, see below.
 3. **Learning on top,** with `Exact` as the teacher, once there is a GPU.
+
+## A Go2 does better without
+
+It trots over stairs in MuJoCo for 18 s, with real motors and its own sensors, and somebody told it where the stairs are. So many of 20 runs are still up (`python py/mujoco_go2.py stairs`):
+
+| stairs | none | exact | tree | nearest | sparse | grid | route |
+|---|---|---|---|---|---|---|---|
+| 5 cm up | 20 | 12 | 12 | 10 | 9 | 7 | 14 |
+| 10 cm up | 16 | 2 | 3 | 4 | 3 | 0 | 7 |
+| 15 cm up | 3 | 1 | 1 | 4 | 1 | 1 | 0 |
+| 5 cm down | 12 | 1 | 0 | 3 | 1 | 2 | 2 |
+| 10 cm down | 1 | 0 | 0 | 2 | 0 | 0 | 0 |
+| all 100 | **52** | 16 | 16 | 23 | 14 | 10 | 23 |
+
+If only those count that lie on the floor, it is 59 without a planner, and 31 at most with one. A controller that knows its motors changes nothing here: 50 instead of 52.
 
 ## How to use it
 

@@ -14,7 +14,7 @@ use skeg::{
     },
     real::{Real, real},
 };
-use skeg_body::{Aim, Effort, Floating, Foot, Hold, Pose, State, Step, Whole};
+use skeg_body::{Aim, Effort, Floating, Foot, Hold, Motor, Pose, State, Step, Whole};
 
 /// How long a step of the plan is while it stands, in s.
 pub const STEP: f64 = 0.02;
@@ -51,6 +51,8 @@ pub struct Jump<const N: usize, const F: usize, const R: usize> {
     pub feet: [Foot<f64>; F],
     /// The most that each motor can do, in N m. The inputs of the plan are parts of this, from -1 to 1.
     pub strongest: SVector<f64, N>,
+    /// What each motor has left at which speed, if the plan should count on that. Then 1 means all that it has just then. To be safe, it only counts on how hard they push, and not on that they brake harder.
+    pub motors: Option<[Motor<f64>; N]>,
     /// Between which positions each joint can be, in rad.
     pub ends: [SVector<f64, N>; 2],
     /// How it stands before.
@@ -134,12 +136,33 @@ impl<const N: usize, const F: usize, const R: usize> Jump<N, F, R> {
                 };
                 effort(state, &aim).expect("a robot that stands").torques
             };
-            let input = torques
-                .component_div(&self.strongest)
-                .map(|x| x.clamp(-1.0, 1.0));
+            let speeds = &state.speeds.joints;
+            let input = SVector::from_fn(|i, _| {
+                // At the end of its speed, a motor has nothing left.
+                let most = self.most(i, speeds[i]).max(1e-3 * self.strongest[i]);
+                (torques[i] / most).clamp(-1.0, 1.0)
+            });
             now = self.go(k, &now, &input);
             input
         }))
+    }
+
+    /// What a motor has left while its joint moves with this speed, in N m.
+    fn most<T: Number<f64>>(&self, i: usize, speed: T) -> T {
+        let strongest = self.strongest[i];
+        let Some(motors) = &self.motors else {
+            return T::from(strongest);
+        };
+        let [pushing, _, full, fastest] = motors[i].numbers();
+        let pushing = T::from(pushing.min(strongest));
+        let speed = if speed.value() < 0.0 { -speed } else { speed };
+        if speed.value() < full {
+            pushing
+        } else if speed.value() < fastest {
+            pushing * ((-speed + fastest) / (fastest - full))
+        } else {
+            T::zero()
+        }
     }
 
     /// One step of the model.
@@ -150,7 +173,7 @@ impl<const N: usize, const F: usize, const R: usize> Jump<N, F, R> {
         input: &SVector<T, N>,
     ) -> Moving<T, N, R> {
         let motors = Whole {
-            joints: SVector::from_fn(|i, _| input[i] * self.strongest[i]),
+            joints: SVector::from_fn(|i, _| input[i] * self.most(i, state.speeds.joints[i])),
             ..Whole::zeros()
         };
         if self.flies(step) {
@@ -406,7 +429,11 @@ impl<const N: usize> Planned<f64, N> {
             torques: plan
                 .inputs()
                 .column_iter()
-                .map(|u| u.component_mul(&jump.strongest))
+                .zip(plan.states().column_iter())
+                .map(|(u, x)| {
+                    let speeds = at(&x.into_owned()).speeds.joints;
+                    SVector::from_fn(|i, _| u[i] * jump.most(i, speeds[i]))
+                })
                 .collect(),
             air: jump.air,
         }

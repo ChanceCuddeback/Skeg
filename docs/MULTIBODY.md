@@ -216,8 +216,9 @@ What is still open: loose snow, stairs of 10 cm (see [where to step](FOOTHOLDS.m
 - The Go2 of Unitree stands and trots in MuJoCo with the code and the numbers of the made-up robot. Only what it is changed: its file, and 0.01 kg m² for each motor, which the file does not say.
 - **It survives more than the made-up one:** with the same kind of motors, 113 of 120 shoves of 240 and 270 N, where that one survives 73. It is heavier, 16 kg instead of 12, and its knees are twice as strong.
 - **Motors are not what makes it look good.** After hard shoves, its knees turned with up to 31 rad/s in the first simulation, and those of the real one can do 15.7. So now a `Motor` gets weaker the faster it turns,
-  with the curves that Unitree measured. That hardly changed how much the robots survive. [The plan](plans/2026-12-28-real-motors.md) has the numbers, and what is still missing: a controller that knows its motors, friction with a
+  with the curves that Unitree measured. That hardly changed how much the robots survive. [The plan](plans/2026-12-28-real-motors.md) has the numbers, and what is still missing: friction with a
   source, and heat.
+- **If the controller knows its motors, it jumps up to 14 % higher.** With a heavy load, that helps little: up to 20 kg on its back are fine, and with more it tips over.
 - It has no eyes yet, and no `Feel`.
 
 ## What to do next

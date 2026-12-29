@@ -22,7 +22,7 @@ With `--terrain`, nobody pushes, but it walks on slopes, on slippery ground, on 
 ground is), `looks` (it has eyes, and a map of the ground), `plans` (it plans three steps ahead), and `exact`, `tree`, `nearest`, `sparse`, `route` or `grid` (that planner chooses where to step, see
 `docs/FOOTHOLDS.md`). `--assume 0.2` is the friction that it believes in at first.
 
-The motors get weaker the faster they turn, as real ones do. With `--motors ideal`, they do not.
+The motors get weaker the faster they turn, as real ones do. With `--motors ideal`, they do not. With `--motors known`, the controller knows how strong they are at each speed, too.
 
 With `--controller path`, all of that uses another program. It gets the same arguments and has to speak like `in_mujoco`, so different kinds of controllers can be compared on the same ground.
 """
@@ -43,6 +43,9 @@ PROGRAM = sys.argv[sys.argv.index("--controller") + 1] if "--controller" in sys.
 HOW = sys.argv[sys.argv.index("--how") + 1] if "--how" in sys.argv else "feels+looks+exact"
 # See `does`.
 MOTORS = sys.argv[sys.argv.index("--motors") + 1] if "--motors" in sys.argv else "real"
+IS_KNOWN = MOTORS == "known"
+if IS_KNOWN:
+    MOTORS = "real"
 # Where a slope begins, in m ahead.
 EDGE = 0.4
 # How many stairs there are. Behind them, it is level.
@@ -265,10 +268,15 @@ HARD = dict(late=1, load=2.0, rough=0.02)
 HARD_SHOVES = [(1.0, 0.1, (0, 150, 0)), (5.0, 0.1, (-150, 0, 0)), (9.5, 0.1, (110, -110, 0)), (12.0, 0.1, (150, 0, 0))]
 
 
+def also(how):
+    """The same, but with `--motors known`, the controller also knows its motors."""
+    return f"{how}+motors" if IS_KNOWN else how
+
+
 def survives(job):
     """Whether it does, and how often a motor could not do what it should, of all steps and all motors."""
     what, moment, force, more = job
-    run = simulate(0.4 if what == "walk" else 0.3, 0.6, what, [(moment, 0.1, force)], moment + 2.5, **more)
+    run = simulate(0.4 if what == "walk" else 0.3, 0.6, what, [(moment, 0.1, force)], moment + 2.5, **dict(more, how=also(more.get("how", ""))))
     n = 29 if what == "walk" else 12
     asked, gave = run[:, 14 + 2 * n : 14 + 3 * n], run[:, -n:]
     return run[-1, 0] > moment + 2.4 and run[-1, 3] > 0.8 * run[0, 3], np.mean(np.abs(asked - gave) > 1e-6)
@@ -314,7 +322,7 @@ def stays_up(job):
     if "looks" in how or "sees" in how:
         from mujoco_sight import Sight
         more["sight"] = Sight(seed=seed, foot=0.1 if what == "walk" else 0.06)
-    run = simulate(believed, more.pop("friction"), what, [], seconds, how=how, **more)
+    run = simulate(believed, more.pop("friction"), what, [], seconds, how=also(how), **more)
     is_up = run[-1, 0] > seconds - 0.1 and run[-1, 3] - height(run[-1, 1], more["slope"], more.get("stairs"), more["edge"]) > 0.8 * run[0, 3]
     return is_up, run[-1, 0]
 
@@ -332,7 +340,7 @@ def terrain(which="", believed=0.4, count=8, only=""):
     """How often they are still up after they walked ahead, to the side and round a curve. In snow, they only walk ahead."""
     from multiprocessing import Pool
     with Pool() as pool:
-        for what, name in (("trot", "four legs"), ("walk", "humanoid")):
+        for what, name in (("trot", "four legs"), ("go2", "go2"), ("walk", "humanoid")):
             everything = [0, 0]
             for ground, more in grounds().items() if name.startswith(which) else ():
                 if only not in ground:
@@ -392,6 +400,11 @@ if __name__ == "__main__":
     run = simulate(0.3, 0.6, "go2", HARD_SHOVES, 13.5, **HARD)
     print(f"go2, alone: {'fine' if run[-1, 0] > 13.4 else 'fell'} after {run[-1, 0]:.1f} s")
     record(answers, "alone", run, ("time", "pose", "moving", "thinks", "turning", "torques", "gives"))
+    # The same jump, with a controller that does not know its motors and with one that does.
+    for name, how in (("naive", "plan:go2.0.44.naive"), ("knows", "motors+plan:go2.0.44.naive")):
+        run = simulate(0.4, 0.6, "go2-leap", [], 3, how=how, motors="real")
+        print(f"go2 jumps, {name}: it rises by {100 * (run[:, 3].max() - run[0, 3]):.1f} cm")
+        record(answers, name, run, ("time", "pose", "turning", "torques", "gives"))
     answers.save(tolerance=1e-3)
 
     # The Unitree G1.

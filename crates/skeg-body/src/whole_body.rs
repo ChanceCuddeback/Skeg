@@ -8,7 +8,7 @@ use skeg::{
 };
 
 use crate::{
-    Floating, State, Whole, WholeMass,
+    Floating, Motor, State, Whole, WholeMass,
     floating::{first, joined, last},
     small::Factors,
 };
@@ -140,6 +140,7 @@ pub struct WholeBody<
     robot: Floating<S, N>,
     feet: [Foot<S>; F],
     strongest: SVector<S, N>,
+    motors: Option<[Motor<S>; N]>,
     low: SVector<S, N>,
     high: SVector<S, N>,
     weights: Weights<S>,
@@ -184,6 +185,7 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
             robot,
             feet,
             strongest,
+            motors: None,
             low: SVector::repeat(-<S as FloatCore>::infinity()),
             high: SVector::repeat(<S as FloatCore>::infinity()),
             weights: Weights {
@@ -218,6 +220,24 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
         );
         self.weights = weights;
         self
+    }
+
+    /// What its motors can do at each speed. Then it never asks one for more than it has just now, and lets other joints and other feet help instead.
+    ///
+    /// Without that, it believes that they are always as strong as in [`new`](Self::new). They are never stronger than that with this either.
+    #[must_use]
+    pub const fn with_motors(mut self, motors: [Motor<S>; N]) -> Self {
+        self.motors = Some(motors);
+        self
+    }
+
+    /// The lowest and the highest torque of a motor while its joint moves with this speed.
+    fn range(&self, i: usize, speed: S) -> [S; 2] {
+        let most = self.strongest[i];
+        self.motors.map_or([-most, most], |motors| {
+            let [low, high] = motors[i].range(speed);
+            [FloatCore::max(low, -most), FloatCore::min(high, most)]
+        })
     }
 
     /// The joints have ends. It never lets one move towards its end faster than it can still slow down gently, and brings it back if it is beyond.
@@ -372,8 +392,8 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
             feet.gemm_tr(-S::one(), grip, by_joints, S::one());
         }
         for i in 0..N {
-            (problem.low[i], problem.high[i]) =
-                (-self.strongest[i] - idle[i], self.strongest[i] - idle[i]);
+            let [low, high] = self.range(i, state.speeds.joints[i]);
+            (problem.low[i], problem.high[i]) = (low - idle[i], high - idle[i]);
         }
         // At its end, a joint must not go on. Before that, it may, as long as a spring and a damper that end there would let it. (An exponential control barrier function.)
         for i in 0..N {
@@ -427,8 +447,9 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
         }
         Some(Effort {
             // Exactly, without what rounding left.
-            torques: torques.zip_map(&self.strongest, |torque, most| {
-                FloatCore::max(FloatCore::min(torque, most), -most)
+            torques: SVector::from_fn(|i, _| {
+                let [low, high] = self.range(i, state.speeds.joints[i]);
+                FloatCore::max(FloatCore::min(torques[i], high), low)
             }),
             pushes,
             accelerations: Whole {
