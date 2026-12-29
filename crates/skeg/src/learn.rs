@@ -9,7 +9,8 @@
 //! little in that direction, all at once and each as far as the readings say something about it.
 //!
 //! ```
-//! use skeg::kalman::{Estimate, LinearMotion, Motion, RootEstimate};
+//! use skeg::health::{Condition, Health};
+//! use skeg::kalman::{Estimate, LinearMotion, Motion, RootEstimate, Verdict};
 //! use skeg::learn::NoiseLearner;
 //! use skeg::nalgebra::{Matrix1, Vector1};
 //!
@@ -19,10 +20,13 @@
 //! let mut learner = NoiseLearner::<f32, 1, 3>::new([10.0; 3]);
 //! let start = Estimate::new(Vector1::new(20.0), Matrix1::new(100.0));
 //! let mut known = RootEstimate::new(start);
+//! // Notices a sensor that froze. The learner alone would trust it more and more.
+//! let mut health = Health::<f32, 2>::new(50, 4.0);
+//! let mut is_used = [true; 2];
 //!
 //! # let mut seed = 1_u32;
 //! # let mut random = || { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; (seed as f32 / u32::MAX as f32 - 0.5) * 3.46 };
-//! for i in 0..2000 {
+//! for i in 0..4000 {
 //!     // Time passes. The noise is the first guess times what was learned.
 //!     let density = 0.01 * learner.scale(WANDER).powi(2);
 //!     let step = LinearMotion::random_walk(density).step(&known.estimate().mean, 0.1);
@@ -31,14 +35,37 @@
 //!
 //!     // A reading of one of them. In truth, they are off by 0.2 and by 5 degrees.
 //!     let which = i % 2;
-//!     let reading = 20.0 + [0.2, 5.0][which] * random();
+//!     let mut reading = 20.0 + [0.2, 5.0][which] * random();
+//!     if i == 2000 {
+//!         assert!((learner.scale(SENSORS[0]) - 0.2).abs() < 0.05);
+//!         assert!((learner.scale(SENSORS[1]) - 5.0).abs() < 0.8);
+//!     }
+//!     if which == 0 && i >= 2000 {
+//!         // From now on, the better one always says the same.
+//!         reading = 20.3;
+//!     }
+//!     if !is_used[which] {
+//!         continue;
+//!     }
 //!     let source = SENSORS[which];
 //!     let noise = Matrix1::new(1.0) * learner.scale(source).powi(2);
 //!     let off = Vector1::new(reading) - known.estimate().mean;
-//!     known = learner.correct(&known, None, off, Matrix1::new(1.0), &[(source, noise)]).known;
+//!     // Rejects what is off by more than 4 sigmas, such as a glitch.
+//!     let learned = learner.correct(&known, Some(4.0), off, Matrix1::new(1.0), &[(source, noise)]);
+//!     known = learned.known;
+//!
+//!     // Only once the noise is known well. Before that, a good sensor can look quiet, too.
+//!     if learner.doubt(source) < 1.2 {
+//!         let verdict = Verdict { sensor: which, ..learned.verdict };
+//!         if health.judge(&verdict).is_some_and(|report| report.status == Condition::Quiet) {
+//!             is_used[which] = false;
+//!         }
+//!     }
 //! }
-//! assert!((learner.scale(SENSORS[0]) - 0.2).abs() < 0.05);
-//! assert!((learner.scale(SENSORS[1]) - 5.0).abs() < 0.8);
+//! // The filter goes on with the other one, and is as good as it claims.
+//! assert_eq!(is_used, [false, true]);
+//! let claimed = known.estimate().covariance[0].sqrt();
+//! assert!((known.estimate().mean[0] - 20.0).abs() < 2.0 * claimed);
 //! ```
 //!
 //! # How it works
@@ -50,7 +77,8 @@
 //!
 //! Two things are on top of that:
 //!
-//! - **A reading that is far off counts less,** so a glitch does not make a sensor look bad for long.
+//! - **A reading that is far off counts less,** so a glitch does not make a sensor look bad for long. That is for the noise. The estimate still follows the
+//!   glitch, unless you set a gate.
 //! - **If a source turns out to be noisier than thought, the filter also gets less sure of what it believes already.** Otherwise a first guess that
 //!   is too low would leave it sure of something wrong. The other way round it does not get surer, because that would rest on figures that may still change.
 //!
@@ -62,13 +90,19 @@
 //! - **A first guess that is rather too high than too low.** Both work. But with too little noise, the filter is sure of wrong things before it learns better, and a
 //!   source that is far too small hides behind the others for a while.
 //!
+//! - **A gate,** such as 4. Without one, a few glitches spoil what it learns. In the example with one reading in 200 off by 50 degrees and without the `Health`,
+//!   the squared error was more than 70 times what the filter claimed, in each of 20 runs. With a gate of 4, it was as claimed. A gate does not lock out a sensor that is
+//!   worse than stated, because the learner learns from the readings that it rejects as well.
+//!
 //! # What it does not do
 //!
 //! - **Errors that last are not noise.** For something whose errors last for a few readings, use [`correct_about`](NoiseLearner::correct_about), so that nothing else gets the blame. For a rough model, use [`correct_only`](NoiseLearner::correct_only), so that it learns nothing from it. If a sensor is off in the same way for minutes, its readings agree with each other. The learner takes it for a good one, and the filter
 //!   follows it. Only a model of that error or another sensor can help.
 //! - **It does not notice a sensor that froze.** A value that never changes looks like a sensor without noise. So the learner trusts it more and more, and the
-//!   filter ends up sure of a value that is wrong. Put a [`Health`](crate::health::Health) behind it, with the number of the sensor in each
-//!   [`Verdict`], and stop using a sensor that it calls [`Quiet`](crate::health::Condition::Quiet). That takes two of its windows at most.
+//!   filter ends up sure of a value that is wrong. Put a [`Health`](crate::health::Health) behind it as in the example, with the number of the sensor in each
+//!   [`Verdict`], and stop using a sensor that it calls [`Quiet`](crate::health::Condition::Quiet). That takes two of its windows at most. Begin with that only once the
+//!   [`doubt`](NoiseLearner::doubt) about the sensor is small: while the learner still believes in too much noise, a good sensor looks quiet as well. With a
+//!   [memory](NoiseLearner::with_memory) of 20 readings or fewer, the doubt never gets below 1.2 in the example.
 //! - It learns how large the noise is, and not its shape: which axes are related, or how it depends on time.
 //! - It takes no part in the timing errors of [`Kalman`](crate::kalman::Kalman), which has fixed noise. This is a part for filters of your own.
 //!

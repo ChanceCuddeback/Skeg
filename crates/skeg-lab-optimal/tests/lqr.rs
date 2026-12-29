@@ -8,6 +8,7 @@ use common::Reference;
 use nalgebra::{
     Matrix1, Matrix2, RowVector2, SMatrix, SVector, Vector1, Vector2, Vector3, Vector4, Vector6,
 };
+use rand::{RngExt, SeedableRng, rngs::StdRng};
 use skeg_lab_optimal::{
     System, Trajectory,
     lqr::{
@@ -458,6 +459,109 @@ fn reachable_counts_what_inputs_can_move() {
     for direction in found {
         assert!((direction[0] - direction[2]).abs() < 1e-15);
         assert!((direction.norm() - 1.0).abs() < 1e-15);
+    }
+}
+
+/// Numbers between -1 and 1.
+fn drawn<const R: usize, const C: usize>(rng: &mut StdRng) -> SMatrix<f64, R, C> {
+    SMatrix::from_fn(|_, _| rng.random_range(-1.0..1.0))
+}
+
+#[test]
+fn a_cost_that_is_negative_in_some_direction_is_an_error() {
+    let (a, b) = integrator();
+    let r = Matrix1::new(1.0);
+    // So little that a gain still comes out, and one that stabilizes the brick.
+    let q = Matrix2::from_diagonal(&Vector2::new(1.0, -0.5));
+    let moves = Matrix2::identity() + a * 0.1;
+    let refused = Err(LqrError::Cost);
+    assert_eq!(lqr(&a, &b, &q, &r), refused);
+    assert_eq!(dlqr(&moves, &(b * 0.1), &q, &r), refused);
+    assert_eq!(dlqr_discounted(&moves, &(b * 0.1), &q, &r, 0.9), refused);
+    assert_eq!(lqr_implicit(&(moves * 2.0), &a, &b, &q, &r), refused);
+    assert_eq!(sample(&a, &b, &q, &r, 0.1).lqr(), refused);
+    let bottom = stabilize(
+        &Pendulum::default(),
+        &Vector2::zeros(),
+        &Vector1::zeros(),
+        &q,
+        &r,
+    );
+    assert_eq!(bottom, Err(LqrError::Cost));
+
+    // `Q` alone is fine, but not together with the cost for state and input.
+    let (q, n) = (Matrix2::identity(), Vector2::new(0.0, 1.1));
+    assert_eq!(lqr_with_cross(&a, &b, &q, &r, &n), refused);
+    assert_eq!(dlqr_with_cross(&moves, &(b * 0.1), &q, &r, &n), refused);
+    // Nor if there is no cost for the state at all.
+    let none = Matrix2::zeros();
+    assert_eq!(lqr_with_cross(&a, &b, &none, &r, &n), refused);
+
+    // Only the directions that a constraint leaves free count.
+    let f = SMatrix::<f64, 1, 3>::new(0.0, 0.0, 1.0);
+    let a = a.fixed_resize::<3, 3>(0.0);
+    let b = Vector3::new(0.0, 1.0, 0.0);
+    let costs = |v: f64, off: f64| nalgebra::Matrix3::from_diagonal(&Vector3::new(1.0, v, off));
+    let moves = nalgebra::Matrix3::identity() + a * 0.1;
+    for (q, valid) in [(costs(-0.5, 1.0), false), (costs(0.5, -1.0), true)] {
+        let continuous = lqr_on_manifold(&a, &b, &q, &r, &f);
+        let discrete = dlqr_on_manifold(&moves, &(b * 0.1), &q, &r, &f);
+        assert_eq!(continuous.is_ok(), valid);
+        assert_eq!(discrete.is_ok(), valid);
+        if !valid {
+            assert_eq!(continuous, Err(LqrError::Cost));
+            assert_eq!(discrete, Err(LqrError::Cost));
+        }
+    }
+}
+
+#[test]
+fn random_negative_costs_are_refused_and_flat_ones_are_not() {
+    let mut rng = StdRng::seed_from_u64(7);
+    for k in 0..500 {
+        let a: SMatrix<f64, 4, 4> = drawn(&mut rng);
+        let b: SMatrix<f64, 4, 2> = drawn(&mut rng);
+        // The cost of state and input together is a sum of three squares of six numbers. So it is 0 in three
+        // directions, and without its cross term, the cost of the state is 0 in at least one.
+        let mut squares: SMatrix<f64, 3, 6> = drawn(&mut rng);
+        if k % 2 == 1 {
+            // Two inputs that do nearly the same to the cost. Then `R⁻¹` has large numbers, and rounding does more.
+            let one = squares.column(4).normalize();
+            let across = one.cross(&squares.fixed_view::<3, 1>(0, 0)).normalize();
+            squares.set_column(4, &one);
+            squares.set_column(5, &(one + across * 3e-3));
+        }
+        let whole = squares.transpose() * squares * 10.0_f64.powi(rng.random_range(-12..12));
+        let q: SMatrix<f64, 4, 4> = whole.fixed_view::<4, 4>(0, 0).into();
+        let r: SMatrix<f64, 2, 2> = whole.fixed_view::<2, 2>(4, 4).into();
+        let n: SMatrix<f64, 4, 2> = whole.fixed_view::<4, 2>(0, 4).into();
+        let step = sample(&a, &b, &q, &r, 0.1);
+
+        for (what, solution) in [
+            ("plain", lqr(&a, &b, &q, &r)),
+            ("cross", lqr_with_cross(&a, &b, &q, &r, &n)),
+            ("discrete", dlqr(&a, &b, &q, &r)),
+            ("discrete cross", dlqr_with_cross(&a, &b, &q, &r, &n)),
+            ("sampled", step.lqr()),
+        ] {
+            assert!(solution != Err(LqrError::Cost), "{what}: {q} {r} {n}");
+        }
+
+        // Less in one direction. From one part in a million, which is far more than rounding.
+        let way = drawn::<4, 1>(&mut rng).normalize();
+        let left = q - n * r.try_inverse().unwrap() * n.transpose();
+        let size = q.norm() * 10.0_f64.powf(rng.random_range(-6.0..0.0));
+        let less = |q: SMatrix<f64, 4, 4>, cost: f64| q - way * way.transpose() * (cost + size);
+        let plain = less(q, way.dot(&(q * way)));
+        let cross = less(q, way.dot(&(left * way)));
+        for (what, solution) in [
+            ("plain", lqr(&a, &b, &plain, &r)),
+            ("cross", lqr_with_cross(&a, &b, &cross, &r, &n)),
+            ("discrete", dlqr(&a, &b, &plain, &r)),
+            ("discrete cross", dlqr_with_cross(&a, &b, &cross, &r, &n)),
+        ] {
+            assert_eq!(solution, Err(LqrError::Cost), "{what}: {plain} {cross}");
+        }
     }
 }
 
