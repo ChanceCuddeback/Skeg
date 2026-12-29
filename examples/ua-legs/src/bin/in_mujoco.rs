@@ -402,6 +402,8 @@ impl<const N: usize, const F: usize> Terrain<f32> for Ground<N, F> {
     fn regions(&self, place: &Vector2<f32>, within: f32, tell: &mut dyn FnMut(Region<f32>)) {
         if let Some(told) = &self.told {
             told.regions(place, within, tell);
+        } else if let Some(watch) = self.watch.as_ref().filter(|_| self.looks) {
+            watch.regions(place, within, tell);
         }
     }
 }

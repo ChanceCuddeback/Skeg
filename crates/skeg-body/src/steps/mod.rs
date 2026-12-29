@@ -6,6 +6,7 @@
 mod exact;
 mod grid;
 mod nearest;
+mod pieces;
 mod route;
 mod situation;
 mod sparse;
@@ -20,6 +21,7 @@ use skeg::{
 pub use exact::Exact;
 pub use grid::Grid;
 pub use nearest::Nearest;
+pub use pieces::Pieces;
 pub use route::Route;
 pub use situation::{Falling, PAIRS, Pair, Planned, STEPS, Situation};
 pub use sparse::Sparse;

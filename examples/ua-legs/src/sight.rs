@@ -4,7 +4,10 @@ use std::collections::VecDeque;
 
 use anyhow::{Context, ensure};
 use skeg::nalgebra::{Vector2, Vector3};
-use skeg_body::{Floating, Foot, Pose, Spot, State, Terrain};
+use skeg_body::{
+    Floating, Foot, Pose, Spot, State, Terrain,
+    steps::{Pieces, Region},
+};
 
 use crate::eye::{Eye, Map};
 
@@ -14,6 +17,9 @@ const LONGEST: f32 = 0.5;
 const SETTLED: f32 = 0.1;
 /// How far off a corner of a foot may be, in m, as the robot knows its own legs.
 const FOOT: f32 = 0.01;
+/// How often it looks for flat pieces in its map, in s, and how far around itself, in m.
+const EACH: f32 = 0.1;
+const AROUND: f32 = 1.0;
 /// Keeps a map of the ground while a robot walks, from its eyes and its feet.
 #[derive(Clone, Debug)]
 pub struct Watch<const N: usize, const F: usize> {
@@ -33,6 +39,9 @@ pub struct Watch<const N: usize, const F: usize> {
     stands: f32,
     /// What it knows about the ground.
     pub map: Map,
+    /// The flat pieces of that, and when it looked for them.
+    pieces: Pieces<f32, 16>,
+    looked: f32,
 }
 
 impl<const N: usize, const F: usize> Watch<N, F> {
@@ -56,6 +65,8 @@ impl<const N: usize, const F: usize> Watch<N, F> {
             now: None,
             stands: 0.0,
             map,
+            pieces: Pieces::default(),
+            looked: f32::NEG_INFINITY,
         }
     }
 
@@ -75,6 +86,11 @@ impl<const N: usize, const F: usize> Watch<N, F> {
             .is_some_and(|(then, _)| now - then > LONGEST)
         {
             self.past.pop_front();
+        }
+        if now - self.looked >= EACH {
+            self.looked = now;
+            let around = state.pose.place.xy();
+            self.pieces.look(&self.map, &around, AROUND);
         }
         let points = self.feet.map(|foot| {
             let point = self.robot.point(state, foot.link, &foot.at);
@@ -197,5 +213,12 @@ impl<const N: usize, const F: usize> Terrain<f32> for Watch<N, F> {
 
     fn safe(&self, place: &Vector2<f32>, within: f32) -> Option<Vector2<f32>> {
         self.map.safe(place, within)
+    }
+
+    fn regions(&self, place: &Vector2<f32>, within: f32, tell: &mut dyn FnMut(Region<f32>)) {
+        self.pieces.regions(place, within, &mut |mut region| {
+            region.at.z += self.radius;
+            tell(region);
+        });
     }
 }

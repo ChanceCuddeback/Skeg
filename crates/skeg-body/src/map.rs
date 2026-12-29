@@ -287,6 +287,17 @@ impl<S: Real, const W: usize> HeightMap<S, W> {
         Some((height, ComplexField::sqrt(doubt)))
     }
 
+    /// How high the ground is in a cell. `None` if it does not know.
+    pub(crate) fn cell(&self, index: [i32; 2]) -> Option<S> {
+        let [i, j] = self.slots(index)?;
+        self.known(&self.cells[i][j]).map(|(height, _)| height)
+    }
+
+    /// The least vertical part of the way that ground pushes if a foot can stand on it.
+    pub(crate) const fn upright(&self) -> S {
+        self.upright
+    }
+
     /// Its height and its variance, if it is sure enough.
     fn known(&self, cell: &Cell<S>) -> Option<(S, S)> {
         let doubt = cell.doubt + self.faded;
@@ -303,7 +314,7 @@ impl<S: Real, const W: usize> HeightMap<S, W> {
         FloatCore::floor(x / self.look.cell).to_i32()
     }
 
-    fn index(&self, place: &Vector2<S>) -> Option<[i32; 2]> {
+    pub(crate) fn index(&self, place: &Vector2<S>) -> Option<[i32; 2]> {
         Some([self.index_of(place.x)?, self.index_of(place.y)?])
     }
 
@@ -329,7 +340,7 @@ impl<S: Real, const W: usize> HeightMap<S, W> {
     }
 
     /// The middle of a cell.
-    fn middle(&self, index: [i32; 2]) -> Vector2<S> {
+    pub(crate) fn middle(&self, index: [i32; 2]) -> Vector2<S> {
         Vector2::from(index.map(|i| (real::<S>(f64::from(i)) + real(0.5)) * self.look.cell))
     }
 
