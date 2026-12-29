@@ -95,34 +95,42 @@ cargo run --bin learn_and_allocate -- learn      # or: allocate
 cargo run --bin planners -- glitch               # or: replay odd policy timing free swing
 cargo run --bin body_tune_region                 # body tuner region
 cargo run --bin remedies -- why                  # or: costs pid late planners
+cargo run --release --bin wrong_reading          # one wrong reading, with feedback and shorter plans
+cargo run --release --bin body_free -- laws      # or: held balance symmetry rate senses
 ```
 
 ## What to do next
 
-In this order. Each point is in step 1 of the roadmap unless it says otherwise.
+In this order. The points were in step 1 of the roadmap unless it says otherwise.
 
-1. **`skeg_lab_optimal::lqr` and costs that are negative in some direction.** Its docs say that the whole cost must
-   not be negative (`lqr.rs`, at `lqr_with_cross`), but promise no error for it. Read the 17 places in the crate that
-   call it first: does one of them give such a cost on purpose? If none does, check the cost without the cross
-   term, `Q - N R⁻¹ Nᵀ` in `without_cross`, and return `LqrError::Cost`. A failing test first.
-2. **The example of `learn` with a `Health` and a gate.** It is a doctest in the module docs of `learn.rs`. Without a
-   gate, one reading in 200 that is far off made the squared error 70 times what the filter claims. With a gate
-   of 4, it was as claimed. Keep the assertions of the example true.
-3. **A fair test of an `Mpc` after one wrong reading.** The review ran it without feedback, which its docs warn
-   against for what falls over, and with a plan of 2.5 s. Run it `with_feedback` and a shorter plan, and with
-   `restore` and `suggest` as for the `Ilqr` (`tools/review`, `remedies -- planners`). Only then decide whether a
-   planner should keep the plan from before the last reading.
-4. **The rest of `skeg-body`.** Only `Tree` was tried. `Floating`, `WholeBody`, `walk`, `sense` and `touch` are most of
-   the crate. Physics that has to hold is a good start: momentum without forces, energy, and forward against inverse
-   dynamics, as in `body_tune_region.rs`. Read their docs and tests first.
-5. **Ask the owner, do not decide:**
+1. **Ask the owner, do not decide:**
    - Should limits on the outputs of a `LinearMpc` have a price unless somebody says otherwise? Its own docs say that
      hardware needs one.
    - `Pid`: a way to tell it the command that was applied, and a feedforward input. That adds to what a `Pid` saves,
      and step 6 of the roadmap wants a number for the format of saved states first.
    - `try_` variants for the constructors and setters that panic. New interface in six types.
    - Solvers will not be `Copy` (decided, step 2 of the roadmap). When to do it is open.
-6. **Then step 2 of the roadmap:** scenes for the plain controllers in `tools/on-chip`, budgets, and a job in CI.
+2. **Then step 2 of the roadmap:** scenes for the plain controllers in `tools/on-chip`, budgets, and a job in CI. That
+   needs `rustup target add thumbv7em-none-eabihf`, so a session in the cloud can only do it if
+   `static.rust-lang.org` is allowed there. A budget without a measurement is worth nothing.
+
+## What is done of it
+
+The first four points, later on the same day, in pull requests #72 to #75:
+
+- **`skeg_lab_optimal::lqr` refuses costs that are negative in some direction,** also together with the cost for state and
+  input. None of its callers gave such a cost. (#73)
+- **The example of `learn` has a gate and a `Health`,** and goes on after a sensor freezes. New: a `Health` must not
+  listen before the learner knows the noise well. Otherwise it called a good sensor quiet in 21 of 400 runs. (#74)
+- **A planner does not keep the plan from before the last reading.** With feedback and a plan of up to 0.75 s, one wrong
+  reading does little. With 1.5 s, the pendulum goes around once. With the 2.5 s of the review, a bit of noise is enough for
+  that, so the review had tried something that the docs warn of. Refusing the reading works best and needs nothing new. (#75)
+- **`Floating::balance` lost an edge to rounding,** for about 1 in 20 000 to 30 000 places of two flat feet side by side.
+  That is fixed. All else held: the laws of motion under random pushes, points that are held, `Walk` and `WholeBody` in a
+  room that is turned, and `Sense` and `Touch` on that walk. It was one made-up robot with four legs on a simple floor. (#72)
+
+And once more, a finding was a mistake in the experiment: `Sense` seemed to be off by 3 cm, but it had been started while the
+robot moved. Its docs say not to.
 
 ## What nobody has looked at
 
