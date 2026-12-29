@@ -13,7 +13,7 @@ use skeg_body::{
 };
 use skeg_urdf::Robot;
 
-use crate::motors;
+use crate::{jump::Jump, motors};
 
 /// Three for each leg: a hip that moves sideways, a hip that swings, and a knee. First the two legs in front, and first the left ones.
 pub const JOINTS: usize = 12;
@@ -125,6 +125,33 @@ pub fn standing<S: Real>() -> State<S, JOINTS> {
     let foot = feet::<S>(1.0)[0];
     state.pose.place.z = -robot().cast::<S>().point(&state, foot.link, &foot.at).z;
     state
+}
+
+/// A jump on the spot, or over some distance, from standing to standing. It is in the air for `flight` s: with 0.24 s, it rises by 7 cm, and with twice that, by four times as much.
+///
+/// If the plan `knows` the motors, it does not count on more than what they have left at each speed.
+pub fn jump(
+    ahead: f64,
+    flight: f64,
+    friction: f64,
+    knows: bool,
+) -> Jump<JOINTS, FEET, { 3 * FEET }> {
+    let start = standing::<f64>();
+    let mut goal = start;
+    goal.pose.place.x += ahead;
+    let (file, ends) = (file(), ends());
+    let steps = (flight / crate::jump::STEP).round() as usize;
+    Jump {
+        robot: robot(),
+        feet: feet(friction),
+        strongest: SVector::from_fn(|i, _| said(file.joints()[i].strongest)),
+        motors: knows.then(motors),
+        ends: [0, 1].map(|end| SVector::from_fn(|i, _| ends[i][end])),
+        start,
+        goal,
+        air: [20, 20 + steps],
+        flight,
+    }
 }
 
 /// How it takes steps: a trot, with 0.16 s for each step.

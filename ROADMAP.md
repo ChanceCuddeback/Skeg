@@ -285,7 +285,7 @@ one to the next.
 - **Orientations in `Mhe`.** `Mpc` and `Ilqr` have them. How is in
   [`docs/SKEG.md`](docs/SKEG.md#orientations-in-the-optimizer).
 - **Problems written in Python** that become Rust code, as in OpEn. The solver would not have to change.
-- **Motors like real ones.** They get weaker the faster they turn, in the simulations. What is left is in [a plan](docs/plans/2026-12-28-real-motors.md): a controller that knows that, friction with a source, and heat.
+- **Motors like real ones.** They get weaker the faster they turn, in the simulations. `WholeBody` can know that. What is left is in [a plan](docs/plans/2026-12-28-real-motors.md): a planner for jumps that uses it well, friction with a source, and heat.
 - **Robots with many joints.** [`docs/MULTIBODY.md`](docs/MULTIBODY.md#what-to-do-next) has its own order: slopes
   in closed form, rougher ground, contact on a computer.
 

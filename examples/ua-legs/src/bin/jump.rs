@@ -9,19 +9,21 @@
 //! * Bottom right: how hard the ground pushes both of them, in terms of their weight.
 //!
 //! Run: `cargo run --release -p ua-legs --bin jump`. It draws plans from `tests/reference/jump.txt`. With `-- --plan`, it makes them again and writes that file. This takes 7 minutes.
+//! With `-- --go2 0.24 0.32`, it plans jumps of a Go2 that take so many seconds in the air, and writes `tests/reference/go2_jump.txt`.
 
 use anyhow::Context;
 use skeg::optimize::Decision;
 use skeg_body::{Floating, Foot, State};
 use skeg_lab_plot::{Figure, LinePlot, PALETTE, Series, plotters::style::RGBColor};
 use ua_legs::{
-    four_legs, g1,
+    four_legs, g1, go2,
     jump::{Planned, STEP, find},
     outline,
 };
 
 const HOPS: usize = 60;
 const FILE: &str = "tests/reference/jump.txt";
+const GO2: &str = "tests/reference/go2_jump.txt";
 
 fn told<const N: usize>(who: &str, flight: f64, decision: Option<&Decision<f64, N>>) {
     match decision {
@@ -106,13 +108,53 @@ fn draw<const N: usize, const F: usize>(
     }
 }
 
+/// The jumps of a Go2, each planned by somebody who knows its motors and by somebody who does not: `go2.0.24.knows` and `go2.0.24.naive`.
+fn plan_for_a_go2(flights: &[String]) -> anyhow::Result<()> {
+    let control = go2::control::<f64>(0.4).with_center([true; 3]);
+    let mut text = String::from(
+        "# `cargo run --release -p ua-legs --bin jump -- --go2` wrote this. Do not edit.\n",
+    );
+    for flight in flights {
+        for (name, knows) in [("naive", false), ("knows", true)] {
+            let start = std::time::Instant::now();
+            let found = find::<_, _, _, 36, 44, HOPS>(
+                &go2::jump(0.3, flight.parse()?, 0.4, knows),
+                |state, aim| control.step(state, aim),
+                |_, _| {},
+            );
+            let seconds = start.elapsed().as_secs_f64();
+            if let Some(found) = found {
+                println!("{name} for {flight} s: found after {seconds:.0} s");
+                text += &Planned::new(&*found).write(&format!("go2.{flight}.{name}"));
+            } else {
+                println!("{name} for {flight} s: nothing after {seconds:.0} s");
+            }
+        }
+    }
+    std::fs::write(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(GO2),
+        text,
+    )?;
+    Ok(())
+}
+
+/// Solvers of `skeg` keep everything on the stack. This only takes what it uses.
+fn in_a_large_thread(
+    plan: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
+) -> anyhow::Result<()> {
+    let thread = std::thread::Builder::new()
+        .stack_size(4 << 30)
+        .spawn(plan)?;
+    thread.join().expect("a planner that does not panic")
+}
+
 fn main() -> anyhow::Result<()> {
+    let words: Vec<_> = std::env::args().skip(1).collect();
+    if let Some(at) = words.iter().position(|word| word == "--go2") {
+        return in_a_large_thread(move || plan_for_a_go2(&words[at + 1..]));
+    }
     if std::env::args().any(|x| x == "--plan") {
-        // Solvers of `skeg` keep everything on the stack. This only takes what it uses.
-        let thread = std::thread::Builder::new()
-            .stack_size(4 << 30)
-            .spawn(plan)?;
-        thread.join().expect("a planner that does not panic")?;
+        in_a_large_thread(plan)?;
     }
     let text =
         std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(FILE))?;

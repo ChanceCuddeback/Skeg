@@ -8,7 +8,9 @@ mod robots;
 use common::{Answers, Largest, vector};
 use robots::{POINT, each, off};
 use skeg::nalgebra::{Matrix3, Quaternion, SVector, UnitQuaternion, Vector3};
-use skeg_body::{Aim, Base, Bound, Floating, Foot, Pose, State, Step, Weights, Whole, WholeBody};
+use skeg_body::{
+    Aim, Base, Bound, Floating, Foot, Motor, Pose, State, Step, Weights, Whole, WholeBody,
+};
 
 /// How far accelerations are off if forces push at two points, and how far that of the last point.
 fn pushed<const N: usize>() -> [f64; 2] {
@@ -284,4 +286,62 @@ fn weights_are_above_0() {
         feet: 1.0,
     };
     let _ = block(1.0).with_weights(weights);
+}
+
+/// How often a controller asks a motor for more than it has at its speed: one that does not know its motors, and one that does.
+fn asked_too_much<const N: usize, const U: usize, const K: usize, const C: usize>() -> [usize; 2] {
+    let mut count = [0; 2];
+    let answers = Answers::read(include_str!("reference/balance.txt"));
+    each::<N>(&answers, |case, right| {
+        let strongest = vector::<N>(&right("motors"));
+        let feet: [Foot<f64>; 4] = from_fn(|f| Foot {
+            link: usize::try_from(right("link")[f] as i64).ok(),
+            at: vector::<3>(&right("at")[3 * f..3 * f + 3]),
+            friction: right("friction")[f],
+            strongest: right("strongest")[f],
+        });
+        let naive = WholeBody::<f64, N, 4, U, K, C>::new(case.robot, feet, strongest);
+        let aim = Aim {
+            accelerations: robots::whole(&right("wanted")),
+            feet: from_fn(|f| Step::Stands(vector::<3>(&right("up")[3 * f..3 * f + 3]))),
+        };
+        // Ideal motors are the same as none, to the last bit.
+        let ideal = naive.with_motors(from_fn(|i| Motor::ideal(strongest[i])));
+        assert_eq!(naive.step(&case.state, &aim), ideal.step(&case.state, &aim));
+
+        // Some joints are slow enough for all of it, some are not, and some are too fast for anything.
+        let speeds = &case.state.speeds.joints;
+        let motors: [Motor<f64>; N] = from_fn(|i| {
+            let fast = speeds[i].abs() * [0.8, 1.5, 4.0][i % 3];
+            Motor::new(0.8 * strongest[i], strongest[i], 0.5 * fast, fast)
+        });
+        for (k, control) in [naive, naive.with_motors(motors)].iter().enumerate() {
+            let effort = control.step(&case.state, &aim).unwrap();
+            assert!(effort.is_best && effort.torques.iter().all(|x| x.is_finite()));
+            count[k] += (0..N)
+                .filter(|i| {
+                    let asked = effort.torques[*i];
+                    (motors[*i].does(asked, speeds[*i]) - asked).abs() > 0.0
+                })
+                .count();
+        }
+        // They are never stronger than somebody said.
+        let strong = naive.with_motors(from_fn(|i| Motor::ideal(9.0 * strongest[i])));
+        assert_eq!(
+            naive.step(&case.state, &aim),
+            strong.step(&case.state, &aim)
+        );
+    });
+    count
+}
+
+#[test]
+fn a_controller_that_knows_its_motors_asks_for_nothing_impossible() {
+    for [naive, knows] in [
+        asked_too_much::<3, 15, 18, 26>(),
+        asked_too_much::<12, 24, 18, 44>(),
+    ] {
+        println!("{naive} times without that, and {knows} times with it");
+        assert!(naive > 20 && knows == 0);
+    }
 }

@@ -1,5 +1,8 @@
 use num_traits::float::FloatCore;
-use skeg::real::Real;
+use skeg::{
+    nalgebra::try_convert,
+    real::{Real, real},
+};
 
 /// What the motor of a joint can do. The faster it turns, the less is left. (A torque-speed curve.)
 ///
@@ -107,6 +110,18 @@ impl<S: Real> Motor<S> {
             self.full,
             self.fastest,
         )
+    }
+
+    /// The same in another precision.
+    #[must_use]
+    pub fn cast<T: Real>(&self) -> Motor<T> {
+        let to = |x: S| real::<T>(try_convert(x).unwrap_or(f64::NAN));
+        Motor {
+            pushing: to(self.pushing),
+            braking: to(self.braking),
+            full: to(self.full),
+            fastest: to(self.fastest),
+        }
     }
 
     /// How hard it can push, how hard it can brake, up to which speed, and at which speed nothing is left, as in [`new`](Self::new).
