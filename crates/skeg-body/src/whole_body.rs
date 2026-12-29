@@ -247,6 +247,17 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
         self
     }
 
+    /// The ground is not as slippery everywhere. This is how much each foot can push sideways from now on, as in [`Foot::friction`].
+    ///
+    /// Something that is not finite and above 0 does not count, and leaves that foot as it is.
+    pub fn believe(&mut self, friction: &[S; F]) {
+        for (foot, friction) in self.feet.iter_mut().zip(friction) {
+            if FloatCore::is_finite(*friction) && *friction > S::zero() {
+                foot.friction = *friction;
+            }
+        }
+    }
+
     /// The robot that it knows.
     pub const fn robot(&self) -> &Floating<S, N> {
         &self.robot

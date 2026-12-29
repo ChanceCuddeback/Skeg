@@ -53,6 +53,7 @@ we know of.
 | [`skeg`](../crates/skeg) | runs in the loop: controllers, estimators, filters, planners |
 | [`skeg-body`](../crates/skeg-body) | knows how robots with joints move, for the controllers in `skeg`. It knows no robot |
 | [`skeg-ur`](../crates/skeg-ur) | turns that into what the arms of one maker expect |
+| [`skeg-urdf`](../crates/skeg-urdf) | reads robots from URDF files for `skeg-body`, on a computer |
 | `skeg-lab` and `skeg-lab-*` | finds, designs and checks, on a computer |
 | [Surf](https://github.com/ChanceCuddeback/Surf) | moves data on a real system: sensors, timestamps, recording, shutdown. It runs the controllers of Skeg through their interfaces and has no algorithms of its own for that |
 
