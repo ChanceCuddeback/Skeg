@@ -255,7 +255,7 @@ Limits for friction in the plan did not help, so there are none.
 ### Stairs, gaps and stones
 
 `Walk::step_by` asks a `Planner` where to step, so that each foot lands on one flat piece of ground. The planner also chooses how long the step takes, and how to push with flat feet meanwhile. `Pieces` finds those
-pieces in a `HeightMap`. There are six planners to choose from, and `Exact` is the one to begin with: [how they compare, what works, and what does not](../../docs/FOOTHOLDS.md).
+pieces in a `HeightMap`. There are six planners to choose from, and `Exact` is the one to begin with. It is for humanoids so far, because four legs do better without a planner on their way down: [how they compare, what works, and what does not](../../docs/FOOTHOLDS.md).
 
 ### Feeling slopes, ice and snow
 

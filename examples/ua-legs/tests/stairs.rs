@@ -134,7 +134,7 @@ fn a_humanoid_goes_up_and_down_stairs() {
     assert!(humanoid(([0.1, 0.3], 0.0), "none").is_err());
 }
 
-/// Two feet land at the same time there, and each needs a stair.
+/// Two feet land at the same time there, and each needs a stair. (On these stairs, it also gets up without a planner, but on shorter ones, that helps.)
 #[test]
 fn four_legs_go_up_stairs() {
     for off in [0.0, 0.05] {
@@ -142,7 +142,6 @@ fn four_legs_go_up_stairs() {
         println!("{far:.2?} m, or the time when it fell");
         assert!(far.is_ok_and(|far| far > 1.6), "{far:?}");
     }
-    assert!(on_four_legs(([0.1, 0.3], 0.0), "none").is_err());
 }
 
 /// If there is only one floor, a planner changes little.

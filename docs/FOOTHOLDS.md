@@ -99,7 +99,8 @@ What did not help: a stronger will to stay with a choice, to wait longer at the 
 ## What to do next
 
 1. **A plan that knows that legs have mass.** That is where the reserve goes.
-2. **Going down with four legs.** The planner helps them up stairs of 10 cm, but without one, they come down better.
+2. **A trot.** On the simple floor in Rust, a planner helps four legs up short stairs (26 cm deep and 10 or 12 cm high: 16 of 16 instead of 10), but down stairs of 5 cm, they fall each time, and never without one. So give
+   it to a humanoid, and not to four legs yet. We do not know the reason.
 3. **Learning on top,** with `Exact` as the teacher, once there is a GPU.
 
 ## How to use it
