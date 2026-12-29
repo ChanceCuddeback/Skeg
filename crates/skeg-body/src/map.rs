@@ -2,7 +2,7 @@
 
 use num_traits::float::FloatCore;
 use skeg::{
-    nalgebra::{ComplexField, Matrix3, Vector2, Vector3},
+    nalgebra::{ComplexField, Matrix2, Matrix3, Vector2, Vector3},
     real::{Real, all_finite, real},
 };
 
@@ -83,6 +83,8 @@ pub struct HeightMap<S, const W: usize> {
 
 /// A height that is off by more than so many sigmas is from something else.
 const GATE: f64 = 3.0;
+/// How little it takes to believe in a slope at first, in m²: feet that are off by 5 mm, compared to slopes of about 0.2.
+const EASY: f64 = 6e-4;
 /// So many points below a cell in a row outvote it.
 const PATIENCE: f64 = 8.0;
 /// How much of the ground below a foot it has to know.
@@ -222,25 +224,46 @@ impl<S: Real, const W: usize> HeightMap<S, W> {
         true
     }
 
-    /// Nobody saw the ground around a place, but it is probably level there, up to so many m to each side, and off by `noise` in m (one sigma). That is for a robot that begins to walk: its eyes do not see
-    /// what is next to its feet, and it has to step somewhere.
+    /// Nobody saw the ground around the feet, but it probably goes on like below their soles, up to so many m to each side, and off by `noise` in m (one sigma). That is for a robot that begins to walk:
+    /// its eyes do not see what is next to its feet, and it has to step somewhere.
     ///
-    /// What it knows stays as it is, and one look later is enough to correct a guess. `false` if a number makes no sense. Then it changes nothing.
-    pub fn guess(&mut self, place: &Vector3<S>, within: S, noise: S) -> bool {
-        let Some(noise) = Self::variance(place, noise) else {
+    /// `feet` are the points where it stands. If they do not say which way the ground goes up, it is level. What the map knows stays as it is, and one look later is enough to correct a guess. `false` if a number makes
+    /// no sense, or if it does not stand. Then it changes nothing.
+    pub fn guess(&mut self, feet: &[Vector3<S>], within: S, noise: S) -> bool {
+        let Some(noise) = feet
+            .iter()
+            .try_fold(noise, |_, point| Self::variance(point, noise))
+        else {
+            return false;
+        };
+        let Some(first) = feet.first() else {
+            return false;
+        };
+        let sum: Vector3<S> = feet.iter().map(|point| point - first).sum();
+        let middle: Vector3<S> = first + sum / real::<S>(feet.len() as f64);
+        // The plane through all of them. A steep one costs something, so that two points next to each other do not say much.
+        let (mut square, mut along): (Matrix2<S>, Vector2<S>) =
+            (Matrix2::identity() * real::<S>(EASY), Vector2::zeros());
+        for point in feet {
+            let away: Vector3<S> = point - middle;
+            square += away.xy() * away.xy().transpose();
+            along += away.xy() * away.z;
+        }
+        let Some(rise) = square.try_inverse().map(|inverse| inverse * along) else {
             return false;
         };
         for i in -Self::SIZE / 2..Self::SIZE / 2 {
             for j in -Self::SIZE / 2..Self::SIZE / 2 {
-                let away = Vector2::new(real(f64::from(i)), real(f64::from(j))) * self.look.cell;
+                let away: Vector2<S> =
+                    Vector2::new(real(f64::from(i)), real(f64::from(j))) * self.look.cell;
                 if away.amax() > within {
                     continue;
                 }
-                let index = self.index(&(place.xy() + away));
+                let index = self.index(&(middle.xy() + away));
                 if let Some([i, j]) = index.and_then(|index| self.slots(index))
                     && self.known(&self.cells[i][j]).is_none()
                 {
-                    self.cells[i][j] = Cell::at(place.z, noise - self.faded);
+                    self.cells[i][j] = Cell::at(middle.z + rise.dot(&away), noise - self.faded);
                 }
             }
         }

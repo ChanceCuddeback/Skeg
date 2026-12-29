@@ -4,9 +4,10 @@
     cargo build --release -p ua-legs
     python py/mujoco_go2.py jumps         # with a controller that knows its motors, and with one that does not
     python py/mujoco_go2.py loads         # the same with something heavy on its back that nobody told it about
-    python py/mujoco_go2.py stairs        # with each planner of `skeg_body::steps`, and without one
+    python py/mujoco_go2.py stairs        # with each planner of `skeg_body::steps`, and without one. The stairs are others in each case, and it has to see them.
+                                          # With names behind it, such as `none exact`, only those
 
-Its motors are always real ones here, see `does` in `mujoco_legs.py`. All that are compared get the same cases, and all cases are the same each time. Each table also goes to `output/go2`, as JSON.
+It only has its own sensors, and its motors are always real ones here, see `does` in `mujoco_legs.py`. All that are compared get the same cases, and all cases are the same each time. Each table also goes to `output/go2`, as JSON.
 """
 import json
 import re
@@ -16,7 +17,8 @@ from multiprocessing import Pool
 
 import numpy as np
 
-from mujoco_legs import EDGE, ROOT, height, simulate
+from mujoco_legs import ROOT, height, simulate, varied
+from mujoco_sight import Sight
 
 PLANS = ROOT / "examples/ua-legs/tests/reference/go2_jump.txt"
 OUT = ROOT / "output/go2"
@@ -30,12 +32,12 @@ def weak(run):
 
 
 def told(knows, *more):
-    return "+".join(("told", *more, *(["motors"] if knows else [])))
+    return "+".join((*more, *(["motors"] if knows else [])))
 
 
 def jump(job, **more):
     flight, plan, knows, load = job
-    return simulate(0.4, 0.6, "go2-leap", [], 3, alone=told(knows, f"plan:go2.{flight}.{plan}"), motors="real", load=load, **more)
+    return simulate(0.4, 0.6, "go2-leap", [], 3, how=told(knows, f"plan:go2.{flight}.{plan}"), motors="real", load=load, **more)
 
 
 def carry(job, **more):
@@ -43,19 +45,24 @@ def carry(job, **more):
     load, knows, case = job
     angle, moment = 0.3 + case * np.pi * (3 - 5**0.5), (1.0, 4.0, 7.0)[case % 3]
     shove = (moment, 0.1, (120 * np.cos(angle), 120 * np.sin(angle), 0))
-    return simulate(0.3, 0.6, "go2", [shove], 9, alone=told(knows), motors="real", load=load, **more)
+    return simulate(0.3, 0.6, "go2", [shove], 9, how=told(knows), motors="real", load=load, **more)
+
+
+def world(job):
+    """Other stairs and another load in each case, see `varied`. The Go2 knows nothing about that."""
+    rise, _, _, case, _ = job
+    return varied(100 + case, stairs=(rise, 0.3))
 
 
 def climb(job, **more):
-    """It only has its own sensors, but somebody told it where the stairs begin. That is somewhere else in each case, so that its feet meet the edges in another way."""
-    rise, planner, knows, case, of, seconds = job
-    edge = round(EDGE + 0.3 * case / of, 4)
-    how = "+".join([f"knows:{rise}/0.3/{edge}", *([planner] if planner != "none" else []), *(["motors"] if knows else [])])
-    return simulate(0.3, 0.6, "go2", [], seconds, alone=how, stairs=(rise, 0.3), edge=edge, seed=100 + case, motors="real", **more)
+    rise, planner, knows, case, seconds = job
+    its = world(job)
+    how = told(knows, "feels", "looks", *([planner] if planner != "none" else []))
+    return simulate(0.4, its.pop("friction"), "go2", [], seconds, how=how, motors="real", sight=Sight(seed=100 + case, foot=0.06), **its, **more)
 
 
-def is_up(run, seconds, stairs=None, edge=EDGE):
-    return bool(run[-1, 0] > seconds - 0.1 and run[-1, 3] - height(run[-1, 1], 0, stairs, edge) > FELL * run[0, 3])
+def is_up(run, seconds, stairs=None):
+    return bool(run[-1, 0] > seconds - 0.1 and run[-1, 3] - height(run[-1, 1], 0, stairs) > FELL * run[0, 3])
 
 
 def jumped(job):
@@ -72,9 +79,8 @@ def carried(job):
 
 
 def climbed(job):
-    rise, _, _, case, of, seconds = job
     run = climb(job)
-    return dict(up=is_up(run, seconds, (rise, 0.3), round(EDGE + 0.3 * case / of, 4)), until=float(run[-1, 0]), weak=weak(run))
+    return dict(up=is_up(run, job[-1], world(job)["stairs"]), until=float(run[-1, 0]), weak=weak(run))
 
 
 def count(pool, run, name, jobs):
@@ -110,10 +116,14 @@ def loads(pool, cases=30):
     return rows
 
 
+PLANNERS = ("none", "exact", "tree", "nearest", "sparse", "grid", "route")
+
+
 def stairs(pool, cases=20):
-    rows = [dict(count(pool, climbed, f"{100 * rise:.0f} cm, planner: {planner}", [(rise, planner, False, case, cases, 18) for case in range(cases)]), rise=rise, planner=planner, knows=False)
-            for rise in (0.05, 0.1, 0.15, -0.05, -0.1) for planner in ("none", "exact", "tree", "nearest", "sparse", "grid", "route")]
-    rows += [dict(count(pool, climbed, f"{100 * rise:.0f} cm, without planner, knows its motors", [(rise, "none", True, case, cases, 18) for case in range(cases)]), rise=rise, planner="none", knows=True)
+    chosen = [name for name in PLANNERS if name in sys.argv] or PLANNERS
+    rows = [dict(count(pool, climbed, f"{100 * rise:.0f} cm, planner: {planner}", [(rise, planner, False, case, 18) for case in range(cases)]), rise=rise, planner=planner, knows=False)
+            for rise in (0.05, 0.1, 0.15, -0.05, -0.1) for planner in chosen]
+    rows += [dict(count(pool, climbed, f"{100 * rise:.0f} cm, without planner, knows its motors", [(rise, "none", True, case, 18) for case in range(cases)]), rise=rise, planner="none", knows=True)
              for rise in (0.05, 0.1, 0.15, -0.05, -0.1)]
     return rows
 

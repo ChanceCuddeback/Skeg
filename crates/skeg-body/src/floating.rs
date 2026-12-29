@@ -594,24 +594,9 @@ impl<S: Real, const N: usize> Floating<S, N> {
 
     /// What forces do in this state, worked out once for many of them.
     pub fn response(&self, state: &State<S, N>) -> FloatingResponse<S, N> {
-        let WholeMass {
-            base,
-            coupling,
-            joints,
-        } = self.mass(state);
-        let joints = Factors::of::<S>(&joints);
-        // How the joints would follow if only the base were pushed.
-        let mut follow = SMatrix::<S, N, 6>::zeros();
-        for i in 0..6 {
-            let column = joints.solve(&coupling.row(i).transpose());
-            follow.set_column(i, &column);
-        }
         FloatingResponse {
             rest: self.forces(state, &Whole::zeros()),
-            base: Factors::of::<S>(&(base - coupling * follow)),
-            coupling,
-            joints,
-            follow,
+            mass: self.mass(state).factors(),
         }
     }
 
@@ -1067,12 +1052,41 @@ fn follow<S: Real, T: Number<S>, const N: usize>(
 pub struct FloatingResponse<S, const N: usize> {
     /// What it takes to keep all speeds as they are.
     rest: Whole<S, N>,
+    mass: WholeFactors<S, N>,
+}
+
+/// A [`WholeMass`], to solve with.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WholeFactors<S, const N: usize> {
     /// How heavy the base is if the joints follow freely. (A Schur complement, or articulated inertia.)
     base: Factors<S, 6>,
     coupling: SMatrix<S, 6, N>,
     joints: Factors<S, N>,
     /// How the joints follow the base.
     follow: SMatrix<S, N, 6>,
+}
+
+impl<S: Real, const N: usize> WholeMass<S, N> {
+    pub(crate) fn factors(&self) -> WholeFactors<S, N> {
+        let Self {
+            base,
+            coupling,
+            joints,
+        } = self;
+        let joints = Factors::of::<S>(joints);
+        // How the joints would follow if only the base were pushed.
+        let mut follow = SMatrix::<S, N, 6>::zeros();
+        for i in 0..6 {
+            let column = joints.solve(&coupling.row(i).transpose());
+            follow.set_column(i, &column);
+        }
+        WholeFactors {
+            base: Factors::of::<S>(&(base - coupling * follow)),
+            coupling: *coupling,
+            joints,
+            follow,
+        }
+    }
 }
 
 impl<S: Real, const N: usize> FloatingResponse<S, N> {
@@ -1088,6 +1102,13 @@ impl<S: Real, const N: usize> FloatingResponse<S, N> {
 
     /// How much more it speeds up with these forces on top of others.
     pub fn more<T: Number<S>>(&self, forces: &Whole<T, N>) -> Whole<T, N> {
+        self.mass.solve(forces)
+    }
+}
+
+impl<S: Real, const N: usize> WholeFactors<S, N> {
+    /// How it speeds up with these forces.
+    pub(crate) fn solve<T: Number<S>>(&self, forces: &Whole<T, N>) -> Whole<T, N> {
         // The joints alone, as if the base were held.
         let alone = self.joints.solve(&forces.joints);
         let base = SVector::<T, 6>::from_fn(|i, _| {

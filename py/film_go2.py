@@ -18,8 +18,8 @@ import mujoco
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from mujoco_go2 import OUT, carry, climb, jump
-from mujoco_legs import EDGE, STAIRS, simulate
+from mujoco_go2 import OUT, carry, climb, jump, world
+from mujoco_legs import simulate
 
 LOOKS, FPS, W, H = sys.argv[1], 30, 1920, 1080
 BACK, INK, SOFT, FAINT, BLUE, ORANGE, AQUA, GRAY = "#191919", "#efefef", "#a6a6a6", "#4a4a4a", "#338ced", "#e76624", "#00a888", "#8a8a8a"
@@ -38,7 +38,7 @@ def rgba(color, alpha=1.0):
 class Stage:
     """The robot and what is around it, to look at only."""
 
-    def __init__(self, size, run, stairs=None, edge=EDGE, load=0, sky="#2a2c30"):
+    def __init__(self, size, run, stairs=None, load=0, sky="#2a2c30"):
         spec = mujoco.MjSpec.from_file(LOOKS)
         spec.visual.global_.offwidth, spec.visual.global_.offheight = size
         spec.visual.headlight.ambient, spec.visual.headlight.diffuse = [0.35] * 3, [0.35] * 3
@@ -51,9 +51,9 @@ class Stage:
         world.add_light(pos=[1, -3, 6], dir=[0.1, 0.45, -1], diffuse=[0.75] * 3, castshadow=True, type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL)
         if stairs:
             # They are 10 m wide in the simulation. Here, they end in front of the camera, so that one can see the steps.
-            rise, deep = stairs
-            low, near, far = min(0, STAIRS * rise) - 0.2, run[:, 2].min() - 0.55, run[:, 2].max() + 3
-            tops = [(edge - 5, edge, 0), *((edge + i * deep, edge + (i + 1) * deep, (i + 1) * rise) for i in range(STAIRS - 1)), (edge + (STAIRS - 1) * deep, edge + STAIRS * deep + 4, STAIRS * rise)]
+            low, near, far = min(0, stairs[-1][1]) - 0.2, run[:, 2].min() - 0.55, run[:, 2].max() + 3
+            begins = [since for since, _ in stairs] + [stairs[-1][0] + 5]
+            tops = [(begins[0] - 5, begins[0], 0), *((since, to, top) for (since, top), to in zip(stairs, begins[1:]))]
             for i, (since, to, top) in enumerate(tops):
                 shade = 0.40 if i % 2 else 0.33
                 world.add_geom(type=box, size=[(to - since) / 2, (far - near) / 2, (top - low) / 2], pos=[(to + since) / 2, (far + near) / 2, (top + low) / 2], rgba=[shade, shade + 0.01, shade + 0.03, 1])
@@ -182,8 +182,9 @@ def scenes():
         rows = {row["planner"]: row for row in read("stairs") if row["rise"] == 0.1 and not row["knows"]}
         cases = zip(rows["none"]["cases"], rows["exact"]["cases"])
         case = next(i for i, (plain, exact) in enumerate(cases) if plain["up"] and not exact["up"] and 9 < exact["until"] < 13)
-        runs = [climb((0.1, planner, False, case, 20, 18)) for planner in ("none", "exact")]
-        stages = [Stage(PANE, run, stairs=(0.1, 0.3), edge=round(EDGE + 0.3 * case / 20, 4)) for run in runs]
+        jobs = [(0.1, planner, False, case, 18) for planner in ("none", "exact")]
+        runs = [climb(job) for job in jobs]
+        stages = [Stage(PANE, run, stairs=world(job)["stairs"]) for job, run in zip(jobs, runs)]
         ends, speed = runs[1][-1, 0], 1.5
 
         def at(time):

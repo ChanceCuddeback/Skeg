@@ -785,8 +785,13 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
             *since += time.since_last;
             // At first, they may still touch the ground.
             if *since > memory.seconds * real(0.5) {
-                for (landed, touches) in memory.landed.iter_mut().zip(touching) {
-                    *landed |= touches;
+                let has_time = *since < memory.seconds;
+                for f in 0..F {
+                    // The toes may scrape over the edge of a stair on the way. If a foot is free again and there is still time, it goes on.
+                    let is_free = has_time
+                        && self.gait.groups[f] == memory.group
+                        && !(0..F).any(|other| self.is_together(f, other) && touching[other]);
+                    memory.landed[f] = touching[f] || memory.landed[f] && !is_free;
                 }
             }
         }

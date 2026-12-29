@@ -8,7 +8,15 @@ use ua_legs::{g1, sight::Watch};
 
 fn watch(feels: bool) -> Watch<29, 8> {
     let robot = g1::robot();
-    Watch::new(&robot, g1::feet(1.0), 0.0, &g1::eyes(), g1::map(), feels)
+    Watch::new(
+        &robot,
+        g1::feet(1.0),
+        0.0,
+        &g1::eyes(),
+        &g1::shape(),
+        g1::map(),
+        feels,
+    )
 }
 
 /// The robot looks to the left and stands somewhere.
@@ -72,6 +80,44 @@ fn points_end_up_where_the_robot_was_when_it_saw_them() {
     assert!(watch.listen("points 1 0.0 1.0").is_err() && watch.listen("ask x").is_err());
     // An eye that does not exist sees nothing.
     assert!(watch.listen("points 7 0.0 1.0 0.0 0.0").unwrap());
+}
+
+/// Its eyes see its own legs, and cameras see things in the air that are not there. Neither is ground.
+#[test]
+fn it_does_not_take_itself_for_ground() {
+    let state = turned();
+    let robot = g1::robot().cast();
+    let eye = g1::eyes()[0].cast().place(&robot, &state);
+    let knee = robot.point(&state, Some(3), &Vector3::new(0.0, 0.15, 0.0));
+    let ahead = state.pose.place + state.pose.turn * Vector3::x() * 0.8;
+    let sees = |places: &[Vector3<f32>]| {
+        let mut watch = watch(true);
+        watch.step(0.0, &state, &[false; 8]).unwrap();
+        let mut line = String::from("points 0 0.0");
+        for place in places {
+            let point = eye.turn.inverse() * (place - eye.place);
+            write!(line, " {} {} {}", point.x, point.y, point.z).unwrap();
+        }
+        // It needs the same twice to believe in it.
+        for _ in 0..2 {
+            assert!(watch.listen(&line).unwrap());
+        }
+        places
+            .iter()
+            .filter(|place| watch.map.height(&place.xy()).is_some())
+            .count()
+    };
+    let some = |place: Vector3<f32>, height: f32| {
+        [[0.0, 0.0], [0.05, 0.0], [0.0, 0.05], [0.05, 0.05]]
+            .map(|[x, y]| Vector3::new(place.x + x, place.y + y, height))
+    };
+    // Its shin, some ground next to it, and some in front of it.
+    let shin = [0.0, 0.01, 0.02, 0.03].map(|z| knee + Vector3::z() * z);
+    assert_eq!(sees(&shin), 0);
+    assert_eq!(sees(&some(ahead, 0.0)), 4);
+    // Half a metre above that, but alone.
+    assert_eq!(sees(&some(ahead, 0.5)[..1]), 0);
+    assert_eq!(sees(&some(ahead, 0.5)), 4);
 }
 
 #[test]

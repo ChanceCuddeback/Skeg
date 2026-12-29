@@ -10,14 +10,14 @@ use skeg::{
 };
 use skeg_body::{
     Aim, Base, Effort, Feel, Floating, Foot, Found, Gait, Guess, HeightMap, Inertial, Joint, Limb,
-    Limbs, Link, Look, Motor, Pose, Posture, Pull, Reach, Sense, Sought, State, Touch, Walk,
+    Limbs, Link, Look, Motor, Noise, Pose, Posture, Pull, Reach, Sense, Sought, State, Touch, Walk,
     Weights, Whole, WholeBody, Wish,
 };
 
 pub use crate::g1_links::PARTS;
 use crate::{
     eye::{Eye, Map},
-    g1_links::{LIMBS, PAIRS, PELVIS, ROTOR},
+    g1_links::{LIMBS, PAIRS, PELVIS, REST, ROTOR},
     jump::Jump,
     motors,
 };
@@ -130,14 +130,27 @@ pub fn control<S: Real>(friction: f64) -> Control<S> {
 /// How many pairs of limbs may be close to each other at the same time.
 pub const NEAR: usize = 16;
 
-/// Its shape, so that it does not hit itself. It keeps 5 mm between its parts.
-pub fn limbs<S: Real>() -> Limbs<S, { LIMBS.len() }, { PAIRS.len() }> {
-    let shapes = LIMBS.map(|(link, ends, radius)| Limb {
+fn limb<S: Real>((link, ends, radius): (Option<usize>, [[f64; 3]; 2], f64)) -> Limb<S> {
+    Limb {
         link,
         ends: ends.map(|end| Vector3::from(end).map(real)),
         radius: real(radius),
-    });
-    Limbs::new(shapes, PAIRS, real(0.005), real(20.0))
+    }
+}
+
+/// All of its parts, a bit larger than they are.
+pub fn shape<S: Real>() -> [Limb<S>; LIMBS.len() + REST.len()] {
+    core::array::from_fn(|i| {
+        limb(match i.checked_sub(LIMBS.len()) {
+            None => LIMBS[i],
+            Some(i) => REST[i],
+        })
+    })
+}
+
+/// Its shape, so that it does not hit itself. It keeps 5 mm between its parts.
+pub fn limbs<S: Real>() -> Limbs<S, { LIMBS.len() }, { PAIRS.len() }> {
+    Limbs::new(LIMBS.map(limb), PAIRS, real(0.005), real(20.0))
 }
 
 /// What its motors have to do, without hitting itself.
@@ -227,9 +240,9 @@ pub fn standing<S: Real>() -> State<S, JOINTS> {
     state
 }
 
-/// How it knows how it moves.
-pub fn sense<S: Real>() -> Sense<S, JOINTS, CORNERS> {
-    let inertial = Inertial {
+/// Its gyroscope and its accelerometer: cheap ones that expect some shaking.
+pub fn inertial<S: Real>() -> Inertial<S> {
+    Inertial {
         pose: Pose {
             place: Vector3::from(SENSOR).map(real),
             turn: UnitQuaternion::identity(),
@@ -238,17 +251,28 @@ pub fn sense<S: Real>() -> Sense<S, JOINTS, CORNERS> {
         acceleration_noise: real(2e-2),
         offset: real(0.02),
         drift: real(1e-4),
-    };
-    Sense::new(robot().cast(), feet(1.0), inertial, real(0.1))
+    }
+}
+
+/// How it knows how it moves.
+pub fn sense<S: Real>() -> Sense<S, JOINTS, CORNERS> {
+    Sense::new(robot().cast(), feet(1.0), inertial(), real(0.1))
 }
 
 /// How it knows which feet stand if they have no switches.
 pub fn touch<S: Real>() -> Touch<S, JOINTS, CORNERS, 24> {
-    let sensor = Pose {
-        place: Vector3::from(SENSOR).map(real),
-        turn: UnitQuaternion::identity(),
+    let noise = Noise {
+        speeds: real(0.05),
+        torques: real(1.0),
     };
-    Touch::new(robot().cast(), feet(1.0), sensor, real(40.0), real(0.008))
+    Touch::new(
+        robot().cast(),
+        feet(1.0),
+        inertial(),
+        noise,
+        real(40.0),
+        real(0.008),
+    )
 }
 
 /// Its lidar (a Livox MID-360, which hangs upside down in the head) and its depth camera (an Intel `RealSense` D435i, which looks down by 48°).

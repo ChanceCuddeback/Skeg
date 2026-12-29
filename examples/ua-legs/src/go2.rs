@@ -8,12 +8,12 @@ use skeg::{
     real::{Real, real},
 };
 use skeg_body::{
-    Floating, Foot, Gait, Inertial, Motor, Pose, Sense, State, Touch, Walk, Weights, Whole,
-    WholeBody,
+    Feel, Floating, Foot, Gait, Guess, Inertial, Limb, Motor, Noise, Pose, Sense, State, Touch,
+    Walk, Weights, Whole, WholeBody,
 };
 use skeg_urdf::Robot;
 
-use crate::{jump::Jump, motors};
+use crate::{eye::Eye, jump::Jump, motors};
 
 /// Three for each leg: a hip that moves sideways, a hip that swings, and a knee. First the two legs in front, and first the left ones.
 pub const JOINTS: usize = 12;
@@ -169,19 +169,100 @@ pub fn walk<S: Real>() -> Walk<S, JOINTS, FEET> {
     Walk::new(robot().cast(), feet(1.0), gait, &standing())
 }
 
-/// How it knows how it moves, from cheap sensors.
-pub fn sense<S: Real>() -> Sense<S, JOINTS, FEET> {
-    let inertial = Inertial {
+/// Its gyroscope and its accelerometer. We do not know how good they are, so it expects cheap ones and some shaking.
+pub fn inertial<S: Real>() -> Inertial<S> {
+    Inertial {
         pose: sensor(),
         turning_noise: real(2e-3),
         acceleration_noise: real(2e-2),
         offset: real(0.02),
         drift: real(1e-4),
-    };
-    Sense::new(robot().cast(), feet(1.0), inertial, real(0.05)).with_round_feet(real(RADIUS))
+    }
 }
 
-/// How it knows which feet stand if they have no switches.
+/// A lidar where Unitree has one, and a depth camera where they have one for pictures.
+///
+/// We only simulate one kind of each, see `py/mujoco_sight.py`, so these are not the ones of Unitree. The camera looks down by 46°, because the ground is what counts here.
+pub fn eyes() -> [Eye<f64>; 2] {
+    let robot = file();
+    let at = |name, turn, noise| {
+        let part = said(robot.part(name));
+        let own = UnitQuaternion::from_rotation_matrix(&part.turn);
+        Eye {
+            link: part.link,
+            pose: Pose {
+                place: part.place,
+                turn: own * turn,
+            },
+            noise,
+        }
+    };
+    [
+        at("radar", UnitQuaternion::identity(), [0.02, 0.0]),
+        at(
+            "front_camera",
+            UnitQuaternion::from_euler_angles(0.0, 0.8, 0.0),
+            [0.0, 0.005],
+        ),
+    ]
+}
+
+/// Its parts, a bit larger than they are, so that it does not take itself for ground: a trunk with the hips, and a thigh and a shin for each leg.
+pub fn shape<S: Real>() -> [Limb<S>; 1 + 2 * FEET] {
+    let (robot, feet) = (robot(), feet::<f64>(1.0));
+    let line = |link, ends: [Vector3<f64>; 2], radius| Limb {
+        link,
+        ends: ends.map(|end| end.map(real)),
+        radius: real(radius),
+    };
+    core::array::from_fn(|i| {
+        if i == 0 {
+            let far = Vector3::new(0.25, 0.0, 0.0);
+            return line(None, [-far, far], 0.11);
+        }
+        let (leg, is_shin) = ((i - 1) / 2, (i - 1) % 2 == 1);
+        let end = if is_shin {
+            feet[leg].at
+        } else {
+            robot.tree().links()[3 * leg + 2].place
+        };
+        line(
+            Some(3 * leg + 1 + usize::from(is_shin)),
+            [Vector3::zeros(), end],
+            if is_shin { 0.03 } else { 0.05 },
+        )
+    })
+}
+
+/// How it feels what the ground is like. At first, it believes that it is as slippery as that, and it never believes in more.
+pub fn feel<S: Real>(friction: f64) -> Feel<S, JOINTS, FEET> {
+    let guess = Guess {
+        friction: real(friction),
+        slip: real(0.1),
+        noise: real(3e-3),
+        steep: real(0.1),
+        bends: real(0.1),
+    };
+    Feel::new(robot().cast(), feet(1.0), guess).with_round_feet(real(RADIUS))
+}
+
+/// How it knows how it moves, from cheap sensors.
+pub fn sense<S: Real>() -> Sense<S, JOINTS, FEET> {
+    Sense::new(robot().cast(), feet(1.0), inertial(), real(0.05)).with_round_feet(real(RADIUS))
+}
+
+/// How it knows which feet stand from its motors alone. A real one also has a sensor in each foot.
 pub fn touch<S: Real>() -> Touch<S, JOINTS, FEET, 12> {
-    Touch::new(robot().cast(), feet(1.0), sensor(), real(8.0), real(0.005))
+    let noise = Noise {
+        speeds: real(0.05),
+        torques: real(0.3),
+    };
+    Touch::new(
+        robot().cast(),
+        feet(1.0),
+        inertial(),
+        noise,
+        real(8.0),
+        real(0.005),
+    )
 }

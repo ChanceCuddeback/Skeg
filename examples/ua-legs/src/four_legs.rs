@@ -6,8 +6,8 @@ use skeg::{
     real::{Real, real},
 };
 use skeg_body::{
-    Aim, Base, Feel, Floating, Foot, Gait, Guess, HeightMap, Inertial, Joint, Link, Look, Motor,
-    Pose, Sense, State, Step, Touch, Walk, Weights, Whole, WholeBody, Wish,
+    Aim, Base, Feel, Floating, Foot, Gait, Guess, HeightMap, Inertial, Joint, Limb, Link, Look,
+    Motor, Noise, Pose, Sense, State, Step, Touch, Walk, Weights, Whole, WholeBody, Wish,
 };
 
 use crate::{
@@ -84,6 +84,23 @@ pub fn feet<S: Real>(friction: f64) -> [Foot<S>; FEET] {
         at: Vector3::new(real(THIGH), S::zero(), S::zero()),
         friction: real(friction),
         strongest: real(120.0),
+    })
+}
+
+/// Its parts, a bit larger than they are: a trunk, and a thigh and a shin for each leg.
+pub fn shape<S: Real>() -> [Limb<S>; 1 + 2 * FEET] {
+    let line = |link, ends: [[f64; 3]; 2], radius| Limb {
+        link,
+        ends: ends.map(|end| Vector3::from(end).map(real)),
+        radius: real(radius),
+    };
+    core::array::from_fn(|i| match i {
+        0 => line(None, [[-0.17, 0.0, 0.0], [0.17, 0.0, 0.0]], 0.08),
+        _ => line(
+            Some(3 * ((i - 1) / 2) + 1 + (i - 1) % 2),
+            [[0.0; 3], [THIGH, 0.0, 0.0]],
+            0.02,
+        ),
     })
 }
 
@@ -218,9 +235,9 @@ pub fn story<S: Real>(time: S, state: &State<S, JOINTS>) -> Aim<S, JOINTS, FEET>
     aim
 }
 
-/// How it knows how it moves: from cheap sensors in the middle of its body, that expect some shaking.
-pub fn sense<S: Real>() -> Sense<S, JOINTS, FEET> {
-    let inertial = Inertial {
+/// Its gyroscope and its accelerometer: cheap ones that expect some shaking.
+pub fn inertial<S: Real>() -> Inertial<S> {
+    Inertial {
         pose: Pose {
             place: Vector3::new(real(0.02), S::zero(), real(0.03)),
             turn: UnitQuaternion::identity(),
@@ -229,17 +246,28 @@ pub fn sense<S: Real>() -> Sense<S, JOINTS, FEET> {
         acceleration_noise: real(2e-2),
         offset: real(0.02),
         drift: real(1e-4),
-    };
-    Sense::new(robot().cast(), feet(1.0), inertial, real(0.05)).with_round_feet(real(0.02))
+    }
+}
+
+/// How it knows how it moves: from cheap sensors in the middle of its body, that expect some shaking.
+pub fn sense<S: Real>() -> Sense<S, JOINTS, FEET> {
+    Sense::new(robot().cast(), feet(1.0), inertial(), real(0.05)).with_round_feet(real(0.02))
 }
 
 /// How it knows which feet stand if they have no switches.
 pub fn touch<S: Real>() -> Touch<S, JOINTS, FEET, 12> {
-    let sensor = Pose {
-        place: Vector3::new(real(0.02), S::zero(), real(0.03)),
-        turn: UnitQuaternion::identity(),
+    let noise = Noise {
+        speeds: real(0.05),
+        torques: real(0.3),
     };
-    Touch::new(robot().cast(), feet(1.0), sensor, real(8.0), real(0.005))
+    Touch::new(
+        robot().cast(),
+        feet(1.0),
+        inertial(),
+        noise,
+        real(8.0),
+        real(0.005),
+    )
 }
 
 /// A lidar and a depth camera like those of the [humanoid](crate::g1::eyes), at the front of its trunk. As made up as the robot is.

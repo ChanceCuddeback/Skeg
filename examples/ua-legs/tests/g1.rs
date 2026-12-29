@@ -4,7 +4,7 @@ use skeg::{
     Controller, Elapsed,
     nalgebra::{Quaternion, SVector, UnitQuaternion, Vector2, Vector3},
 };
-use skeg_body::{Aim, Pose, Seen, State, Walk, Whole, Wish};
+use skeg_body::{Aim, Pose, Seen, State, Walk, WalkState, Whole, Wish};
 use ua_legs::g1::{CORNERS, JOINTS, feet, limbs, robot, standing, walk};
 
 fn numbers(text: &str, name: &str) -> Vec<f64> {
@@ -77,7 +77,7 @@ fn it_stands_on_all_corners_of_its_feet() {
     assert!(center.x > places[0].x + 0.04 && center.x < places[2].x - 0.04);
 }
 
-/// `MuJoCo` made it hard: a delay, 2 kg that nobody told it about, plates on the ground, friction in the joints, and four shoves of 150 N. And it only has its own sensors. (`py/mujoco_legs.py`)
+/// `MuJoCo` made it hard: a delay, 2 kg that nobody told it about, plates on the ground, friction in the joints, and four shoves of 150 N. And it only has its own sensors, but none in its feet. (`py/mujoco_legs.py`)
 #[test]
 fn it_walks_in_mujoco() {
     let text = include_str!("reference/walk.txt");
@@ -138,6 +138,52 @@ fn it_hurries_if_it_has_to() {
     assert!(slow.since.is_some() && fast.since.is_some());
     assert!((slow.seconds - usual).abs() < 1e-9);
     assert!(fast.seconds < 0.75 * usual && fast.seconds >= fast.since.unwrap());
+}
+
+/// Its toes scrape over the edge of a stair on the way. If the foot is free again, it goes on, and if it stays there, it has landed.
+#[test]
+fn a_foot_that_scrapes_goes_on() {
+    // It moves so fast that it has to step at once.
+    let mut state = standing::<f64>();
+    state.speeds.moving.x = 0.4;
+    // Whether both feet stand at each of these times, as parts of the step, if the one in the air touches something between two others.
+    let stands = |from: f64, to: f64, at: [f64; 3]| {
+        let (mut walk, mut seen) = (
+            walk::<f64>(),
+            Seen {
+                state,
+                touching: [true; CORNERS],
+                wish: Wish {
+                    moving: Vector2::new(0.3, 0.0),
+                    turning: 0.0,
+                },
+            },
+        );
+        walk.step(&seen, Elapsed::seconds(0.0)).unwrap();
+        let WalkState { landed, .. } = walk.state();
+        let mut found = [None; 3];
+        while let WalkState {
+            since: Some(since),
+            seconds,
+            landed: now,
+            ..
+        } = walk.state()
+            && since < 0.98 * seconds
+        {
+            let part = since / seconds;
+            for (found, at) in found.iter_mut().zip(at) {
+                if found.is_none() && part >= at {
+                    *found = Some(now == [true; CORNERS]);
+                }
+            }
+            seen.touching = landed.map(|stands| stands || (from..to).contains(&part));
+            walk.step(&seen, Elapsed::seconds(0.002)).unwrap();
+        }
+        found.map(Option::unwrap)
+    };
+    assert_eq!(stands(0.0, 0.3, [0.2, 0.6, 0.9]), [false; 3]);
+    assert_eq!(stands(0.6, 0.7, [0.5, 0.65, 0.8]), [false, true, false]);
+    assert_eq!(stands(0.6, 1.0, [0.5, 0.65, 0.95]), [false, true, true]);
 }
 
 /// A leg that reaches far to the side cannot be as high.
