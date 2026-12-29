@@ -18,7 +18,8 @@
 //!
 //! - **Limits.** While the output is at its limit, the integral stops growing in that direction.
 //!   Otherwise it would build up while a motor already does all it can, and the motor would then
-//!   overshoot for just as long. (This is known as anti-windup.)
+//!   overshoot for just as long. (This is known as anti-windup.) It also never grows beyond what the
+//!   output can be, so that the other parts cannot hide how much it has built up.
 //! - **Jumps of the target.** The derivative looks at the measurement only, so a new target does not
 //!   kick the actuator.
 //! - **New gains while it runs.** The output does not jump because of the integral, see
@@ -190,10 +191,15 @@ impl<T: FloatCore> Controller for Pid<T> {
         // It may always shrink, but it must not push further into a limit.
         let stuck =
             (wanted > self.high && growth > T::zero()) || (wanted < self.low && growth < T::zero());
+        // Nor may it grow beyond what the output can be, or another part could hide how much has built up. It is not
+        // pulled back if it is out there already, which would be a jump.
+        let last = self.state.integral;
         let integral = if stuck {
-            self.state.integral
+            last
+        } else if growth > T::zero() {
+            (last + growth).min(self.high.max(last))
         } else {
-            self.state.integral + growth
+            (last + growth).max(self.low.min(last))
         };
         let output = (others + integral).max(self.low).min(self.high);
         if !(output.is_finite() && integral.is_finite() && derivative.is_finite()) {
