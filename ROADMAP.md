@@ -57,11 +57,6 @@ little to be safe.
   usual plan after 2 steps, and by its docs a state that no input can save then gives `Stuck`. There is a test for
   the reading now, and the docs name a single reading. But a `LinearMpc` with limits on its outputs still has no
   price unless you set one. Without one, it says `OutOfTime` where an `ExactMpc` says `Stuck`.
-- **A `SafetyFilter` does not know how much time has passed.** Its model has one fixed step, and `Guarded::step`
-  gives the time to the controller only. If a step comes late, more room is gone than the filter counted with.
-  With the usual share of 0.1, a cart whose commands lasted twice as long as the model says got 1 mm beyond its
-  wall, and 17 mm with ten times. With a share of 1, it was 20 mm and 185 mm. `with_margin` is for what the model
-  does not know, and helps here as well: with 0.01, the wall was kept in all of these, for 10 cm of room.
 - **Alone, a `NoiseLearner` is fooled by a sensor that freezes.** A value that never changes looks like a sensor
   without noise. With two thermometers that scatter by 0.2 and 5 degrees, the better one froze. Its learned noise
   and that of the motion went to 0, the filter claimed an uncertainty of 0, and the estimate stayed at the frozen
@@ -84,23 +79,20 @@ little to be safe.
   The first plan starts from inputs of 0, and with those the pendulum falls. `suggest` helps: with the inputs of a
   simple feedback, both hold it. But only if the next step says that no time has passed. Otherwise the plan is
   moved on by that time first, and without its first input it lets the pendulum fall as well. The docs of
-  `suggest` do not say for which moment its inputs are, and the example of `Ilqr` gives its first step a time.
+  `suggest` say so now, with a test.
 
 **What we add**
 
 - A planner that does not let one reading replace a good plan. For example, it also tries the plan from before
   the last reading, or one that you name, and keeps the cheaper one, for the price of one more pass. And how far a
   state is from where the last plan expected it, in the answer, so that the caller can refuse a reading.
-- A first plan that can come from a `Policy`, such as the LQR that holds the target. And docs for `suggest` that
-  say for which moment its inputs are, or a `suggest` after which the next step does not move the plan on.
+- A first plan that can come from a `Policy`, such as the LQR that holds the target.
 - An example for `learn` with a `Health` behind it, which stops using a sensor that is called quiet. And a gate in
   the docs and the example, or far readings count so little that it does not need one.
 
 - The check of `design::lqr` in `skeg_lab_optimal::lqr` as well.
 - A decision: should limits on the outputs of a `LinearMpc` have a price unless you say otherwise, or should
   `with_outputs` ask for one? Its own docs say that hardware needs it.
-- Docs for `SafetyFilter` that say what a late step costs, and that `with_margin` is for that as well. Whether
-  the filter should get the time that has passed is a question for step 6.
 - A way to tell a `Pid` the command that was applied, so that it takes over without a jump (tracking, or bumpless
   transfer), and a feedforward input.
 - A `try_` variant that returns an error for each of these constructors and setters. The ones that panic stay, and
@@ -115,8 +107,6 @@ little to be safe.
 - Every `try_` variant has a test with NaN, infinity and numbers out of range, and none panics.
 - After one reading of 1000 m, a `LinearMpc` as the first example of its docs builds it is back to its usual plan
   within a few steps, and the cart stays within its limits. The same test runs for every planner.
-- A test holds each command for twice and for ten times the step of the model of a `SafetyFilter`, and the wall is
-  kept with the margin that the docs name.
 - The example of `learn` goes on with a sensor that freezes, and its estimate stays within what the filter claims.
 - With one reading in 200 far off, the squared error is at most twice what the filter claims, as the example is
   written.

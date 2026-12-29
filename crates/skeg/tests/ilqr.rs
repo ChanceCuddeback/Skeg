@@ -868,3 +868,54 @@ fn a_plan_can_come_from_a_computer() {
     assert!(new(DT, SMatrix::repeat(f32::NAN), *plan.end()).is_none());
     assert!(new(DT, *plan.inputs(), SVector::repeat(f32::INFINITY)).is_none());
 }
+
+/// The docs of `suggest` say that its first input is for the state that comes next, without any time in between.
+#[test]
+fn a_suggested_plan_is_for_a_state_without_time_in_between() {
+    /// A pendulum with a motor of 5. Upright is 0 rad.
+    #[derive(Clone, Copy)]
+    struct Pendulum;
+
+    impl<S: Real> Task<S, 2, 1> for Pendulum {
+        fn next<T: Number<S>>(&self, x: &Vector2<T>, u: &Vector1<T>) -> Vector2<T> {
+            let c = T::constant;
+            let speed = x[1] + (x[0].sin() * c(9.81) + u[0]) * c(0.05);
+            Vector2::new(x[0] + speed * c(0.05), speed)
+        }
+        fn cost<T: Number<S>>(&self, _: usize, x: &Vector2<T>, u: &Vector1<T>) -> T {
+            T::one() - x[0].cos() + (x[1].squared() + u[0].squared()) * T::constant(0.01)
+        }
+        fn final_cost<T: Number<S>>(&self, x: &Vector2<T>) -> T {
+            (T::one() - x[0].cos()) * T::constant(50.0) + x[1].squared() * T::constant(5.0)
+        }
+        fn allowed(&self) -> impl Set<S, 1> {
+            Range::within(real(5.0))
+        }
+    }
+
+    let step = |x: &Vector2<f32>, u: f32| Task::<f32, 2, 1>::next(&Pendulum, x, &Vector1::new(u));
+    let start = Vector2::new(0.3_f32, 0.0);
+    // What a simple feedback does from there: straight back.
+    let mut x = start;
+    let straight = SMatrix::<f32, 1, 50>::from_fn(|_, _| {
+        let u = (-20.0 * x[0] - 4.0 * x[1]).clamp(-5.0, 5.0);
+        x = step(&x, u);
+        u
+    });
+    // The largest angle on the way, if the first step comes after so much time.
+    let furthest = |first: f32| {
+        let mut control = Ilqr::<f32, _, 2, 1, 50>::new(Pendulum, 0.05);
+        control.suggest(straight);
+        let (mut x, mut furthest) = (start, 0.0_f32);
+        for n in 0..100 {
+            let time = Elapsed::seconds(if n == 0 { first } else { 0.05 });
+            let decision = control.step(&x, time).unwrap();
+            x = step(&x, decision.input[0]);
+            furthest = furthest.max(x[0].abs());
+        }
+        furthest
+    };
+    assert!(furthest(0.0) < 0.31, "{}", furthest(0.0));
+    // Moved on by one step, the same inputs let it fall, and it comes up on the other side.
+    assert!(furthest(0.05) > 3.0, "{}", furthest(0.05));
+}
