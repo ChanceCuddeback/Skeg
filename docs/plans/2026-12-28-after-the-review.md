@@ -126,6 +126,10 @@ In this order. Each point is in step 1 of the roadmap unless it says otherwise.
 
 ## What nobody has looked at
 
+- **Pull request #56,** "Hands, postures, and plans for the whole body", was merged after the review, once it was up to
+  date with `dev` and green. Nobody of the review read it. It lets `Ilqr` and `Mpc` take any state that is a `Space`,
+  such as an orientation. So check "Longer term" in the roadmap against it: "Orientations in `Mpc` and `Mhe`" may be
+  done in part.
 - `Ilqr::with_bends`, `Combine::Elites`, `Careful`, `Rest`, cones, `correct_about` and `correct_only`.
 - `Switch` and `Funnel` were read, not tried.
 - The lab crates, apart from what `skeg` is compared with.
