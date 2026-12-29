@@ -329,7 +329,8 @@ and simulations never notice.
 
 ## Where the numbers come from
 
-From the maker, or from a URDF file. If each joint there has the axis `0 0 1`, the numbers mean the same here. `Tree::new` refuses what cannot be, such as an inertia that
+From the maker, or from a URDF file. [`skeg-urdf`](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg-urdf) reads one on a computer, and can write the links as Rust code for a chip. If you
+copy them by hand: if each joint there has the axis `0 0 1`, the numbers mean the same here. `Tree::new` refuses what cannot be, such as an inertia that
 no body has.
 
 Look out for `Link::rotor`, the inertia of the motor behind its gears. Makers seldom publish it, and for a light wrist it is most of what there is.
