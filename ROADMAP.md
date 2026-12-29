@@ -37,23 +37,8 @@ Clock cycles have been counted on an emulated Cortex-M4F. **Nothing has run on r
 
 ## Step 1: do what the docs say
 
-**Problem.** A review found places where the code does less than its docs promise, or where the docs promise too
-little to be safe.
-
-- **A first plan can go the long way.** A pendulum that starts 0.3 rad from upright, with a motor that could push
-  it straight back, falls and comes up on the other side, with an `Mpc` and with an `Ilqr`. From 0.02 rad as well.
-  The first plan starts from inputs of 0, and with those the pendulum falls. `suggest` helps: with the inputs of a
-  simple feedback, both hold it. But only if the next step says that no time has passed. Otherwise the plan is
-  moved on by that time first, and without its first input it lets the pendulum fall as well. The docs of
-  `suggest` say so now, with a test.
-
-**What we add**
-
-- A first plan that can come from a `Policy`, such as the LQR that holds the target.
-
-**Done when**
-
-- From 0.3 rad, it comes back the short way.
+Done. [The plan after the review](docs/plans/2026-12-28-after-the-review.md) says what was found, and what nobody has
+looked at.
 
 ## Step 2: evidence without hardware
 

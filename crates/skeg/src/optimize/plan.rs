@@ -343,3 +343,31 @@ where
         Some(command)
     }
 }
+
+/// What a policy would do from a state on, step by step, as far as that is allowed. `None` if it has no answer on the way.
+pub(super) fn inputs_of<S: Real, L, const M: usize, const H: usize>(
+    policy: &L,
+    from: &L::State,
+    step: S,
+    allowed: &impl Set<S, M>,
+    next: impl Fn(usize, &L::State, &SVector<S, M>) -> L::State,
+) -> Option<SMatrix<S, M, H>>
+where
+    L: Policy<Scalar = S, Command = SVector<S, M>>,
+    L::State: Copy,
+{
+    let mut inputs = SMatrix::<S, M, H>::zeros();
+    let mut state = *from;
+    for k in 0..H {
+        // A hair more than the start of the step. If rounding made it less, a plan would say what to do in the step before.
+        let age = step * real::<S>(k as f64) * (S::one() + S::epsilon() * real(4.0));
+        let mut input = policy.command(&state, age)?;
+        if !all_finite(&input) {
+            return None;
+        }
+        allowed.project(&mut input);
+        inputs.set_column(k, &input);
+        state = next(k, &state, &input);
+    }
+    Some(inputs)
+}
