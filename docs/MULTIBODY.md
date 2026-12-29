@@ -209,7 +209,7 @@ What went wrong on the way to that jump:
 
 What was wrong on slopes was simple: the lower foot came down too late, because it expected the ground at the height of the other one.
 
-What is still open: loose snow, stairs of 10 cm, and how much the height drifts that `Sense` believes in, up to 16 cm in 18 s on a slope of 5°.
+What is still open: loose snow, stairs of 10 cm (see [where to step](FOOTHOLDS.md)), and how much the height drifts that `Sense` believes in, up to 16 cm in 18 s on a slope of 5°.
 
 ## Then: a robot with four legs that you can buy
 
@@ -224,7 +224,8 @@ What is still open: loose snow, stairs of 10 cm, and how much the height drifts 
 
 - **Part 4,** slopes from formulas instead of numbers that carry them. It would make plans several times faster. The slopes that there are now make it easy to test.
 - **Plans that decide themselves** when feet touch the ground.
-- **Stairs and stones:** the plan has to choose a stair for each of the next feet and stay with it. `HeightMap::safe` knows where one can stand, but a foot that decides at the last moment brings the robot out of balance.
+- **Stairs and stones:** a plan now chooses a stair for each of the next feet ([how, and which of six ways](FOOTHOLDS.md)). With its own eyes, the humanoid walks on stairs of 5 cm more often than not, and rarely on those of 10 cm. The next step
+  there is a plan that knows that legs have mass.
 - **Feeling the ground with two legs.** `Touch` is good enough for four legs, but a humanoid on rough ground falls more often than not with it. It could learn from how fast a foot moves, and not only
   from forces.
 - **Fewer numbers for a flat foot.** Four corners have 12 numbers, but only 6 of them matter. That would help the most with the time of a humanoid.

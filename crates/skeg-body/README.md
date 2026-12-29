@@ -193,37 +193,36 @@ hardest ones, see [what came of it](https://github.com/ChanceCuddeback/Skeg/blob
 ### Slopes, ice and snow
 
 Without help, `Walk` expects level and firm ground, and `WholeBody` believes the friction that you tell it. `Feel` and `HeightMap` tell them more. How often robots are still up after they walked ahead, to the side
-and round a curve with their own sensors only, of 8 (`python py/mujoco_legs.py --terrain`, with `--how feels` and `--how feels+looks`). In snow, they walk for 4 s. All of them assume a friction of 0.4 at first:
+and round a curve with their own sensors only, of 8 (`python py/mujoco_legs.py --terrain`, with `--how feels`, `--how feels+looks` and `--how feels+looks+exact`). In snow, they walk for 4 s. All of them assume a friction of 0.4 at first:
 
-| | humanoid | with `Feel` | with `Feel` and eyes | four legs | with `Feel` and eyes |
-|---|---|---|---|---|---|
-| level | 8 | 8 | 8 | 8 | 8 |
-| 5° up | 8 | 8 | 8 | 8 | 8 |
-| 5° down | 8 | 8 | 8 | 8 | 8 |
-| 8° up | 0 | 8 | 7 | 8 | 8 |
-| 8° down | 7 | 8 | 7 | 8 | 8 |
-| 10° up | 0 | 8 | 7 | 8 | 8 |
-| 10° down | 0 | 8 | 7 | 8 | 8 |
-| 15° up | 0 | 5 | 4 | 6 | 8 |
-| 15° down | 0 | 2 | 0 | 0 | 1 |
-| stairs of 5 cm, up | 1 | 4 | 1 | 4 | 2 |
-| stairs of 5 cm, down | 1 | 1 | 5 | 7 | 7 |
-| stairs of 10 cm, up | 0 | 0 | 0 | 6 | 5 |
-| stairs of 10 cm, down | 0 | 0 | 0 | 0 | 0 |
-| friction of 0.3 | 8 | 8 | 7 | 8 | 8 |
-| friction of 0.2 | 0 | 8 | 7 | 6 | 8 |
-| friction of 0.15 | 0 | 8 | 7 | 1 | 8 |
-| friction of 0.1 | 0 | 5 | 6 | 1 | 8 |
-| snow, 1 cm | 7 | 6 | 7 | 8 | 8 |
-| snow, 2 cm | 2 | 1 | 3 | 8 | 8 |
-| snow, 3 cm | 0 | 2 | 0 | 8 | 8 |
-| snow, 4 cm | 0 | 1 | 0 | 8 | 8 |
-| packed snow (friction of 0.2, 1 cm) | 7 | 8 | 7 | 8 | 8 |
-| **all, of 176** | 57 | 115 | 106 | 135 | 151 |
+| | humanoid | with `Feel` | with `Feel` and eyes | and with a planner | four legs | with `Feel` and eyes |
+|---|---|---|---|---|---|---|
+| level | 8 | 8 | 8 | 8 | 8 | 8 |
+| 5° up | 8 | 8 | 8 | 8 | 8 | 8 |
+| 5° down | 8 | 8 | 8 | 8 | 8 | 8 |
+| 8° up | 0 | 8 | 7 | 8 | 8 | 8 |
+| 8° down | 7 | 8 | 7 | 8 | 8 | 8 |
+| 10° up | 0 | 8 | 7 | 8 | 8 | 8 |
+| 10° down | 0 | 8 | 7 | 8 | 8 | 8 |
+| 15° up | 0 | 5 | 4 | 6 | 6 | 8 |
+| 15° down | 0 | 2 | 0 | 7 | 0 | 1 |
+| stairs of 5 cm, up | 1 | 4 | 1 | 3 | 4 | 2 |
+| stairs of 5 cm, down | 1 | 1 | 5 | 5 | 7 | 7 |
+| stairs of 10 cm, up | 0 | 0 | 0 | 0 | 6 | 5 |
+| stairs of 10 cm, down | 0 | 0 | 0 | 0 | 0 | 0 |
+| friction of 0.3 | 8 | 8 | 7 | 8 | 8 | 8 |
+| friction of 0.2 | 0 | 8 | 7 | 8 | 6 | 8 |
+| friction of 0.15 | 0 | 8 | 7 | 8 | 1 | 8 |
+| friction of 0.1 | 0 | 5 | 6 | 7 | 1 | 8 |
+| snow, 1 cm | 7 | 6 | 7 | 6 | 8 | 8 |
+| snow, 2 cm | 2 | 1 | 3 | 0 | 8 | 8 |
+| snow, 3 cm | 0 | 2 | 0 | 0 | 8 | 8 |
+| snow, 4 cm | 0 | 1 | 0 | 0 | 8 | 8 |
+| packed snow (friction of 0.2, 1 cm) | 7 | 8 | 7 | 8 | 8 | 8 |
+| **all, of 176** | 57 | 115 | 106 | 122 | 135 | 151 |
 
-- **Begin with `Feel`.** For the humanoid, it does the most, and eyes on top of that only help on low stairs that go down. On ice and slopes, they make it slightly worse.
-- **Loose snow and stairs are not solved.** The humanoid stumbles in snow of 2 cm and more, and on stairs its feet land on edges. Moving each foot to the closest safe place at the last moment did not help. That has to
-  be part of the plan.
+- **Begin with `Feel`.** For the humanoid, it does the most. Eyes on top of that only help with a planner that [chooses where to step](../../docs/FOOTHOLDS.md): then, it is better on steep slopes and low stairs, but worse in snow.
+- **Loose snow and stairs of 10 cm are not solved.** The humanoid stumbles in snow of 2 cm and more. On stairs of 10 cm, it gets up a few steps with a planner, but falls before it has gone sideways and round the curve.
 - **It costs a bit on rough ground.** With plates of 2 cm, a load that it does not know, a delay, and shoves of 150 and 210 N, the humanoid survives 36 of 36 without, 34 with `Feel`, and 32 with eyes, too.
 
 Snow is a simple model there: columns of 5 cm that go down if something presses on them, and stay there. The number says how deep with 32 kPa, as below a humanoid on one foot. Nobody compared it
@@ -261,6 +260,11 @@ It helps the humanoid a bit after very hard shoves, because later steps make up 
 | four legs, `MuJoCo`, 240 and 270 N, of 30 | 20 | 20 |
 
 Limits for friction in the plan did not help, so there are none.
+
+### Stairs, gaps and stones
+
+`Walk::step_by` asks a `Planner` where to step, so that each foot lands on one flat piece of ground. The planner also chooses how long the step takes, and how to push with flat feet meanwhile. `Pieces` finds those
+pieces in a `HeightMap`. There are six planners to choose from, and `Exact` is the one to begin with. It is for humanoids so far, because four legs do better without a planner on their way down: [how they compare, what works, and what does not](../../docs/FOOTHOLDS.md).
 
 ### Feeling slopes, ice and snow
 
@@ -386,7 +390,7 @@ The longer times are for a program with both robots, because the compiler then s
 - **No friction.** It is in the joints of every real robot, and often the largest error.
 - **`Follow` knows no limits** of positions, speeds or torques. For those, there is `skeg::safety`. `WholeBody` knows positions and torques.
 - **It cannot run or climb.** `Walk` always has some feet on the ground, and it expects that this is about level and firm, unless a `Terrain` says something else. Without one,
-  plates of 2 cm and slopes of 5° are fine, but the humanoid falls on 10°. In loose snow, it falls anyway. It does not look for good places to step on, so it falls on stairs of 10 cm.
+  plates of 2 cm and slopes of 5° are fine, but the humanoid falls on 10°. In loose snow, it falls anyway. On stairs, use `Walk::step_by` with a planner.
 - **`Walk` keeps still what does not walk.** Arms help with the balance, but only because `WholeBody` finds that this is best at the moment. Nothing plans ahead with them.
 - **`Feel` does not see ice before it steps on it.** While a robot stands still, its feet do not push sideways, so they feel nothing. It needs to know the pushes to about 2 % of the load. In the simulation,
   `Touch` does. With gears that rub, it may not, and then force sensors in the feet are better.

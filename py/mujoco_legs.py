@@ -14,7 +14,8 @@ Writes runs to `examples/ua-legs/tests/reference`: it stands (`stand.txt`), it w
 counts how many shoves it survives. For the robot with four legs, that takes a few minutes, and for the humanoid half an hour. `--table humanoid` counts only those, and `--table go2` only the Go2.
 With `--terrain`, nobody pushes, but it walks on slopes, on slippery ground and in snow. `--terrain humanoid --assume 0.2` does that for the humanoid only, and tells its controller that friction.
 With `--how`, it has more than that, and you can put these together with a `+`: `knows` (somebody tells it the slope), `feels` (its feet feel how steep, how slippery and how soft the ground is, and the friction
-is only what it believes at first), `looks` (it has eyes, and a map of the ground), `plans` (it plans three steps ahead). So a robot with everything that it can find out alone is `--how feels+looks`.
+is only what it believes at first), `looks` (it has eyes, and a map of the ground), `plans` (it plans three steps ahead), and `exact`, `tree`, `nearest`, `sparse`, `route` or `grid` (that planner chooses
+where to step on stairs, see `docs/FOOTHOLDS.md`). So a robot with everything that it can find out alone is `--how feels+looks`.
 
 With `--motors real`, the motors get weaker the faster they turn. That is for `--table` and `--terrain`. Of the runs that it writes down, those of the Go2 always have real ones, and the others never.
 
@@ -278,7 +279,8 @@ def table(which=""):
 def stays_up(job):
     what, believed, seconds, more = job
     more = dict(more)
-    alone = more.pop("alone", HOW).replace("knows", f"knows:{more.get('slope', 0)}")
+    told = "/".join(map(str, (*more["stairs"], more.get("edge", EDGE)))) if "stairs" in more else more.get("slope", 0)
+    alone = more.pop("alone", HOW).replace("knows", f"knows:{told}")
     if "looks" in alone or "sees" in alone:
         from mujoco_sight import Sight
         more["sight"] = Sight(seed=more["seed"], foot=0.1 if what == "walk" else 0.06)
