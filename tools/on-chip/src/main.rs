@@ -24,7 +24,7 @@ use skeg::{
     sim::rk4,
 };
 
-use skeg_body::{Aim, Effort, Felt, Floating, Follow, Joints, Pose, Seen, Sense, State, Strained, Terrain, Touch, Tree, Walk, Wanted, Whole, WholeBody, Wish};
+use skeg_body::{Aim, Effort, Feel, Felt, Floating, Follow, Joints, Pose, Seen, Sense, State, Strained, Terrain, Touch, Tree, Trodden, Walk, Wanted, Whole, WholeBody, Wish};
 use skeg_ur::{Ur, ur5e};
 
 #[path = "../../../crates/skeg/examples/cart_pole/model.rs"]
@@ -950,6 +950,28 @@ extern "C" fn legs_touch(steps: u32, _: u32) {
     touch_with(steps, four_legs::touch(), &four_legs::standing());
 }
 
+/// It feels the ground with all feet.
+#[unsafe(no_mangle)]
+extern "C" fn legs_feel(steps: u32, _: u32) {
+    feel_with(steps, four_legs::feel(0.4), &four_legs::standing(), false);
+}
+
+/// `Walk` asks for the ground at one place. It does that once for each foot, and twice in a step.
+#[unsafe(no_mangle)]
+extern "C" fn legs_spot(steps: u32, _: u32) {
+    feel_with(steps, four_legs::feel(0.4), &four_legs::standing(), true);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn human_feel(steps: u32, _: u32) {
+    feel_with(steps, g1::feel(0.4), &g1::standing(), false);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn human_spot(steps: u32, _: u32) {
+    feel_with(steps, g1::feel(0.4), &g1::standing(), true);
+}
+
 /// The same for a humanoid with 29 joints. A foot has four corners.
 #[unsafe(no_mangle)]
 extern "C" fn human_sense(steps: u32, _: u32) {
@@ -1131,6 +1153,44 @@ fn touch_with<const N: usize, const F: usize, const U: usize>(
         let touched = black_box(&mut touch).step(black_box(&strained), Elapsed::seconds(0.002));
         let Some(touched) = black_box(touched) else { failed() };
         stop(1, 0, touched.pushes[0].x.to_bits());
+    }
+}
+
+fn feel_with<const N: usize, const F: usize>(steps: u32, mut feel: Feel<f32, N, F>, home: &State<f32, N>, asks: bool) {
+    let mut random = Random(12);
+    for _ in 0..steps {
+        let mut some = |most: f64| Vector3::from_fn(|_, _| (most * random.next()) as f32);
+        let pushes = [Vector3::new(0.0, 0.0, 40.0) + some(5.0); F];
+        let mut state = *home;
+        state.speeds.moving = some(0.02);
+        let trodden = Trodden {
+            state,
+            touching: [true; F],
+            planned: [true; F],
+            effort: Some(Effort {
+                torques: SVector::zeros(),
+                pushes,
+                accelerations: Whole::zeros(),
+                is_best: true,
+                rounds: 0,
+            }),
+            pushes,
+            corrected: some(1e-3),
+        };
+        if !asks {
+            start();
+        }
+        let footing = black_box(&mut feel).step(black_box(&trodden), Elapsed::seconds(0.002));
+        let Some(footing) = black_box(footing) else { failed() };
+        if asks {
+            let place = Vector2::new(0.2, 0.1);
+            start();
+            let spot = black_box(&feel).spot(black_box(&place));
+            let Some(spot) = black_box(spot) else { failed() };
+            stop(1, 0, spot.height.to_bits());
+        } else {
+            stop(1, 0, footing.friction.to_bits());
+        }
     }
 }
 

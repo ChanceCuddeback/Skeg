@@ -13,7 +13,8 @@ Writes runs to `examples/ua-legs/tests/reference`: it stands (`stand.txt`), it w
 `humanoid` read them. With `--table`, it only
 counts how many shoves it survives. For the robot with four legs, that takes a few minutes, and for the humanoid half an hour. `--table humanoid` counts only those.
 With `--terrain`, nobody pushes, but it walks on slopes, on slippery ground and in snow. `--terrain humanoid --assume 0.2` does that for the humanoid only, and tells its controller that friction.
-`--how knows` also tells it the slope, and with `--how plans`, it plans three steps ahead.
+With `--how`, it has more than that, and you can put these together with a `+`: `knows` (somebody tells it the slope), `feels` (its feet feel how steep, how slippery and how soft the ground is, and the friction
+is only what it believes at first), `looks` (it has eyes, and a map of the ground), `plans` (it plans three steps ahead). So a robot with everything that it can find out alone is `--how feels+looks`.
 
 With `--controller path`, all of that uses another program. It gets the same arguments and has to speak like `in_mujoco`, so different kinds of controllers can be compared on the same ground.
 """
@@ -30,7 +31,7 @@ from mujoco_robot import Robot
 
 ROOT = Path(__file__).resolve().parent.parent
 PROGRAM = sys.argv[sys.argv.index("--controller") + 1] if "--controller" in sys.argv else ROOT / "target/release/in_mujoco"
-# What the controller has for `--terrain`: `alone`, or `knows` if somebody tells it the slope, or `plans` if it also plans several steps.
+# What the controller has for `--terrain`, see above.
 HOW = sys.argv[sys.argv.index("--how") + 1] if "--how" in sys.argv else "alone"
 # Where a slope begins, in m ahead.
 EDGE = 0.4
@@ -74,8 +75,8 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, n
     snow: a pressure of 32 kPa, as below a humanoid on one foot, makes a hole of `sink` m that stays. That is a simple model, and nobody compared it with real snow.
     With `stairs`, it goes up by so many m every so many m, or down. Slopes and stairs begin at `edge`.
     If it is `alone`, nobody tells it where it is and how it moves. It only has a gyroscope and an accelerometer with noise and with constant errors, its joints, which are not
-    calibrated perfectly, and its feet. If `alone` is "numb", there are no switches in its feet either.
-    If it is "sees", it also has the eyes of `sight`, a `Sight` from `mujoco_sight.py`.
+    calibrated perfectly, and its feet. If `alone` is "numb", there are no switches in its feet either. See `in_mujoco.rs` for all that it can be, such as "feels+looks".
+    If it "sees" or "looks", it also needs the eyes of `sight`, a `Sight` from `mujoco_sight.py`.
     If it is not `solid`, its limbs go through each other. If it is `careless`, its controller does not know that they are solid.
     """
     rng = np.random.default_rng(3)
@@ -256,8 +257,12 @@ def table(which=""):
 
 def stays_up(job):
     what, believed, seconds, more = job
-    alone = f"{HOW}:{more.get('slope', 0)}" if HOW in ("knows", "plans") else HOW
-    run = simulate(believed, more["friction"], what, [], seconds, alone=alone, **{key: x for key, x in more.items() if key != "friction"})
+    more = dict(more)
+    alone = more.pop("alone", HOW).replace("knows", f"knows:{more.get('slope', 0)}")
+    if "looks" in alone or "sees" in alone:
+        from mujoco_sight import Sight
+        more["sight"] = Sight(seed=more["seed"], foot=0.1 if what == "walk" else 0.06)
+    run = simulate(believed, more.pop("friction"), what, [], seconds, alone=alone, **more)
     return run[-1, 0] > seconds - 0.1 and run[-1, 3] - height(run[-1, 1], more.get("slope", 0), more.get("stairs"), more.get("edge", EDGE)) > 0.8 * run[0, 3]
 
 
@@ -266,6 +271,7 @@ def terrain(which="", believed=0.4, count=8):
     from multiprocessing import Pool
     grounds = {"level": {}}
     grounds |= {f"{abs(slope)}° {'up' if slope > 0 else 'down'}": dict(slope=slope) for slope in (5, -5, 8, -8, 10, -10, 15, -15)}
+    grounds |= {f"stairs of {100 * abs(rise):.0f} cm, {'up' if rise > 0 else 'down'}": dict(stairs=(rise, 0.3)) for rise in (0.05, -0.05, 0.1, -0.1)}
     grounds |= {f"friction of {friction}": dict(friction=friction) for friction in (0.3, 0.2, 0.15, 0.1)}
     grounds |= {f"snow, {100 * sink:.0f} cm": dict(friction=0.4, sink=sink) for sink in (0.01, 0.02, 0.03, 0.04)}
     grounds |= {"packed snow (friction of 0.2, 1 cm)": dict(friction=0.2, sink=0.01)}

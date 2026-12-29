@@ -213,6 +213,39 @@ It helps the humanoid a bit after very hard shoves, because later steps make up 
 
 Limits for friction in the plan did not help, so there are none.
 
+### Feeling slopes, ice and snow
+
+`Feel` finds out with the feet alone what the ground is like, so that nobody has to guess it:
+
+- **How steep.** A flat foot shows a plane, and tips of legs remember where they stood. It is a `Terrain`, so `Walk::step_on` puts feet on slopes.
+- **How slippery.** `WholeBody` knows how the ground should push each foot, and `Touch` how it does. If it pushes less, and the foot moves away, that foot slides, and the ground pushes as much as friction
+  allows. Tell `WholeBody::believe` that.
+- **How soft.** If all points of a foot go down after it touched the ground, it sinks in, and the next one will, too.
+
+You say with a `Guess` how much friction it believes in at first, and that is also the most. How often robots are still up on the same grounds as above, of 4, with and without that. All of them begin with a
+friction of 0.4:
+
+| | humanoid | humanoid that feels |
+|---|---|---|
+| level | 4 | 4 |
+| 8° up | 1 | 4 |
+| 8° down | 1 | 4 |
+| 10° up | 0 | 4 |
+| 10° down | 0 | 3 |
+| 15° up | 0 | 2 |
+| 15° down | 0 | 0 |
+| friction of 0.3 | 4 | 4 |
+| friction of 0.2 | 0 | 3 |
+| friction of 0.15 | 0 | 3 |
+| friction of 0.1 | 0 | 4 |
+| snow, 2 cm | 2 | 1 |
+
+It believes in 0.15 to 0.23 where 0.2 is true, and in 0.11 to 0.13 where 0.1 is. Slopes of up to 10° are off by about 1°. **It does not help in loose snow.** It knows that the feet sink in, but a humanoid still
+stumbles there.
+
+After a hard shove, a foot can really slide or seem to, and then it believes for a while that a usual floor is slippery: in 1 of 12 shoves of 180 N, and in 4 of 12 of 240 N, for up to 2.4 s or longer. It survived
+all of them.
+
 ### Knowing where it is
 
 `WholeBody` and `Walk` need the `State` of the robot, and no sensor tells that. `Sense` works it out from what a robot carries itself: a gyroscope, an accelerometer, its joints, and which
@@ -298,10 +331,11 @@ In `f32`, on an emulated Cortex-M4F at 168 MHz. A real chip is a bit slower, bec
 | `HeightMap::go`, `spot` | | 0.01, 0.03 |
 | `HeightMap::safe`, if the place is good and at most (0.2 m around) | | 0.05 and 1.7 |
 | `HeightMap::feel`, once for each step of a foot | | 1.1 |
+| `Feel::step`, and one `Feel::spot` | | 0.3 and 0.02 |
 
 `HeightMap` is for 64 x 64 cells there, which take 49 KB.
 
-The humanoid with 29 joints is too much for that chip: `Walk`, `Limbs` and `WholeBody` take 16 ms typically and 20 ms at most, `Sense` 1.1 to 1.8 ms and `Touch` 1.5 ms. `Limbs` alone is 2.9 ms
+The humanoid with 29 joints is too much for that chip: `Walk`, `Limbs` and `WholeBody` take 16 ms typically and 20 ms at most, `Sense` 1.1 to 1.8 ms, `Touch` 1.5 ms and `Feel` 0.3 ms. `Limbs` alone is 2.9 ms
 of that, for 90 pairs. On a PC, `Limbs` and `WholeBody` need 0.09 to 0.13 ms for it, so the computer of a real one has time to spare.
 
 The longer times are for a program with both robots, because the compiler then shares code between them. And for the UR5e:
@@ -318,6 +352,8 @@ The longer times are for a program with both robots, because the compiler then s
 - **It cannot run or climb.** `Walk` always has some feet on the ground, and it expects that this is about level and firm, unless a `Terrain` says something else. Without one,
   plates of 2 cm and slopes of 5° are fine, but the humanoid falls on 10°. In loose snow, it falls anyway. It does not look for good places to step on.
 - **`Walk` keeps still what does not walk.** Arms help with the balance, but only because `WholeBody` finds that this is best at the moment. Nothing plans ahead with them.
+- **`Feel` does not see ice before it steps on it.** While a robot stands still, its feet do not push sideways, so they feel nothing. It needs to know the pushes to about 2 % of the load. In the simulation,
+  `Touch` does. With gears that rub, it may not, and then force sensors in the feet are better.
 - **`Limbs` cannot always stop in time.** After hard shoves of 240 N and more, the arms of the humanoid sometimes still touch its body for a moment. It also does not feel that they touch.
 - **`Sense` does not see the room.** Its place, its height and which way it looks drift: in a minute with 14 shoves, its height by 10 cm, and its place by 4 cm. For a goal in the room, somebody
   has to tell it with `Sense::see`. It has to start while the robot stands still, and it expects level ground if feet are round.

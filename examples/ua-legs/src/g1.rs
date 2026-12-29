@@ -8,8 +8,8 @@ use skeg::{
     real::{Real, real},
 };
 use skeg_body::{
-    Aim, Base, Effort, Floating, Foot, Gait, HeightMap, Inertial, Joint, Limb, Limbs, Link, Look,
-    Pose, Sense, State, Touch, Walk, Weights, Whole, WholeBody, Wish,
+    Aim, Base, Effort, Feel, Floating, Foot, Gait, Guess, HeightMap, Inertial, Joint, Limb, Limbs,
+    Link, Look, Pose, Sense, State, Touch, Walk, Weights, Whole, WholeBody, Wish,
 };
 
 pub use crate::g1_links::PARTS;
@@ -211,6 +211,18 @@ pub fn map() -> Map {
         wander: [0.002, 0.02],
         unsure: 0.05,
     })
+}
+
+/// How it feels what the ground is like. At first, it believes that it is as slippery as that, and it never believes in more.
+pub fn feel<S: Real>(friction: f64) -> Feel<S, JOINTS, CORNERS> {
+    let guess = Guess {
+        friction: real(friction),
+        slip: real(0.1),
+        noise: real(3e-3),
+        steep: real(0.1),
+        bends: real(0.1),
+    };
+    Feel::new(robot().cast(), feet(1.0), guess)
 }
 
 /// How it takes steps.

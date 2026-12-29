@@ -2,6 +2,7 @@
 #![no_std]
 
 mod dynamics;
+mod feel;
 mod floating;
 mod follow;
 mod limbs;
@@ -19,6 +20,7 @@ mod walk;
 mod whole_body;
 
 pub use dynamics::Response;
+pub use feel::{Feel, FeelState, Footing, Guess, Trodden};
 pub use floating::{Base, Floating, FloatingResponse, State, Whole, WholeMass};
 pub use follow::{Follow, Wanted};
 pub use limbs::{Limb, Limbs, Near};

@@ -6,8 +6,8 @@ use skeg::{
     real::{Real, real},
 };
 use skeg_body::{
-    Aim, Base, Floating, Foot, Gait, HeightMap, Inertial, Joint, Link, Look, Pose, Sense, State,
-    Step, Touch, Walk, Weights, Whole, WholeBody, Wish,
+    Aim, Base, Feel, Floating, Foot, Gait, Guess, HeightMap, Inertial, Joint, Link, Look, Pose,
+    Sense, State, Step, Touch, Walk, Weights, Whole, WholeBody, Wish,
 };
 
 use crate::eye::{Eye, Map};
@@ -260,6 +260,18 @@ pub fn map() -> Map {
         wander: [0.002, 0.02],
         unsure: 0.05,
     })
+}
+
+/// How it feels what the ground is like. At first, it believes that it is as slippery as that, and it never believes in more.
+pub fn feel<S: Real>(friction: f64) -> Feel<S, JOINTS, FEET> {
+    let guess = Guess {
+        friction: real(friction),
+        slip: real(0.1),
+        noise: real(3e-3),
+        steep: real(0.1),
+        bends: real(0.1),
+    };
+    Feel::new(robot().cast(), feet(1.0), guess).with_round_feet(real(0.02))
 }
 
 /// How it takes steps: a trot, with 0.16 s for each step.

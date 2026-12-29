@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 
 use anyhow::{Context, ensure};
 use skeg::nalgebra::{Vector2, Vector3};
-use skeg_body::{Floating, Foot, Pose, State, Terrain};
+use skeg_body::{Floating, Foot, Pose, Spot, State, Terrain};
 
 use crate::eye::{Eye, Map};
 
@@ -184,5 +184,18 @@ impl<const N: usize, const F: usize> Watch<N, F> {
         }
         println!();
         Ok(true)
+    }
+}
+
+/// The map, but with heights as those of the points of its feet. For balls, that is their middle.
+impl<const N: usize, const F: usize> Terrain<f32> for Watch<N, F> {
+    fn spot(&self, place: &Vector2<f32>) -> Option<Spot<f32>> {
+        let mut spot = self.map.spot(place)?;
+        spot.height += self.radius;
+        Some(spot)
+    }
+
+    fn safe(&self, place: &Vector2<f32>, within: f32) -> Option<Vector2<f32>> {
+        self.map.safe(place, within)
     }
 }
