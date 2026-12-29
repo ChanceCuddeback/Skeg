@@ -478,6 +478,9 @@ where
     }
 
     /// Starts to plan with these inputs instead of zeros.
+    ///
+    /// The first input is for the state that comes next. Give that one a time of 0. Otherwise the plan is moved on by
+    /// its time first, and for something that falls over, inputs without their first one are of no use.
     pub fn suggest(&mut self, inputs: SMatrix<S, M, H>) {
         self.memory.inputs = inputs;
         self.memory.passed = S::zero();
