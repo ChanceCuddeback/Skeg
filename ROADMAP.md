@@ -72,10 +72,6 @@ little to be safe.
 - **Without a gate, a few glitches spoil what a `NoiseLearner` learns.** The docs say that a reading that is far off
   counts less, and the example has no gate. With one reading in 200 off by 50 degrees, the squared error was 70
   times what the filter claimed. With a gate of 4, it was as claimed.
-- **An `Allocator` gives up on a demand that only nearly equal actuators can meet.** The part that prefers commands
-  in the middle is small compared to each demand, but not compared to the difference between two actuators. If
-  they differ by 1 %, it reaches 96 % of a demand that it could meet in full, and with 0.1 %, 56 %. `reached` says
-  so, but `is_best` is true.
 - **One wrong reading sends a balanced pendulum once around, with an `Mpc` or an `Ilqr`.** It stood upright, and one
   reading said 5 rad/s. The command for that reading hardly moved it. But the next plans started from the one for
   the wrong state, and with right readings again, the pendulum fell, went around once, and stood after 41 to 48
@@ -89,8 +85,6 @@ little to be safe.
   simple feedback, both hold it. But only if the next step says that no time has passed. Otherwise the plan is
   moved on by that time first, and without its first input it lets the pendulum fall as well. The docs of
   `suggest` do not say for which moment its inputs are, and the example of `Ilqr` gives its first step a time.
-- **A `Region` takes any shape.** `Region::new` checks nothing. With a shape that is negative in some direction,
-  states that are as far away as you like count as inside.
 
 **What we add**
 
@@ -99,11 +93,8 @@ little to be safe.
   state is from where the last plan expected it, in the answer, so that the caller can refuse a reading.
 - A first plan that can come from a `Policy`, such as the LQR that holds the target. And docs for `suggest` that
   say for which moment its inputs are, or a `suggest` after which the next step does not move the plan on.
-- `Region::new` refuses a shape that is not symmetric or is negative in some direction.
 - An example for `learn` with a `Health` behind it, which stops using a sensor that is called quiet. And a gate in
   the docs and the example, or far readings count so little that it does not need one.
-- An `Allocator` whose preference for the middle is small compared to what the actuators can really do together,
-  or docs that say when a demand is not met.
 
 - The check of `design::lqr` in `skeg_lab_optimal::lqr` as well.
 - A decision: should limits on the outputs of a `LinearMpc` have a price unless you say otherwise, or should
@@ -129,10 +120,8 @@ little to be safe.
 - The example of `learn` goes on with a sensor that freezes, and its estimate stays within what the filter claims.
 - With one reading in 200 far off, the squared error is at most twice what the filter claims, as the example is
   written.
-- For two actuators that differ by 0.1 %, a demand that can be met is met to 1 %, or `is_best` is false.
 - After one reading of 5 rad/s, a pendulum that stood upright stays within 0.05 rad, with an `Mpc` and an `Ilqr`.
 - From 0.3 rad, it comes back the short way.
-- A region with a shape that is negative in some direction is refused.
 
 ## Step 2: evidence without hardware
 
