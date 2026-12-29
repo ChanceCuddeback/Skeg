@@ -235,7 +235,7 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
         }
     }
 
-    /// It plans its next three steps together, instead of only the next one. That helps a humanoid after hard shoves, and takes about twice as long.
+    /// It plans its next three steps together, instead of only the next one. That helps a humanoid a bit after hard shoves. On a small chip, a step takes 1.5 times as long, and up to twice as long at worst.
     #[must_use]
     pub fn with_plan(mut self) -> Self {
         let groups = &self.gait.groups;
