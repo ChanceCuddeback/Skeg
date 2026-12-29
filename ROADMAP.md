@@ -47,14 +47,6 @@ little to be safe.
   `ExtremumSeeker::new`, `Health::new` and `Mpc::new` do, as documented. That is fine for constants, but not for a
   gain that arrives over a cable. Some newer constructors return an error already, such as those of `LinearMpc`,
   `ExactMpc` and `Tube`.
-- **Without a price, one absurd reading throws a `LinearMpc` off for seconds.** It starts each plan from the last
-  one and its prices, and a reading that is finite but far beyond the limits makes the prices huge. A cart that
-  has to stay within 1 m got one reading of 1000 m and then right ones. For 39 to 52 steps of 0.1 s the plans were
-  not solved, and the cart went to between 2.3 and 4.2 m. Its docs warn of states that no plan can save, and say
-  to set a price, because on real hardware it can happen. With a price of 1 to 10 000, the cart was back to its
-  usual plan after 2 steps, and by its docs a state that no input can save then gives `Stuck`. There is a test for
-  the reading now, and the docs name a single reading. But a `LinearMpc` with limits on its outputs still has no
-  price unless you set one. Without one, it says `OutOfTime` where an `ExactMpc` says `Stuck`.
 - **A first plan can go the long way.** A pendulum that starts 0.3 rad from upright, with a motor that could push
   it straight back, falls and comes up on the other side, with an `Mpc` and with an `Ilqr`. From 0.02 rad as well.
   The first plan starts from inputs of 0, and with those the pendulum falls. `suggest` helps: with the inputs of a
@@ -65,8 +57,6 @@ little to be safe.
 **What we add**
 
 - A first plan that can come from a `Policy`, such as the LQR that holds the target.
-- A decision: should limits on the outputs of a `LinearMpc` have a price unless you say otherwise, or should
-  `with_outputs` ask for one? Its own docs say that hardware needs it.
 - A way to tell a `Pid` the command that was applied, so that it takes over without a jump (tracking, or bumpless
   transfer), and a feedforward input.
 - A `try_` variant that returns an error for each of these constructors and setters. The ones that panic stay, and
@@ -77,8 +67,6 @@ little to be safe.
 - After ten seconds of manual control, the first command of the `Pid` differs from the last manual one by no more
   than what the present error calls for.
 - Every `try_` variant has a test with NaN, infinity and numbers out of range, and none panics.
-- After one reading of 1000 m, a `LinearMpc` as the first example of its docs builds it is back to its usual plan
-  within a few steps, and the cart stays within its limits. The same test runs for every planner.
 - From 0.3 rad, it comes back the short way.
 
 ## Step 2: evidence without hardware
