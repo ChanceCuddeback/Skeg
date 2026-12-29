@@ -136,27 +136,55 @@ fn compare(text: &str, answers: &str) -> Result<(Off, bool), BadRobot> {
     Ok((off, true))
 }
 
+/// Files in `tests/robots`: their names, and the text of each with the answers of Drake.
+macro_rules! robots {
+    ($($name:literal),*) => {
+        [$((
+            $name,
+            include_str!(concat!("robots/", $name, ".urdf")),
+            include_str!(concat!("robots/", $name, ".txt")),
+        )),*]
+    };
+}
+
+fn all_agree(robots: &[(&str, &str, &str)], can_be_free: bool) {
+    for (name, text, answers) in robots {
+        let (off, is_free) = compare(text, answers).unwrap();
+        println!("{name}: {off:?}");
+        assert_eq!(is_free, can_be_free, "{name}");
+        assert!(off.fixed < 1e-12 && off.free < 1e-12, "{name}: {off:?}");
+        assert!(off.places < 1e-12 && off.weight < 1e-12, "{name}: {off:?}");
+    }
+}
+
 #[test]
 fn robots_do_the_same_as_in_drake() {
-    let ur5e = (
-        include_str!("robots/ur5e.urdf"),
-        include_str!("robots/ur5e.txt"),
-    );
-    let odd = (
-        include_str!("robots/odd.urdf"),
-        include_str!("robots/odd.txt"),
-    );
-    let walker = (
-        include_str!("robots/walker.urdf"),
-        include_str!("robots/walker.txt"),
-    );
-    for (text, answers) in [ur5e, odd, walker] {
-        let (off, is_free) = compare(text, answers).unwrap();
-        println!("{off:?}");
-        assert!(is_free);
-        assert!(off.fixed < 1e-12 && off.free < 1e-12, "{off:?}");
-        assert!(off.places < 1e-12 && off.weight < 1e-12, "{off:?}");
-    }
+    all_agree(&robots!["ur5e", "odd", "walker"], true);
+}
+
+/// `legs.rs` says more about them.
+#[test]
+fn robots_with_legs_do_the_same_as_in_drake() {
+    let two = robots!["cassie", "bolt", "h1", "upkie"];
+    let four = robots!["go2", "anymal_c", "solo12"];
+    all_agree(&two, true);
+    all_agree(&four, true);
+}
+
+/// `textbook.rs` compares them with their equations. They stand on the ground, which weighs nothing here.
+#[test]
+fn textbook_systems_do_the_same_as_in_drake() {
+    let robots = robots![
+        "pendulum",
+        "acrobot",
+        "cart_pole",
+        "cart_two_poles",
+        "furuta",
+        "reaction_wheel",
+        "bead_on_beam",
+        "spherical_pendulum"
+    ];
+    all_agree(&robots, false);
 }
 
 /// See `py/urdf_reference.py` for how to get them.
@@ -170,7 +198,7 @@ fn real_robots_do_the_same_as_in_drake() {
         .filter(|path| path.extension().is_some_and(|kind| kind == "urdf"))
         .collect();
     files.sort();
-    let (mut same, mut free, mut wrong, mut doubtful) = (0, 0, Vec::new(), 0);
+    let (mut same, mut free, mut wrong) = (0, 0, Vec::new());
     for path in &files {
         let name = path.file_stem().unwrap().to_string_lossy();
         let text = fs::read_to_string(path).unwrap();
@@ -184,10 +212,6 @@ fn real_robots_do_the_same_as_in_drake() {
                 if worst < 1e-9 {
                     same += 1;
                     free += usize::from(is_free);
-                } else if !Robot::read(&text).unwrap().doubtful().is_empty() {
-                    // Drake replaces what no body has.
-                    doubtful += 1;
-                    println!("{name}: {off:?}, but Drake did not use the numbers of the file");
                 } else {
                     wrong.push(format!("{name}: {off:?}"));
                 }
@@ -200,7 +224,7 @@ fn real_robots_do_the_same_as_in_drake() {
         }
     }
     println!(
-        "{same} of {} robots are the same, {free} of them also with a free base. {doubtful} have numbers that Drake replaces",
+        "{same} of {} robots are the same, {free} of them also with a free base",
         files.len()
     );
     assert!(wrong.is_empty(), "{wrong:#?}");
