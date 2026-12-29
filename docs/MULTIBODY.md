@@ -179,10 +179,23 @@ Again, each fall showed something that was wrong for all robots:
 - A push that is not possible was made shorter, and not moved to the closest point of the feet.
 - Feet that stood were told not to speed up, but not to stop. So a foot that had begun to tip went on. This one change brought it from 6 to 29 of 30 on rough ground.
 
+## What came after that: ground that is not level
+
+`Walk` asks a `Terrain` about the ground. Three parts were built side by side, each checked against the simulation and then put together:
+
+- **Feet feel it** (`Feel`): how steep, how slippery and how soft. This did the most. With its own sensors and told nothing, the humanoid now walks on slopes of 10° (16 of 16, before 0) and on ice with a friction of 0.15 (8 of 8,
+  before 0).
+- **Eyes see it** (`HeightMap`): a simulated lidar and a depth camera, 5 mm off in the usual case. That is good enough to plan with. So far, it only helps on low stairs that go down.
+- **Three steps at a time** (`Walk::with_plan`): not clearly better than one step, except after very hard shoves. So it is only an option.
+
+What was wrong on slopes was simple: the lower foot came down too late, because it expected the ground at the height of the other one.
+
+What is still open: loose snow, stairs of 10 cm, and how much the height drifts that `Sense` believes in, up to 16 cm in 18 s on a slope of 5°.
+
 ## What to do next
 
 - **Part 4,** fast slopes. Plans for the whole robot need them, such as for a jump or a climb.
-- **Rougher ground:** where to step if some places are not possible, and slopes. So far, `Walk` expects the ground where the other feet are.
+- **Stairs and stones:** the plan has to choose a stair for each of the next feet and stay with it. `HeightMap::safe` knows where one can stand, but a foot that decides at the last moment brings the robot out of balance.
 - **Feeling the ground with two legs.** `Touch` is good enough for four legs, but a humanoid on rough ground falls more often than not with it. It could learn from how fast a foot moves, and not only
   from forces.
 - **Fewer numbers for a flat foot.** Four corners have 12 numbers, but only 6 of them matter. That would help the most with the time of a humanoid.
