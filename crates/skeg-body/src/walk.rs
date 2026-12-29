@@ -395,7 +395,9 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
             moving: now.own.xy(),
             reach: self.gait.reach,
             pairs: &groups.pairs,
-            time: Some([least, FloatCore::max(least, seconds * real(LONGER) - since)]),
+            // A gait that cannot hurry, such as a trot, does not get longer steps either.
+            time: (self.gait.hurry < seconds)
+                .then(|| [least, FloatCore::max(least, seconds * real(LONGER) - since)]),
             ankle: self.ankle(|f| self.gait.groups[f] != group),
         };
         // Numbers near 0 keep more digits.
@@ -423,7 +425,7 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
         let spot = region.filter(|_| self.is_one(group)).map(|region| Spot {
             // A map may be off as a whole.
             height: region.height(&planned.places[0])
-                + drift(&Flat(ground), &now.places, |f| self.gait.groups[f] != group),
+                + self.drift(ground, &now.places, |f| self.gait.groups[f] != group),
             up: region.up,
         });
         planned.rest += origin;
@@ -650,6 +652,17 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
             }
         }
         Landing { goals, miss }
+    }
+
+    /// How much higher the feet that stand are than somebody says who knows the pieces of ground. A corner of a foot may be beyond an edge, but its middle is not.
+    fn drift(
+        &self,
+        ground: &impl Terrain<S>,
+        places: &[Vector3<S>; F],
+        counts: impl Fn(usize) -> bool,
+    ) -> S {
+        let middles: [_; F] = core::array::from_fn(|f| self.foot(places, f));
+        offset(&Flat(ground), &middles, counts)
     }
 
     /// Whether two points are on the same foot.
@@ -950,7 +963,7 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
         if let (Some(since), Some(kept)) = (memory.since, memory.kept) {
             // It knows the pieces of ground, and those have sharp edges.
             let ground = &Flat(ground);
-            let off = drift(ground, &places, |f| carries(&memory, f));
+            let off = self.drift(ground, &places, |f| carries(&memory, f));
             let height = |place: &Vector3<S>| Some(ground.spot(&place.xy())?.height + off);
             let its = middle(&self.homes, |f| groups[f] == memory.group);
             let goals = self
@@ -1321,29 +1334,6 @@ fn offset<S: Real, const F: usize>(
         }
     }
     sum / FloatCore::max(count, S::one())
-}
-
-/// The same, if somebody knows each stair. A part of a foot may be beyond an edge, so only the point counts that fits best.
-fn drift<S: Real, const F: usize>(
-    ground: &impl Terrain<S>,
-    places: &[Vector3<S>; F],
-    counts: impl Fn(usize) -> bool,
-) -> S {
-    let mut places = places.iter().enumerate().filter(|(f, _)| counts(*f));
-    let least = |least: Option<S>, (_, place): (usize, &Vector3<S>)| {
-        let off = place.z - ground.spot(&place.xy())?.height;
-        Some(least.map_or(off, |least| {
-            if FloatCore::abs(off) < FloatCore::abs(least) {
-                off
-            } else {
-                least
-            }
-        }))
-    };
-    let first = places.next().and_then(|place| least(None, place));
-    places
-        .fold(first, |before, place| least(before, place).or(before))
-        .unwrap_or_else(S::zero)
 }
 
 /// The point closest to this one that is between some places, all seen from above. (A projection onto their convex hull.)

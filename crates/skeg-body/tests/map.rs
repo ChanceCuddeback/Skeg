@@ -501,3 +501,24 @@ fn it_says_nothing_about_ground_that_it_hardly_knows() {
         assert_eq!(share >= 0.75, knows);
     }
 }
+
+#[test]
+fn a_guess_never_replaces_what_it_knows() {
+    let mut map = HeightMap::<f64, 32>::new(LOOK);
+    let known = Vector3::new(0.1, 0.02, 0.3);
+    assert!(map.see(&known, 0.01) && map.see(&known, 0.01));
+    assert!(map.guess(&Vector3::new(0.0, 0.0, 0.1), 0.2, 0.04));
+    assert!((map.height(&known.xy()).unwrap().0 - 0.3).abs() < 1e-9);
+    let (height, doubt) = map.height(&Vector2::new(-0.18, 0.18)).unwrap();
+    assert!((height - 0.1).abs() < 1e-9 && (doubt - 0.04).abs() < 1e-9);
+    assert_eq!(map.height(&Vector2::new(-0.3, 0.0)), None);
+    // Whoever looks there knows better.
+    let point = Vector3::new(-0.1, 0.1, 0.0);
+    assert!(map.see(&point, 0.005));
+    assert!(map.height(&point.xy()).unwrap().0 < 0.01);
+    // Nonsense changes nothing.
+    let before = map.clone();
+    assert!(!map.guess(&Vector3::new(f64::NAN, 0.0, 0.0), 0.2, 0.04));
+    assert!(!map.guess(&Vector3::zeros(), 0.2, 0.0));
+    assert_eq!(map, before);
+}
