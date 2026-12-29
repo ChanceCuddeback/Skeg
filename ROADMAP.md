@@ -213,8 +213,6 @@ nothing helps with that. `learn` does not help either: it learns how large noise
 - `Controller` is also what filters and `Health` implement. The output of `Health` is an option, so its `step`
   returns `Option<Option<Report>>`.
 - `None` does not say what was wrong: the time, the input, or a computation that failed.
-- States that were saved by 0.1.0 cannot be read by 0.1.1, and nothing in the bytes says which version they are
-  from. There is no changelog.
 - All crates share one version, so a new kind of plot in the lab would be a new version of `skeg`.
 - [Surf](https://github.com/ChanceCuddeback/Surf) depends on a bare git revision, which says nothing about what
   changed since the last one.
@@ -222,14 +220,12 @@ nothing helps with that. `learn` does not help either: it learns how large noise
 **What we add**
 
 - A name for the trait that fits all that implement it, and a reason instead of `None`.
-- A number for the format of each saved state, and a `CHANGELOG.md` with every change of one.
 - Versions for `skeg`, `skeg-body` and `skeg-ur` that do not follow those of the lab.
 - A git tag for each version. Skeg stays a git dependency, and Surf pins a tag.
 
 **Done when**
 
 - Every refused input in the tests says why, and the enum of reasons can grow.
-- Bytes from another format are refused with an error, and never read as something else.
 - Every tag has an entry in the changelog, and the version in the manifests matches it.
 - Surf builds with the tagged version, and its recordings of the present format either replay to the same bits or
   are refused.

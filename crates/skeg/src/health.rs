@@ -36,6 +36,7 @@ use num_traits::float::FloatCore;
 
 use crate::{
     Controller, Elapsed, Invalid,
+    format::Format,
     kalman::{Verdict, limit},
     real::{Real, real},
 };
@@ -207,7 +208,11 @@ impl<T: Real, const S: usize> Health<T, S> {
 // `serde` has nothing for arrays of any length.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct HealthState<T, const S: usize>(heapless::Vec<Tally<T>, S>);
+pub struct HealthState<T, const S: usize> {
+    /// It starts at 101, because this began with how many sensors there are when there was no number.
+    format: Format<101>,
+    tallies: heapless::Vec<Tally<T>, S>,
+}
 
 /// So that a middleware can run it behind a filter, such as `surf::control::Timed`.
 impl<T: Real, const S: usize> Controller for Health<T, S> {
@@ -223,11 +228,14 @@ impl<T: Real, const S: usize> Controller for Health<T, S> {
     }
 
     fn state(&self) -> Self::State {
-        HealthState(self.tallies.iter().copied().collect())
+        HealthState {
+            format: Format,
+            tallies: self.tallies.iter().copied().collect(),
+        }
     }
 
     fn restore(&mut self, state: Self::State) {
-        for (tally, saved) in self.tallies.iter_mut().zip(state.0) {
+        for (tally, saved) in self.tallies.iter_mut().zip(state.tallies) {
             *tally = saved;
         }
     }

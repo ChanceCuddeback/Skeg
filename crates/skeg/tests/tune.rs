@@ -205,8 +205,8 @@ fn a_saved_state_survives_and_a_damaged_one_is_refused() {
     let mut space = [0; 64];
     let bytes = postcard::to_slice(&state, &mut space).unwrap();
     assert_eq!(postcard::from_bytes(bytes), Ok(state));
-    // The first number is the first of the best ones.
-    bytes[..4].copy_from_slice(&f32::NAN.to_le_bytes());
+    // After the number of the format comes the first of the best ones.
+    bytes[1..5].copy_from_slice(&f32::NAN.to_le_bytes());
     let damaged: TunerState<f32, 2> = postcard::from_bytes(bytes).unwrap();
     tuner.restore(damaged);
     assert_eq!(tuner.state(), state);

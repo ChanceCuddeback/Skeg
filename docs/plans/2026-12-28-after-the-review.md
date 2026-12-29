@@ -130,6 +130,9 @@ Then the owner decided that limits on the outputs of a `LinearMpc` have a price 
 tried, `ExactMpc` turned out to have one that was too low for a target far away, and 0 if the end of the plan costs
 nothing. Both follow from the model and the distance to the target now.
 
+Each saved state begins with the number of its format now, and [`CHANGELOG.md`](../../CHANGELOG.md) lists the changes. A number that
+starts at 1 would not have been enough for `Health` and `Switch`: their old bytes could begin with a 1 as well.
+
 And once more, a finding was a mistake in the experiment: `Sense` seemed to be off by 3 cm, but it had been started while the
 robot moved. Its docs say not to.
 

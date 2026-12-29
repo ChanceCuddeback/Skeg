@@ -26,6 +26,7 @@ use num_traits::{NumCast, float::FloatCore};
 use super::{Plan, Task, limits::broken, plan::Track, sets::Set};
 use crate::{
     Anytime, Controller, Elapsed,
+    format::Format,
     real::{Real, all_finite, real},
 };
 
@@ -174,6 +175,7 @@ pub struct Choice<S, const M: usize> {
     ))
 )]
 pub struct SamplingState<S, const N: usize, const M: usize, const H: usize> {
+    format: Format<1>,
     /// The state that the plan starts from.
     from: SVector<S, N>,
     inputs: SMatrix<S, M, H>,
@@ -395,6 +397,7 @@ where
             rounds: 1,
             weight: real(1000.0),
             memory: SamplingState {
+                format: Format,
                 from: SVector::zeros(),
                 inputs: SMatrix::zeros(),
                 passed: S::zero(),
@@ -827,6 +830,7 @@ where
             return Poll::Ready(None);
         }
         self.memory = SamplingState {
+            format: Format,
             from: run.from,
             inputs: run.center,
             passed: run.passed,

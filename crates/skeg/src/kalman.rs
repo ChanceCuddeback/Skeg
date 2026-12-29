@@ -82,6 +82,7 @@ use num_traits::float::FloatCore;
 
 use crate::{
     Controller, Either, Elapsed, Uncertain,
+    format::Format,
     manifold::Manifold,
     real::{Real, real, symmetric},
     root,
@@ -839,6 +840,7 @@ where
     ))
 )]
 pub struct KalmanState<T, const N: usize, S, X = SVector<T, N>> {
+    format: Format<1>,
     pub(crate) known: RootEstimate<T, N, X>,
     pub(crate) shared: S,
 }
@@ -990,6 +992,7 @@ where
 
     fn state(&self) -> Self::State {
         KalmanState {
+            format: Format,
             known: self.known,
             shared: self.shared,
         }

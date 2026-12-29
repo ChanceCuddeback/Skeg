@@ -42,6 +42,10 @@ designs over.
   within 2 minutes in 18 of 20 tilted positions, and was sure of itself. Nothing showed its heading, which grew very uncertain. Now none does.
   Two details matter: `root - gain * (jacobian * root)` and not `(1 - gain * jacobian) * root`, which always rounds down, and no
   variance is ever subtracted from another. Filters save their root as well, so states that were saved by 0.1.0 cannot be read.
+- **Each saved state begins with the number of its format.** Its bytes have no names, so those of another version could be read as
+  something else: an old integral as a new derivative. The number is one byte, and takes no memory while a program runs. A state
+  inside another has its own, so a change counts once. `tests/formats.rs` spells out what each saves, and fails if somebody changes that.
+  It cannot see a number that only changes its unit. Recorded inputs and outputs have no number: they have to stay readable.
 - **Sampled designs only.** The continuous LQR of `skeg-lab` is unstable for the cart-pendulum at 10 Hz
   with a low cost for the force. `skeg::design` works on sampled systems, so that cannot happen.
 - **The Riccati equation without large matrices.** Rust cannot express "twice the size of the state" as
