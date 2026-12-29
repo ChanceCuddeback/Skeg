@@ -42,10 +42,6 @@ little to be safe.
 - **`skeg_lab_optimal::lqr` accepts costs that are negative in some direction.** It refuses asymmetric ones.
   `design::lqr` and `design::steady_kalman` took both until a check was added, with a test: a cost of
   `diag(1, -0.5)` gave a stabilizing gain where the docs promise `NoSolution`.
-- **The integral of a `Pid` can get far larger than its output.** It stops growing once the output is at a limit,
-  but the other parts count in that. With an output of 0 to 10 and a derivative part of -50, the integral went to
-  60. When the other part is gone, the output stays at its limit until an error of the other sign has worn the
-  integral down.
 - **A `Pid` cannot be told what really happened.** If something else takes over, such as a person or a second
   controller behind it, its integral does not know. And there is no input for a command that is known in advance
   (feedforward).
@@ -114,8 +110,8 @@ little to be safe.
   `with_outputs` ask for one? Its own docs say that hardware needs it.
 - Docs for `SafetyFilter` that say what a late step costs, and that `with_margin` is for that as well. Whether
   the filter should get the time that has passed is a question for step 6.
-- Limits for the integral of a `Pid`, a way to tell it the command that was applied, so that it takes over without
-  a jump (tracking, or bumpless transfer), and a feedforward input.
+- A way to tell a `Pid` the command that was applied, so that it takes over without a jump (tracking, or bumpless
+  transfer), and a feedforward input.
 - A `try_` variant that returns an error for each of these constructors and setters. The ones that panic stay, and
   call it.
 
@@ -123,8 +119,6 @@ little to be safe.
 
 - In `skeg_lab_optimal::lqr`, random negative costs are all refused, and costs that are 0 in some directions
   still work.
-- In a test, the integral stays within its limits for any sequence of inputs, also while a large derivative holds
-  the output at the other end.
 - After ten seconds of manual control, the first command of the `Pid` differs from the last manual one by no more
   than what the present error calls for.
 - Every `try_` variant has a test with NaN, infinity and numbers out of range, and none panics.
