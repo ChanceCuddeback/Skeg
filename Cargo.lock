@@ -7820,6 +7820,7 @@ name = "skeg-urdf"
 version = "0.1.1"
 dependencies = [
  "anyhow",
+ "quick-xml 0.39.4",
  "skeg",
  "skeg-body",
  "skeg-lab-optimal",

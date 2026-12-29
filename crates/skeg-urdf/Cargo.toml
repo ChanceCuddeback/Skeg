@@ -13,6 +13,8 @@ categories = ["parser-implementations", "science::robotics"]
 
 [dependencies]
 anyhow.workspace = true
+# The same as in `urdf-rs`.
+quick-xml.workspace = true
 skeg.workspace = true
 skeg-body.workspace = true
 thiserror = { workspace = true, features = ["std"] }

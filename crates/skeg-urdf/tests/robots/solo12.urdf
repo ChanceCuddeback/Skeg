@@ -1,0 +1,334 @@
+<?xml version="1.0"?>
+<!--
+Solo12, a robot with four legs of the Open Dynamic Robot Initiative: `robots/solo_description/robots/solo12.urdf` in
+https://github.com/Gepetto/example-robot-data, at commit d40d936be95e. Only links, joints and what they weigh is left.
+
+The license is that of the original, https://github.com/open-dynamic-robot-initiative/robot_properties_solo.
+
+BSD 3-Clause License
+
+Copyright (c) 2019, New York University and Max Planck Gesellschaft.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+-->
+<robot name="solo">
+  <link name="base_link">
+    <inertial>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <mass value="1.16115091" />
+      <inertia ixx="0.00578574" ixy="0.0" ixz="0.0" iyy="0.01938108" iyz="0.0" izz="0.02476124" />
+    </inertial>
+    <contact>
+      <lateral_friction value="1.0" />
+      <restitution value="0.5" />
+    </contact>
+  </link>
+  <joint name="FL_HAA" type="revolute">
+    <parent link="base_link" />
+    <child link="FL_SHOULDER" />
+    <limit effort="1000" lower="-10" upper="10" velocity="1000" />
+    <axis xyz="1 0 0" />
+    <origin rpy="0 0 0" xyz="0.1946 0.0875 0" />
+    <dynamics damping="0.0" friction="0.0" />
+  </joint>
+  <link name="FL_SHOULDER">
+    <inertial>
+      <mass value="0.14853845" />
+      <origin rpy="0 0 0" xyz="-0.07870700 0.01 0." />
+      <inertia ixx="0.00003024" ixy="0.00004671" ixz="0.0" iyy="0.00041193" iyz="0.0" izz="0.00041107" />
+    </inertial>
+  </link>
+  <joint name="FL_HFE" type="revolute">
+    <parent link="FL_SHOULDER" />
+    <child link="FL_UPPER_LEG" />
+    <limit effort="1000" lower="-10" upper="10" velocity="1000" />
+    <axis xyz="0 1 0" />
+    <origin rpy="0 0 0" xyz="0 0.014 0" />
+    <dynamics damping="0.0" friction="0.0" />
+  </joint>
+  <link name="FL_UPPER_LEG">
+    <inertial>
+      <origin rpy="0 0 0" xyz="0.00001377 0.01935853 -0.07870700" />
+      <mass value="0.14853845" />
+      <inertia ixx="0.00041107" ixy="0.0" ixz="0.0" iyy="0.00041193" iyz="0.00004671" izz="0.00003024" />
+    </inertial>
+    <contact>
+      <lateral_friction value="1.0" />
+      <restitution value="0.5" />
+    </contact>
+  </link>
+  <joint name="FL_KFE" type="revolute">
+    <parent link="FL_UPPER_LEG" />
+    <child link="FL_LOWER_LEG" />
+    <limit effort="1000" lower="-10" upper="10" velocity="1000" />
+    <axis xyz="0 1 0" />
+    <origin rpy="0 0 0" xyz="0 0.03745 -0.16" />
+    <dynamics damping="0.0" friction="0.0" />
+  </joint>
+  <link name="FL_LOWER_LEG">
+    <inertial>
+      <origin rpy="0 0 0" xyz="0.0 0.00787644 -0.08928215" />
+      <mass value="0.03070001" />
+      <inertia ixx="0.00012024" ixy="0.0" ixz="0.0" iyy="0.00012029" iyz="0.00000305" izz="0.00000216" />
+    </inertial>
+    <contact>
+      <lateral_friction value="1.0" />
+      <restitution value="0.5" />
+    </contact>
+  </link>
+  <joint name="FL_ANKLE" type="fixed">
+    <parent link="FL_LOWER_LEG" />
+    <child link="FL_FOOT" />
+    <origin rpy="0 0 0" xyz="0 0.008 -0.16" />
+    <limit effort="1000" lower="-10" upper="10" velocity="1000" />
+    <dynamics damping="0.0" friction="0.0" />
+  </joint>
+  <link name="FL_FOOT">
+    <inertial>
+      <origin rpy="0 0 0" xyz="0 0 0.00035767" />
+      <mass value="0.00693606" />
+      <inertia ixx="0.00000057" ixy="0.0" ixz="0.0" iyy="0.00000084" iyz="0.0" izz="0.00000053" />
+    </inertial>
+    <contact>
+      <lateral_friction value="1.0" />
+      <restitution value="0.5" />
+    </contact>
+  </link>
+  <joint name="FR_HAA" type="revolute">
+    <parent link="base_link" />
+    <child link="FR_SHOULDER" />
+    <limit effort="1000" lower="-10" upper="10" velocity="1000" />
+    <axis xyz="1 0 0" />
+    <origin rpy="0 0 0" xyz="0.1946 -0.0875 0" />
+    <dynamics damping="0.0" friction="0.0" />
+  </joint>
+  <link name="FR_SHOULDER">
+    <inertial>
+      <mass value="0.14853845" />
+      <origin rpy="0 0 0" xyz="-0.07870700 -0.01 0." />
+      <inertia ixx="0.00003024" ixy="-0.00004671" ixz="0.0" iyy="0.00041193" iyz="0.0" izz="0.00041107" />
+    </inertial>
+  </link>
+  <joint name="FR_HFE" type="revolute">
+    <parent link="FR_SHOULDER" />
+    <child link="FR_UPPER_LEG" />
+    <limit effort="1000" lower="-10" upper="10" velocity="1000" />
+    <axis xyz="0 1 0" />
+    <origin rpy="0 0 0" xyz="0 -0.014 0" />
+    <dynamics damping="0.0" friction="0.0" />
+  </joint>
+  <link name="FR_UPPER_LEG">
+    <inertial>
+      <origin rpy="0 0 0" xyz="-0.00001377 -0.01935853 -0.07870700" />
+      <mass value="0.14853845" />
+      <inertia ixx="0.00041107" ixy="0.0" ixz="0.0" iyy="0.00041193" iyz="-0.00004671" izz="0.00003024" />
+    </inertial>
+    <contact>
+      <lateral_friction value="1.0" />
+      <restitution value="0.5" />
+    </contact>
+  </link>
+  <joint name="FR_KFE" type="revolute">
+    <parent link="FR_UPPER_LEG" />
+    <child link="FR_LOWER_LEG" />
+    <limit effort="1000" lower="-10" upper="10" velocity="1000" />
+    <axis xyz="0 1 0" />
+    <origin rpy="0 0 0" xyz="0 -0.03745 -0.16" />
+    <dynamics damping="0.0" friction="0.0" />
+  </joint>
+  <link name="FR_LOWER_LEG">
+    <inertial>
+      <origin rpy="0 0 0" xyz="0.0 -0.00787644 -0.08928215" />
+      <mass value="0.03070001" />
+      <inertia ixx="0.00012024" ixy="0.0" ixz="0.0" iyy="0.00012029" iyz="-0.00000305" izz="0.00000216" />
+    </inertial>
+    <contact>
+      <lateral_friction value="1.0" />
+      <restitution value="0.5" />
+    </contact>
+  </link>
+  <joint name="FR_ANKLE" type="fixed">
+    <parent link="FR_LOWER_LEG" />
+    <child link="FR_FOOT" />
+    <origin rpy="0 0 0" xyz="0 -0.008 -0.16" />
+    <limit effort="1000" lower="-10" upper="10" velocity="1000" />
+    <dynamics damping="0.0" friction="0.0" />
+  </joint>
+  <link name="FR_FOOT">
+    <inertial>
+      <origin rpy="0 0 0" xyz="0 0 0.00035767" />
+      <mass value="0.00693606" />
+      <inertia ixx="0.00000057" ixy="0.0" ixz="0.0" iyy="0.00000084" iyz="0.0" izz="0.00000053" />
+    </inertial>
+    <contact>
+      <lateral_friction value="1.0" />
+      <restitution value="0.5" />
+    </contact>
+  </link>
+  <joint name="HL_HAA" type="revolute">
+    <parent link="base_link" />
+    <child link="HL_SHOULDER" />
+    <limit effort="1000" lower="-10" upper="10" velocity="1000" />
+    <axis xyz="1 0 0" />
+    <origin rpy="0 0 0" xyz="-0.1946 0.0875 0" />
+    <dynamics damping="0.0" friction="0.0" />
+  </joint>
+  <link name="HL_SHOULDER">
+    <inertial>
+      <mass value="0.14853845" />
+      <origin rpy="0 0 0" xyz="0.07870700 0.01 0." />
+      <inertia ixx="0.00003024" ixy="0.00004671" ixz="0.0" iyy="0.00041193" iyz="0.0" izz="0.00041107" />
+    </inertial>
+  </link>
+  <joint name="HL_HFE" type="revolute">
+    <parent link="HL_SHOULDER" />
+    <child link="HL_UPPER_LEG" />
+    <limit effort="1000" lower="-10" upper="10" velocity="1000" />
+    <axis xyz="0 1 0" />
+    <origin rpy="0 0 0" xyz="0 0.014 0" />
+    <dynamics damping="0.0" friction="0.0" />
+  </joint>
+  <link name="HL_UPPER_LEG">
+    <inertial>
+      <origin rpy="0 0 0" xyz="0.00001377 0.01935853 -0.07870700" />
+      <mass value="0.14853845" />
+      <inertia ixx="0.00041107" ixy="0.0" ixz="0.0" iyy="0.00041193" iyz="0.00004671" izz="0.00003024" />
+    </inertial>
+    <contact>
+      <lateral_friction value="1.0" />
+      <restitution value="0.5" />
+    </contact>
+  </link>
+  <joint name="HL_KFE" type="revolute">
+    <parent link="HL_UPPER_LEG" />
+    <child link="HL_LOWER_LEG" />
+    <limit effort="1000" lower="-10" upper="10" velocity="1000" />
+    <axis xyz="0 1 0" />
+    <origin rpy="0 0 0" xyz="0 0.03745 -0.16" />
+    <dynamics damping="0.0" friction="0.0" />
+  </joint>
+  <link name="HL_LOWER_LEG">
+    <inertial>
+      <origin rpy="0 0 0" xyz="0.0 0.00787644 -0.08928215" />
+      <mass value="0.03070001" />
+      <inertia ixx="0.00012024" ixy="0.0" ixz="0.0" iyy="0.00012029" iyz="0.00000305" izz="0.00000216" />
+    </inertial>
+    <contact>
+      <lateral_friction value="1.0" />
+      <restitution value="0.5" />
+    </contact>
+  </link>
+  <joint name="HL_ANKLE" type="fixed">
+    <parent link="HL_LOWER_LEG" />
+    <child link="HL_FOOT" />
+    <origin rpy="0 0 0" xyz="0 0.008 -0.16" />
+    <limit effort="1000" lower="-10" upper="10" velocity="1000" />
+    <dynamics damping="0.0" friction="0.0" />
+  </joint>
+  <link name="HL_FOOT">
+    <inertial>
+      <origin rpy="0 0 0" xyz="0 0 0.00035767" />
+      <mass value="0.00693606" />
+      <inertia ixx="0.00000057" ixy="0.0" ixz="0.0" iyy="0.00000084" iyz="0.0" izz="0.00000053" />
+    </inertial>
+    <contact>
+      <lateral_friction value="1.0" />
+      <restitution value="0.5" />
+    </contact>
+  </link>
+  <joint name="HR_HAA" type="revolute">
+    <parent link="base_link" />
+    <child link="HR_SHOULDER" />
+    <limit effort="1000" lower="-10" upper="10" velocity="1000" />
+    <axis xyz="1 0 0" />
+    <origin rpy="0 0 0" xyz="-0.1946 -0.0875 0" />
+    <dynamics damping="0.0" friction="0.0" />
+  </joint>
+  <link name="HR_SHOULDER">
+    <inertial>
+      <mass value="0.14853845" />
+      <origin rpy="0 0 0" xyz="0.07870700 -0.01 0." />
+      <inertia ixx="0.00003024" ixy="-0.00004671" ixz="0.0" iyy="0.00041193" iyz="0.0" izz="0.00041107" />
+    </inertial>
+  </link>
+  <joint name="HR_HFE" type="revolute">
+    <parent link="HR_SHOULDER" />
+    <child link="HR_UPPER_LEG" />
+    <limit effort="1000" lower="-10" upper="10" velocity="1000" />
+    <axis xyz="0 1 0" />
+    <origin rpy="0 0 0" xyz="0 -0.014 0" />
+    <dynamics damping="0.0" friction="0.0" />
+  </joint>
+  <link name="HR_UPPER_LEG">
+    <inertial>
+      <origin rpy="0 0 0" xyz="-0.00001377 -0.01935853 -0.07870700" />
+      <mass value="0.14853845" />
+      <inertia ixx="0.00041107" ixy="0.0" ixz="0.0" iyy="0.00041193" iyz="-0.00004671" izz="0.00003024" />
+    </inertial>
+    <contact>
+      <lateral_friction value="1.0" />
+      <restitution value="0.5" />
+    </contact>
+  </link>
+  <joint name="HR_KFE" type="revolute">
+    <parent link="HR_UPPER_LEG" />
+    <child link="HR_LOWER_LEG" />
+    <limit effort="1000" lower="-10" upper="10" velocity="1000" />
+    <axis xyz="0 1 0" />
+    <origin rpy="0 0 0" xyz="0 -0.03745 -0.16" />
+    <dynamics damping="0.0" friction="0.0" />
+  </joint>
+  <link name="HR_LOWER_LEG">
+    <inertial>
+      <origin rpy="0 0 0" xyz="0.0 -0.00787644 -0.08928215" />
+      <mass value="0.03070001" />
+      <inertia ixx="0.00012024" ixy="0.0" ixz="0.0" iyy="0.00012029" iyz="-0.00000305" izz="0.00000216" />
+    </inertial>
+    <contact>
+      <lateral_friction value="1.0" />
+      <restitution value="0.5" />
+    </contact>
+  </link>
+  <joint name="HR_ANKLE" type="fixed">
+    <parent link="HR_LOWER_LEG" />
+    <child link="HR_FOOT" />
+    <origin rpy="0 0 0" xyz="0 -0.008 -0.16" />
+    <limit effort="1000" lower="-10" upper="10" velocity="1000" />
+    <dynamics damping="0.0" friction="0.0" />
+  </joint>
+  <link name="HR_FOOT">
+    <inertial>
+      <origin rpy="0 0 0" xyz="0 0 0.00035767" />
+      <mass value="0.00693606" />
+      <inertia ixx="0.00000057" ixy="0.0" ixz="0.0" iyy="0.00000084" iyz="0.0" izz="0.00000053" />
+    </inertial>
+    <contact>
+      <lateral_friction value="1.0" />
+      <restitution value="0.5" />
+    </contact>
+  </link>
+</robot>

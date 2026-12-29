@@ -21,7 +21,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
-from pydrake.all import MultibodyForces, MultibodyPlant, Parser, Quaternion, RigidTransform
+from pydrake.all import MultibodyForces, MultibodyPlant, Parser, Quaternion, RigidTransform, RollPitchYaw, SpatialInertia, UnitInertia
 
 ROOT = Path(__file__).resolve().parents[1]
 WORLD = "world of the file"
@@ -67,6 +67,27 @@ def build(text, root, is_free):
     return plant
 
 
+def weigh(plant, context, text):
+    """Gives Drake the masses and inertias of the file. If no body has them, its parser takes others, with no more than a warning."""
+    for link in ET.fromstring(text).findall("link"):
+        inertial = link.find("inertial")
+        if inertial is None or inertial.find("inertia") is None:
+            continue
+        moments = [float(inertial.find("inertia").get(name, 0)) for name in ("ixx", "iyy", "izz", "ixy", "ixz", "iyz")]
+        origin = inertial.find("origin")
+        numbers = lambda name: [float(x) for x in (origin.get(name) if origin is not None and origin.get(name) else "0 0 0").split()]
+        mass, center = float(inertial.find("mass").get("value")), np.array(numbers("xyz"))
+        # Drake counts inertias per kg, so nothing cannot have one. This is close enough to nothing.
+        mass = mass if mass > 0 else 1e-15 * (max(moments) > 0)
+        if mass == 0:
+            continue
+        xx, yy, zz, xy, xz, yz = np.array(moments) / mass
+        turn = RollPitchYaw(numbers("rpy")).ToRotationMatrix().matrix()
+        about = turn @ np.array([[xx, xy, xz], [xy, yy, yz], [xz, yz, zz]]) @ turn.T + center @ center * np.eye(3) - np.outer(center, center)
+        unit = UnitInertia(about[0, 0], about[1, 1], about[2, 2], about[0, 1], about[0, 2], about[1, 2])
+        plant.GetBodyByName(link.get("name")).SetSpatialInertiaInBodyFrame(context, SpatialInertia(mass, center, unit, skip_validity_check=True))
+
+
 def torques(plant, context, a):
     forces = MultibodyForces(plant)
     plant.CalcForceElementsContribution(context, forces)
@@ -86,6 +107,7 @@ def answer(text, seed):
 
     plant = build(text, root, is_free=False)
     context = plant.CreateDefaultContext()
+    weigh(plant, context, text)
     q, v, a = np.zeros(plant.num_positions()), np.zeros(plant.num_velocities()), np.zeros(plant.num_velocities())
     for name, (position, speed, change) in motion.items():
         joint = plant.GetJointByName(name)
@@ -103,6 +125,7 @@ def answer(text, seed):
 
     plant = build(text, root, is_free=True)
     context, base = plant.CreateDefaultContext(), plant.GetBodyByName(root)
+    weigh(plant, context, text)
     place, turn = rng.normal(size=3), rng.normal(size=4)
     turn /= np.linalg.norm(turn)
     speeds, changes = rng.uniform(-2, 2, 6), rng.uniform(-5, 5, 6)
@@ -122,7 +145,9 @@ def answer(text, seed):
     row("free", root, *place, *turn, *speeds, *changes, *found[first + 3:first + 6], *(rotation.T @ found[first:first + 3]))
     for name in names:
         row("torque", name, found[plant.GetJointByName(name).velocity_start()])
-    row("center", root, plant.CalcTotalMass(context), *plant.CalcCenterOfMassPositionInWorld(context))
+    total = plant.CalcTotalMass(context)
+    weight = [total, *(plant.CalcCenterOfMassPositionInWorld(context) if total > 0 else np.zeros(3))]
+    row("center", root, *weight)
     return "\n".join(["# py/urdf_reference.py wrote this. Do not edit.", *lines]) + "\n"
 
 
