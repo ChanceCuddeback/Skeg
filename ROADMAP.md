@@ -333,7 +333,7 @@ one to the next.
 
 ## Longer term
 
-- **Orientations in `Mpc` and `Mhe`.** The design is in
+- **Orientations in `Mhe`.** `Mpc` and `Ilqr` have them. How is in
   [`docs/SKEG.md`](docs/SKEG.md#orientations-in-the-optimizer).
 - **Problems written in Python** that become Rust code, as in OpEn. The solver would not have to change.
 - **Robots with many joints.** [`docs/MULTIBODY.md`](docs/MULTIBODY.md#what-to-do-next) has its own order: slopes

@@ -157,17 +157,15 @@ impl<S: Real, const L: usize, const Q: usize> Limbs<S, L, Q> {
         state: &State<S, N>,
     ) -> [Option<Bound<S, N>>; P] {
         self.urgent::<N, P>(robot, state).map(|near| {
+            let near = near?;
             let Near {
                 pair,
                 gap,
                 speed,
                 way,
                 at,
-            } = near?;
+            } = near;
             let [first, second] = self.pairs[pair].map(|limb| self.shapes[limb].link);
-            // If one is pulled away and the other one the opposite way, that says how each motion changes the gap.
-            let pulled =
-                robot.push(state, first, &at[0], &way) + robot.push(state, second, &at[1], &-way);
             let still = Whole::zeros();
             let anyway = robot.speeding_point(state, &still, first, &at[0])
                 - robot.speeding_point(state, &still, second, &at[1]);
@@ -177,15 +175,53 @@ impl<S: Real, const L: usize, const Q: usize> Limbs<S, L, Q> {
                 - (gap - self.gap) * self.brake * self.brake
                 - anyway.dot(&way);
             Some(Bound {
-                along: Whole {
-                    // Both parts move with the base, so that never changes the gap.
-                    moving: Vector3::zeros(),
-                    turning: Vector3::zeros(),
-                    ..pulled
-                },
+                along: self.opens(robot, state, &near),
                 least,
             })
         })
+    }
+
+    /// The same for a [`Posture`](crate::Posture): how far the robot has to move at least so that the `P` closest pairs are apart.
+    ///
+    /// # Panics
+    ///
+    /// If a limb is on a link that the robot does not have.
+    #[must_use]
+    pub fn gaps<const N: usize, const P: usize>(
+        &self,
+        robot: &Floating<S, N>,
+        state: &State<S, N>,
+    ) -> [Option<Bound<S, N>>; P] {
+        // If nothing moves, the closest ones are the most urgent.
+        let still = State {
+            speeds: Whole::zeros(),
+            ..*state
+        };
+        self.urgent::<N, P>(robot, &still).map(|near| {
+            near.map(|near| Bound {
+                along: self.opens(robot, &still, &near),
+                least: self.gap - near.gap,
+            })
+        })
+    }
+
+    /// How each motion changes the gap between two parts.
+    fn opens<const N: usize>(
+        &self,
+        robot: &Floating<S, N>,
+        state: &State<S, N>,
+        near: &Near<S>,
+    ) -> Whole<S, N> {
+        let [first, second] = self.pairs[near.pair].map(|limb| self.shapes[limb].link);
+        // If one is pulled away and the other one the opposite way, that says it.
+        let pulled = robot.push(state, first, &near.at[0], &near.way)
+            + robot.push(state, second, &near.at[1], &-near.way);
+        Whole {
+            // Both parts move with the base, so that never changes the gap.
+            moving: Vector3::zeros(),
+            turning: Vector3::zeros(),
+            ..pulled
+        }
     }
 }
 

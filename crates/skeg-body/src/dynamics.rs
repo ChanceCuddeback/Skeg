@@ -77,7 +77,7 @@ impl<T> Load<T> {
     }
 
     /// The same for the parent.
-    fn seen_from_parent<S: Real>(&self, frame: &Frame<T>) -> Self
+    pub(crate) fn seen_from_parent<S: Real>(&self, frame: &Frame<T>) -> Self
     where
         T: Number<S>,
     {
@@ -87,7 +87,7 @@ impl<T> Load<T> {
     }
 
     /// What of it a joint has to bear itself.
-    fn along(&self, joint: Joint) -> T
+    pub(crate) fn along(&self, joint: Joint) -> T
     where
         T: Copy,
     {
