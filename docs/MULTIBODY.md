@@ -214,10 +214,11 @@ What is still open: loose snow, stairs of 10 cm, and how much the height drifts 
 ## Then: a robot with four legs that you can buy
 
 - The Go2 of Unitree stands and trots in MuJoCo with the code and the numbers of the made-up robot. Only what it is changed: its file, and 0.01 kg m² for each motor, which the file does not say.
-- **It survives more than the made-up one:** all of 30 shoves of 270 N, where that one survives 13. With its own sensors only, it was all of 15 while it trots. It is heavier, 16 kg instead of 12, and its knees are twice as strong.
-- **The first table was too good.** After hard shoves, its knees turned with up to 31 rad/s, and those of the real one can do 15.7. Now the simulation stops motors that are too fast. That changed little. The other
-  two robots do not have this limit yet.
-- What is still not in it: motors that get weaker before they reach their highest speed, their heat, and the battery. And it has no eyes yet, and no `Feel`.
+- **It survives more than the made-up one:** with the same kind of motors, 113 of 120 shoves of 240 and 270 N, where that one survives 73. It is heavier, 16 kg instead of 12, and its knees are twice as strong.
+- **Motors are not what makes it look good.** After hard shoves, its knees turned with up to 31 rad/s in the first simulation, and those of the real one can do 15.7. So now a `Motor` gets weaker the faster it turns,
+  with the curves that Unitree measured. That hardly changed how much the robots survive. [The plan](plans/2026-12-28-real-motors.md) has the numbers, and what is still missing: a controller that knows its motors, friction with a
+  source, and heat.
+- It has no eyes yet, and no `Feel`.
 
 ## What to do next
 

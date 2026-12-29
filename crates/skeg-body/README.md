@@ -165,8 +165,8 @@ In `examples/ua-legs`, it steers three robots in `MuJoCo`: a made-up one with fo
 | four legs, stands, and may not step | 15 | 6 | 0 | | | | |
 | four legs, stands, and `Walk` may step | | | 15 | 15 | 14 | 15 | 6 |
 | four legs, trots | | | 15 | 15 | 15 | 14 | 7 |
-| Go2, stands | | | 15 | 15 | 15 | 15 | 15 |
-| Go2, trots | | | 15 | 15 | 15 | 15 | 15 |
+| Go2, stands | | | 15 | 15 | 15 | 15 | 14 |
+| Go2, trots | | | 15 | 15 | 15 | 14 | 13 |
 | humanoid, stands | | | 15 | 15 | 15 | 15 | 15 |
 | humanoid, walks | | | 15 | 15 | 15 | 15 | 15 |
 
@@ -181,14 +181,14 @@ And of 60, with a delay of 2 ms, 2 kg that they do not know about, and plates of
 | humanoid, somebody tells it its state, with noise | 60 | 59 | 59 | 60 |
 | humanoid, only its own sensors | 60 | 60 | 58 | 58 |
 | four legs, also without switches in its feet | 59 | 60 | 57 | 54 |
-| Go2, also without switches in its feet | 60 | 60 | 59 | 59 |
+| Go2, also without switches in its feet | 60 | 60 | 60 | 57 |
 | humanoid, also without switches in its feet | 27 | 28 | 25 | 25 |
 
 Arms and legs are solid there. Those of the humanoid have their published shapes, and `Limbs` keeps them apart.
 
-The Go2 comes from its maker's URDF file, through [`skeg-urdf`](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg-urdf). It trots with the numbers of the made-up robot, and none of them was tuned for it. It is
-the only one of the three whose motors cannot turn faster than the file says, 30 rad/s for the hips and 16 rad/s for the knees. For a stroll, it needs 56 % of that, and 76 % of their strength. After hard shoves, they
-get to both limits.
+The Go2 comes from its maker's URDF file, through [`skeg-urdf`](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg-urdf). It trots with the numbers of the made-up robot, and none of them was tuned for it. Its motors get
+weaker the faster they turn, as the real ones do (`Motor`). The others have ideal ones in these tables. With real ones (`--motors real`), the humanoid survives about as many of them, and the made-up robot only fewer of the
+hardest ones, see [what came of it](https://github.com/ChanceCuddeback/Skeg/blob/main/docs/plans/2026-12-28-real-motors.md#what-step-1-came-to).
 
 ### Slopes, ice and snow
 
