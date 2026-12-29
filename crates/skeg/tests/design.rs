@@ -168,3 +168,36 @@ fn single_precision_is_not_enough_for_some_designs() {
     });
     assert!(off > 1e-3, "it got better: {off}. Update the docs");
 }
+
+/// The docs promise an error for a cost or a randomness that is not symmetric or is negative in some direction.
+#[test]
+fn a_cost_that_is_not_valid_is_an_error() {
+    let system = Sampled {
+        transition: Matrix2::new(1.0, 0.1, 0.0, 1.0),
+        input: Vector2::new(0.0, 0.1),
+    };
+    let one = Matrix1::new(1.0);
+    // Negative in one direction, but so little that a gain still comes out.
+    let negative = Matrix2::new(1.0, 0.0, 0.0, -0.5);
+    let lopsided = Matrix2::new(1.0, 2.0, 0.0, 1.0);
+    for cost in [negative, lopsided] {
+        let gain = design::lqr(&system, &cost, &one);
+        assert_eq!(gain, Err(DesignError::NoSolution), "{cost}");
+        // The same for the randomness of a filter.
+        let sensor = RowVector2::new(1.0, 0.0);
+        let steady = design::steady_kalman(&system.transition, &sensor, &cost, &one);
+        assert_eq!(steady.err(), Some(DesignError::NoSolution), "{cost}");
+    }
+
+    // A cost that is 0 in some directions is a valid one, and rounding is no asymmetry.
+    let flat = Matrix2::new(1.0, 0.0, 0.0, 0.0);
+    let rounded = Matrix2::new(1.0, 0.1 + 1e-14, 0.1, 1.0);
+    for cost in [
+        flat,
+        rounded,
+        Matrix2::identity() * 1e-30,
+        Matrix2::identity() * 1e30,
+    ] {
+        assert!(design::lqr(&system, &cost, &one).is_ok(), "{cost}");
+    }
+}

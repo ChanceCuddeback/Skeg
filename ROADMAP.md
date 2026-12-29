@@ -39,13 +39,9 @@ Clock cycles have been counted on an emulated Cortex-M4F. **Nothing has run on r
 **Problem.** A review found places where the code does less than its docs promise, or where the docs promise too
 little to be safe.
 
-- **`design::lqr` accepts costs that are not valid.** It promises `NoSolution` if `error` is not symmetric or is
-  negative, but it never looks. A copy of its loop in NumPy gave a stabilizing gain for `diag(1, -0.5)`, and an
-  asymmetric cost became the average with its transpose, without a word. `steady_kalman` has the same gap for
-  `drift`. `skeg_lab_optimal::lqr` refuses asymmetric costs, but not negative ones either.
-- **The integral of a `Pid` has no limit of its own.** It only stops growing towards a limit that the output is
-  already at. If the proportional or derivative part holds the output at the opposite limit, the integral goes on
-  growing.
+- **`skeg_lab_optimal::lqr` accepts costs that are negative in some direction.** It refuses asymmetric ones.
+  `design::lqr` and `design::steady_kalman` took both until a check was added, with a test: a cost of
+  `diag(1, -0.5)` gave a stabilizing gain where the docs promise `NoSolution`.
 - **A `Pid` cannot be told what really happened.** If something else takes over, such as a person or a second
   controller behind it, its integral does not know. And there is no input for a command that is known in advance
   (feedforward).
@@ -53,43 +49,37 @@ little to be safe.
   `ExtremumSeeker::new`, `Health::new` and `Mpc::new` do, as documented. That is fine for constants, but not for a
   gain that arrives over a cable. Some newer constructors return an error already, such as those of `LinearMpc`,
   `ExactMpc` and `Tube`.
-- **One absurd reading throws a `LinearMpc` off for seconds.** It starts each plan from the last one and its prices,
-  and a reading that is finite but far beyond the limits makes the prices huge. A cart that has to stay within 1 m
-  got one reading of 1000 m and then right ones. For 42 to 60 steps of 0.1 s the plans were not solved, and the cart
-  went to between 3.0 and 5.3 m. The status was `OutOfTime` all along, so it did not lie, but the commands were of
-  no use. An `ExactMpc` was back at its usual plan one step later.
-- **A `LinearMpc` cannot say that something is impossible.** From a state that no input can save, it says
-  `OutOfTime`, where an `ExactMpc` says `Stuck`. So nobody can tell "give it more time" from "there is no way".
-- **A `SafetyFilter` does not know how much time has passed.** Its model has one fixed step, and `Guarded::step`
-  gives the time to the controller only. If a step comes late, more room is gone than the filter counted with.
-- **A `SafetyFilter` lets a command through if the room is NaN now.** `check` promises `None` if a number is not
-  finite, also one from your model. It looks at the room after the step and at its slopes, but not at the room in
-  the present state. With NaN only there, it returned the wanted command with the verdict `Changed`.
-- **A sensor that freezes makes a `NoiseLearner` sure of something wrong.** A value that never changes looks like a
-  sensor without noise. With two thermometers that scatter by 0.2 and 5 degrees, the better one froze. Its learned
-  noise and that of the motion went to 0, the filter claimed an uncertainty of 0, and the estimate stayed at the
-  frozen value: up to 7 degrees off after 10 minutes, and 17 after 45. A gate does not help, and nothing keeps a
-  scale from falling without end. No test freezes a sensor.
+- **Without a price, one absurd reading throws a `LinearMpc` off for seconds.** It starts each plan from the last
+  one and its prices, and a reading that is finite but far beyond the limits makes the prices huge. A cart that
+  has to stay within 1 m got one reading of 1000 m and then right ones. For 39 to 52 steps of 0.1 s the plans were
+  not solved, and the cart went to between 2.3 and 4.2 m. Its docs warn of states that no plan can save, and say
+  to set a price, because on real hardware it can happen. With a price of 1 to 10 000, the cart was back to its
+  usual plan after 2 steps, and by its docs a state that no input can save then gives `Stuck`. There is a test for
+  the reading now, and the docs name a single reading. But a `LinearMpc` with limits on its outputs still has no
+  price unless you set one. Without one, it says `OutOfTime` where an `ExactMpc` says `Stuck`.
+- **Alone, a `NoiseLearner` is fooled by a sensor that freezes.** A value that never changes looks like a sensor
+  without noise. With two thermometers that scatter by 0.2 and 5 degrees, the better one froze. Its learned noise
+  and that of the motion went to 0, the filter claimed an uncertainty of 0, and the estimate stayed at the frozen
+  value: up to 7 degrees off after 10 minutes, and 17 after 45. A gate does not help. A `Health` behind it does: it
+  called the sensor quiet within two of its windows in 320 of 320 runs, and without that sensor the filter was as
+  good as it claimed. There is a test for that now, and the docs of `learn` say so. Its example still has no
+  `Health`.
 - **Without a gate, a few glitches spoil what a `NoiseLearner` learns.** The docs say that a reading that is far off
   counts less, and the example has no gate. With one reading in 200 off by 50 degrees, the squared error was 70
   times what the filter claimed. With a gate of 4, it was as claimed.
-- **An `Allocator` gives up on a demand that only nearly equal actuators can meet.** The part that prefers commands
-  in the middle is small compared to each demand, but not compared to the difference between two actuators. If
-  they differ by 1 %, it reaches 96 % of a demand that it could meet in full, and with 0.1 %, 56 %. `reached` says
-  so, but `is_best` is true.
 - **One wrong reading sends a balanced pendulum once around, with an `Mpc` or an `Ilqr`.** It stood upright, and one
   reading said 5 rad/s. The command for that reading hardly moved it. But the next plans started from the one for
   the wrong state, and with right readings again, the pendulum fell, went around once, and stood after 41 to 48
   steps of 0.05 s. With 100 rad/s, it took up to 74 steps and three turns. One that never got the reading did not
   move. The docs say that a plan stays close to the last one, and name `suggest`, but nothing notices the case.
+  For an `Ilqr`, what it remembered before the reading, given back with `restore`, or a suggested plan straight
+  back kept it within 0.007 rad. Both need somebody who notices the reading.
 - **A first plan can go the long way.** A pendulum that starts 0.3 rad from upright, with a motor that could push
-  it straight back, falls and comes up on the other side, with an `Mpc` and with an `Ilqr`. The first plan starts
-  from inputs of 0.
-- **A `Tree` takes a link that nothing resists, and then answers NaN.** A last link without mass, inertia and rotor,
-  such as a flange or the frame of a sensor, passes `Tree::new`. The mass matrix has no inverse then, and
-  `accelerations` is NaN for every joint.
-- **A `Region` takes any shape.** `Region::new` checks nothing. With a shape that is negative in some direction,
-  states that are as far away as you like count as inside.
+  it straight back, falls and comes up on the other side, with an `Mpc` and with an `Ilqr`. From 0.02 rad as well.
+  The first plan starts from inputs of 0, and with those the pendulum falls. `suggest` helps: with the inputs of a
+  simple feedback, both hold it. But only if the next step says that no time has passed. Otherwise the plan is
+  moved on by that time first, and without its first input it lets the pendulum fall as well. The docs of
+  `suggest` say so now, with a test.
 
 **What we add**
 
@@ -97,48 +87,31 @@ little to be safe.
   the last reading, or one that you name, and keeps the cheaper one, for the price of one more pass. And how far a
   state is from where the last plan expected it, in the answer, so that the caller can refuse a reading.
 - A first plan that can come from a `Policy`, such as the LQR that holds the target.
-- `Tree::new` refuses a joint that moves nothing with any mass, or the docs say to join such a link to its parent.
-- `Region::new` refuses a shape that is not symmetric or is negative in some direction.
-- A lowest noise for each source of a `NoiseLearner`, and a way to notice a reading that does not change at all.
-  The docs and the example use a gate, or it weighs far readings so that it does not need one.
-- An `Allocator` whose preference for the middle is small compared to what the actuators can really do together,
-  or docs that say when a demand is not met.
+- An example for `learn` with a `Health` behind it, which stops using a sensor that is called quiet. And a gate in
+  the docs and the example, or far readings count so little that it does not need one.
 
-- A check of both matrices in `lqr` and `steady_kalman`, with a tolerance for rounding, and in
-  `skeg_lab_optimal::lqr` as well.
-- A `LinearMpc` that forgets its prices when they can no longer be right: after a reading that breaks the limits by
-  far more than any plan could mend, or after some steps without a solved plan. And `Stuck` when no plan can keep
-  the limits, as an `ExactMpc` says.
-- The time that has passed as an input of the `SafetyFilter`, or a refusal if it is not the step of its model, and
-  the same in `Guarded`.
-- `None` from `SafetyFilter::check` if the room in the present state is not finite.
-- Limits for the integral of a `Pid`, a way to tell it the command that was applied, so that it takes over without
-  a jump (tracking, or bumpless transfer), and a feedforward input.
+- The check of `design::lqr` in `skeg_lab_optimal::lqr` as well.
+- A decision: should limits on the outputs of a `LinearMpc` have a price unless you say otherwise, or should
+  `with_outputs` ask for one? Its own docs say that hardware needs it.
+- A way to tell a `Pid` the command that was applied, so that it takes over without a jump (tracking, or bumpless
+  transfer), and a feedforward input.
 - A `try_` variant that returns an error for each of these constructors and setters. The ones that panic stay, and
   call it.
 
 **Done when**
 
-- Random asymmetric and negative costs all give `NoSolution`, and costs that are 0 in some directions still work.
-- In a test, the integral stays within its limits for any sequence of inputs, also while a large derivative holds
-  the output at the other end.
+- In `skeg_lab_optimal::lqr`, random negative costs are all refused, and costs that are 0 in some directions
+  still work.
 - After ten seconds of manual control, the first command of the `Pid` differs from the last manual one by no more
   than what the present error calls for.
 - Every `try_` variant has a test with NaN, infinity and numbers out of range, and none panics.
-- After one reading of 1000 m, a `LinearMpc` gives the same command as one that never saw it within a stated number
-  of steps, and the cart stays within its limits. The same test runs for every planner.
-- For states that no input can save, `LinearMpc` and `ExactMpc` give the same status.
-- A step that comes twice as late as the model of a `SafetyFilter` says is refused or counted, and a test shows the
-  room that is left.
-- A room that is NaN in the present state gives `None`.
-- With a sensor that freezes, the error of the estimate stays within what the filter claims, in 20 of 20 runs.
+- After one reading of 1000 m, a `LinearMpc` as the first example of its docs builds it is back to its usual plan
+  within a few steps, and the cart stays within its limits. The same test runs for every planner.
+- The example of `learn` goes on with a sensor that freezes, and its estimate stays within what the filter claims.
 - With one reading in 200 far off, the squared error is at most twice what the filter claims, as the example is
   written.
-- For two actuators that differ by 0.1 %, a demand that can be met is met to 1 %, or `is_best` is false.
 - After one reading of 5 rad/s, a pendulum that stood upright stays within 0.05 rad, with an `Mpc` and an `Ilqr`.
 - From 0.3 rad, it comes back the short way.
-- A tree with a last link without mass is refused, or its accelerations are finite.
-- A region with a shape that is negative in some direction is refused.
 
 ## Step 2: evidence without hardware
 

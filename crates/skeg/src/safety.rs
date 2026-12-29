@@ -67,6 +67,8 @@
 //!
 //! - **It believes your model.** If gusts or a wrong mass can cost some room in a step, say how much with
 //!   [`with_margin`](SafetyFilter::with_margin).
+//! - **It counts with the step of your model.** If a command lasts longer, because a step came late, more room is gone than it counted
+//!   with. A cart whose commands lasted twice as long got 1 mm beyond its wall, and 17 mm with ten times. A margin covers that as well.
 //! - **It only looks one step ahead.** It gets you past a wall, but not out of a dead end. Several limits that can each be kept may be
 //!   impossible together, such as two walls that are too close. For a plan, see [`optimize`](crate::optimize), and for one that
 //!   also works in gusts, [`optimize::tube`](crate::optimize::tube).
@@ -325,6 +327,10 @@ impl<B, S: Real, const M: usize, const C: usize> SafetyFilter<B, S, M, C> {
             return None;
         }
         let room = self.barriers.room::<S>(state);
+        // Without the room that there is now, nobody knows how much of it may go.
+        if !all_finite(&room) {
+            return None;
+        }
         let needed = room - room.component_mul(&self.shares) + self.margins;
         let clamped = self.clamped(wanted);
         let room = self.room_after(state, &clamped)?;
