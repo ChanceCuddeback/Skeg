@@ -104,8 +104,6 @@ cargo run --release --bin body_free -- laws      # or: held balance symmetry rat
 In this order. The points were in step 1 of the roadmap unless it says otherwise.
 
 1. **Ask the owner, do not decide:**
-   - Should limits on the outputs of a `LinearMpc` have a price unless somebody says otherwise? Its own docs say that
-     hardware needs one.
    - `Pid`: a way to tell it the command that was applied, and a feedforward input. That adds to what a `Pid` saves,
      and step 6 of the roadmap wants a number for the format of saved states first.
    - Solvers will not be `Copy` (decided, step 2 of the roadmap). When to do it is open.
@@ -127,6 +125,10 @@ The first four points, later on the same day, in pull requests #72 to #75:
 - **`Floating::balance` lost an edge to rounding,** for about 1 in 20 000 to 30 000 places of two flat feet side by side.
   That is fixed. All else held: the laws of motion under random pushes, points that are held, `Walk` and `WholeBody` in a
   room that is turned, and `Sense` and `Touch` on that walk. It was one made-up robot with four legs on a simple floor. (#72)
+
+Then the owner decided that limits on the outputs of a `LinearMpc` have a price unless somebody sets one. While that was
+tried, `ExactMpc` turned out to have one that was too low for a target far away, and 0 if the end of the plan costs
+nothing. Both follow from the model and the distance to the target now.
 
 And once more, a finding was a mistake in the experiment: `Sense` seemed to be off by 3 cm, but it had been started while the
 robot moved. Its docs say not to.
