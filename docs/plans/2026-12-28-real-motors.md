@@ -92,7 +92,16 @@ These are single runs without noise. With ideal motors, the last one gets to 20.
 So up to 20 kg, it stands, and then it tips over, about 1 kg later if it knows its motors. The body also sinks, from 31.5 cm without a load to 24.7 cm with 20 kg, the same for both. At first we counted who was "still up". That
 said 30 of 30 with 21 kg and 0 of 30 with 23 kg, but it was mostly about where we had put the limit.
 
-**Shoves:** SHOVES
+**Shoves:** nothing gained, and perhaps a bit lost. Counted as in step 1 (`python py/mujoco_legs.py --table go2 --motors known`):
+
+| real motors | 150 to 210 N, of 180 | 240 and 270 N, of 120 | everything is hard, no switches, of 240 |
+|---|---|---|---|
+| Go2, does not know them | 180 | 113 | 237 |
+| Go2, knows them | 180 | 110 | 237 |
+| made-up robot, does not know them | 180 | 73 | 233 |
+| made-up robot, knows them | 178 | 69 | 228 |
+
+Each difference is small enough to be chance, but none of them goes the other way, and we wanted at least as many. So **this point is not met.** It stays switched off unless one asks for it. The humanoid can know its motors as well, but nobody has counted that.
 
 **On the chip,** it costs nothing if one does not use it. If one does, a step for the made-up robot takes 1.37 ms instead of 1.32 while it stands, and 2.19 instead of 2.13 while it walks and gets hit. The worst one takes
 3.70 instead of 3.65. (`python run.py legs_walk --rounds 1` in `tools/on-chip`.) So it is a bit slower, by 2 to 4 %, and the plan said that it must not be.
