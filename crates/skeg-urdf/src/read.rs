@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use quick_xml::{Reader, Writer, events::Event};
 use skeg::nalgebra::{Matrix3, Rotation3, Vector3};
 use skeg_body::{Base, Joint, Link, Tree};
 use urdf_rs::JointType;
@@ -10,7 +11,8 @@ use crate::{BadRobot, JointInfo, Part, Robot, robot::Frame};
 const WORLD: &str = "world";
 
 pub(crate) fn read(text: &str) -> Result<Robot, BadRobot> {
-    let mut file = urdf_rs::read_from_string(text).map_err(|bad| BadRobot::Syntax(bad.into()))?;
+    let bare = without_looks(text).map_err(|bad| BadRobot::Syntax(bad.into()))?;
+    let mut file = urdf_rs::read_from_string(&bare).map_err(|bad| BadRobot::Syntax(bad.into()))?;
     let first = add_world_and_find_first(&mut file)?;
     let bodies: HashMap<_, _> = file
         .links
@@ -66,6 +68,24 @@ pub(crate) fn read(text: &str) -> Result<Robot, BadRobot> {
         let names = waiting.iter().map(|joint| joint.name.clone());
         Err(BadRobot::Circle(names.collect()))
     }
+}
+
+/// The same file without shapes and colors. Nothing here needs them, and `urdf-rs` refuses the whole robot if there is a mistake in one.
+fn without_looks(text: &str) -> Result<String, quick_xml::Error> {
+    let is_look = |name: &[u8]| matches!(name, b"visual" | b"collision" | b"material");
+    let (mut reader, mut writer) = (Reader::from_str(text), Writer::new(Vec::new()));
+    loop {
+        match reader.read_event()? {
+            Event::Eof => break,
+            Event::Start(tag) if is_look(tag.name().as_ref()) => {
+                reader.read_to_end(tag.name())?;
+            }
+            Event::Empty(tag) if is_look(tag.name().as_ref()) => {}
+            event => writer.write_event(event)?,
+        }
+    }
+    // It was a `str` before, and only whole tags are gone.
+    Ok(String::from_utf8_lossy(&writer.into_inner()).into_owned())
 }
 
 /// Checks how links and joints hang together, and says which link hangs on nothing.

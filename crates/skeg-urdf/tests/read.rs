@@ -257,13 +257,40 @@ fn what_is_no_tree_of_hinges_and_sliders_is_refused() {
 
 #[test]
 fn what_is_no_urdf_says_why() {
-    for text in ["", "robot", "<robot><link/></robot>"] {
+    for text in [
+        "",
+        "robot",
+        "<robot><link/></robot>",
+        "<robot><link name=\"a\"><visual></link></robot>",
+        "<robot><link name=\"a\"/>",
+    ] {
         let bad = Robot::read(text).unwrap_err();
         assert!(matches!(bad, BadRobot::Syntax(_)), "{text}: {bad}");
         assert!(bad.source().is_some());
     }
     let heavy = small(&["a"], "").replace(r#"mass value="1""#, r#"mass value="-1""#);
     assert!(matches!(Robot::read(&heavy), Err(BadRobot::Mass(name)) if name == "a"));
+}
+
+/// Shapes and colors do not matter here, so mistakes in them must not either. The first two are in files of iCub, Romeo and Go2.
+#[test]
+fn how_it_looks_does_not_matter() {
+    let plain = small(&["a", "b"], &joint("j", "revolute", "a", "b", ""));
+    let shape = r#"<geometry><box size="1 1 1"/></geometry>"#;
+    for looks in [
+        format!(r#"<visual>{shape}<material name="x"><texture/></material></visual>"#),
+        format!(r#"<visual>{shape}<material name="x"/><material name="y"/></visual>"#),
+        "<visual/><collision><geometry><mesh/></geometry></collision>".into(),
+    ] {
+        let text = plain.replace("</inertial>", &format!("</inertial>{looks}"));
+        assert_ne!(text, plain);
+        assert_eq!(Robot::read(&text).unwrap(), Robot::read(&plain).unwrap());
+    }
+    let named = plain.replace(
+        "<link name=\"a\"",
+        "<material><texture/></material><link name=\"a\"",
+    );
+    assert_eq!(Robot::read(&named).unwrap(), Robot::read(&plain).unwrap());
 }
 
 #[test]
