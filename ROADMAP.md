@@ -67,13 +67,6 @@ little to be safe.
 - **Without a gate, a few glitches spoil what a `NoiseLearner` learns.** The docs say that a reading that is far off
   counts less, and the example has no gate. With one reading in 200 off by 50 degrees, the squared error was 70
   times what the filter claimed. With a gate of 4, it was as claimed.
-- **One wrong reading sends a balanced pendulum once around, with an `Mpc` or an `Ilqr`.** It stood upright, and one
-  reading said 5 rad/s. The command for that reading hardly moved it. But the next plans started from the one for
-  the wrong state, and with right readings again, the pendulum fell, went around once, and stood after 41 to 48
-  steps of 0.05 s. With 100 rad/s, it took up to 74 steps and three turns. One that never got the reading did not
-  move. The docs say that a plan stays close to the last one, and name `suggest`, but nothing notices the case.
-  For an `Ilqr`, what it remembered before the reading, given back with `restore`, or a suggested plan straight
-  back kept it within 0.007 rad. Both need somebody who notices the reading.
 - **A first plan can go the long way.** A pendulum that starts 0.3 rad from upright, with a motor that could push
   it straight back, falls and comes up on the other side, with an `Mpc` and with an `Ilqr`. From 0.02 rad as well.
   The first plan starts from inputs of 0, and with those the pendulum falls. `suggest` helps: with the inputs of a
@@ -83,9 +76,6 @@ little to be safe.
 
 **What we add**
 
-- A planner that does not let one reading replace a good plan. For example, it also tries the plan from before
-  the last reading, or one that you name, and keeps the cheaper one, for the price of one more pass. And how far a
-  state is from where the last plan expected it, in the answer, so that the caller can refuse a reading.
 - A first plan that can come from a `Policy`, such as the LQR that holds the target.
 - An example for `learn` with a `Health` behind it, which stops using a sensor that is called quiet. And a gate in
   the docs and the example, or far readings count so little that it does not need one.
@@ -110,7 +100,6 @@ little to be safe.
 - The example of `learn` goes on with a sensor that freezes, and its estimate stays within what the filter claims.
 - With one reading in 200 far off, the squared error is at most twice what the filter claims, as the example is
   written.
-- After one reading of 5 rad/s, a pendulum that stood upright stays within 0.05 rad, with an `Mpc` and an `Ilqr`.
 - From 0.3 rad, it comes back the short way.
 
 ## Step 2: evidence without hardware

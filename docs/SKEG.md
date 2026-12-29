@@ -107,6 +107,12 @@ in our tests on a computer.
 - **Steps can get longer again.** With the method from the paper they only get shorter, and in one of our
   tests it then crawled through 20 000 iterations without getting anywhere.
 
+- **A planner does not keep the plan from before the last reading** (December 2026). One wrong reading can make a
+  pendulum that stands upright go around once. We tried to plan from both plans and to keep the cheaper one. With
+  feedback and plans of up to 1.5 s, none of 1440 runs fell then, but the command for the wrong reading still pushed the
+  pendulum by 0.04 rad. If the reading was refused, none fell either, and it stayed within 0.015 rad. That needs no more
+  memory and nothing new, so the docs of `Mpc` say how to do it. To repeat it, run
+  `cargo run --release --bin wrong_reading` in `tools/review`.
 - **One way for all limits.** `Mpc`, `Mhe` and `Optimizer` share it. A number has to be not above 0, or
   exactly 0. Simple shapes are [sets](../crates/skeg/src/optimize/sets.rs) instead, which is much faster.
 

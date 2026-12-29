@@ -269,7 +269,16 @@ pub struct MpcState<S, const N: usize, const M: usize, const H: usize, const C: 
 ///   it only notices an error at the next one. More computing does not help against that. Try it in a
 ///   simulation whose parameters are 10 % off.
 /// - **Long plans of unstable systems** are hard on the numbers, because a small change at first makes a
-///   large one at the end. Plan about as long as the system takes to react, and not much longer.
+///   large one at the end. Plan about as long as the system takes to react, and not much longer. The pendulum in the
+///   example of [`Ilqr`](super::ilqr::Ilqr) falls e times as far in 0.3 s. With a bit of noise and the feedback, it stood in 40 of 40 runs
+///   with plans of up to 1.5 s, but not in 10 of 40 with plans of 2.5 s.
+/// - **One wrong reading can spoil a good plan,** because the next plan starts from the one for the wrong state. The same
+///   pendulum stood upright, and one reading said 5 rad/s. With plans of up to 0.75 s, that did little. With plans of 1.5 s, it
+///   fell and went around once, even with the feedback. So refuse such a reading, with a filter that has a
+///   [gate](crate::kalman::Kalman::with_gate), or like this: compare each state with [where](Task::next) the last one and its input should have led.
+///   If it is much further off than noise and pushes explain, do not plan with it. Give the [command](crate::Policy::command) of the
+///   last [`plan`](Self::plan) for the expected state, and count the time of both steps next time. Then nothing happened in 40 of 40 runs.
+///   Refuse only one in a row, because what the next reading says as well is real.
 #[derive(Clone, Copy, Debug)]
 pub struct Mpc<
     S,
