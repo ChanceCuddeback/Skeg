@@ -50,7 +50,7 @@ fn walks<const N: usize, const F: usize>(
                     touching,
                     planned,
                     effort,
-                    pushes: world.pushes().map(|push| push.cast()),
+                    pushes: world.pushes().map(Vector3::cast),
                     corrected: Vector3::zeros(),
                 },
                 time,

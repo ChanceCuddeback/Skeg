@@ -74,14 +74,14 @@ fn standing<const N: usize, const F: usize>() -> Trodden<f64, N, F> {
 }
 
 /// What the robot wanted, if the base should not speed up.
-fn wants<const N: usize, const F: usize>(pushes: [Vector3<f64>; F]) -> Option<Effort<f64, N, F>> {
-    Some(Effort {
+fn wants<const N: usize, const F: usize>(pushes: [Vector3<f64>; F]) -> Effort<f64, N, F> {
+    Effort {
         torques: SVector::zeros(),
         pushes,
         accelerations: Whole::zeros(),
         is_best: true,
         rounds: 0,
-    })
+    }
 }
 
 fn tilt(spot: &Spot<f64>) -> [f64; 2] {
@@ -211,7 +211,7 @@ fn block(wanted: f64, friction: f64, seconds: f64, is_told: bool) -> Vec<f64> {
             let change = way * (gets - wanted) * 9.81 * STEP;
             speed += change;
             let mut now = standing();
-            now.effort = wants(push(wanted));
+            now.effort = Some(wants(push(wanted)));
             now.pushes = push(gets);
             if is_told {
                 now.state.speeds.moving = speed;
@@ -252,7 +252,7 @@ fn only_a_foot_that_slides_shows_ice() {
         let mut feel = feel::<0, 1>([None], [Vector3::zeros()], GUESS);
         for k in 0..500 {
             let mut now = standing();
-            now.effort = wants(push(0.3));
+            now.effort = Some(wants(push(0.3)));
             now.pushes = push(if k < until { gets } else { 0.3 });
             now.state.speeds.moving.x = if k < until {
                 -change * STEP * f64::from(k)
@@ -269,7 +269,7 @@ fn only_a_foot_that_slides_shows_ice() {
         for k in 0..500 {
             let mut now = standing();
             now.planned = [planned];
-            now.effort = wants(push(0.3).map(|push| push * load));
+            now.effort = Some(wants(push(0.3).map(|push| push * load)));
             now.pushes = push(0.1).map(|push| push * load);
             now.state.speeds.moving.x = -2.0 * f64::from(k) * STEP;
             let Footing { friction, .. } = feel.step(&now, Elapsed::seconds(STEP)).unwrap();
@@ -287,7 +287,7 @@ fn it_dares_more_if_its_feet_hold() {
         let mut friction = 0.0;
         for k in 1..=(seconds / STEP) as usize {
             let mut now = standing();
-            now.effort = wants(push(part));
+            now.effort = Some(wants(push(part)));
             now.pushes = push(gets);
             now.state.speeds.moving.x = -speed * k as f64 * STEP;
             friction = feel.step(&now, Elapsed::seconds(STEP)).unwrap().friction;
@@ -321,7 +321,7 @@ fn it_notices_a_slide_once() {
         let (wanted, gets) = if knows { (0.02, 0.02) } else { (0.35, 0.1) };
         speed -= if knows { 0.0 } else { 4.0 * STEP };
         let mut now = standing();
-        now.effort = wants(push(wanted));
+        now.effort = Some(wants(push(wanted)));
         now.pushes = push(gets);
         now.state.speeds.moving.x = speed;
         friction = feel.step(&now, Elapsed::seconds(STEP)).unwrap().friction;
@@ -360,7 +360,7 @@ fn a_ball_that_rolls_does_not_slide() {
             now.state.pose.turn = UnitQuaternion::from_euler_angles(0.0, 0.0, 2.0);
             now.state.speeds.turning = now.state.pose.turn.inverse() * Vector3::y() * turning;
             now.state.speeds.moving.x = 0.05 * turning;
-            now.effort = wants([Vector3::new(0.3, 0.0, 1.0) * WEIGHT]);
+            now.effort = Some(wants([Vector3::new(0.3, 0.0, 1.0) * WEIGHT]));
             now.pushes = [Vector3::new(0.1, 0.0, 1.0) * WEIGHT];
             friction = feel.step(&now, Elapsed::seconds(STEP)).unwrap().friction;
         }
@@ -397,7 +397,7 @@ fn it_feels_how_far_it_sinks_in() {
     assert!((sink - sure(0.02)).abs() < 1e-4 && uneven < 2e-3, "{sink}");
     let Footing { sink, uneven, .. } = deep([0.03, 0.01], 40).footing();
     let (middle, half) = (
-        (sure(0.03) + sure(0.01)) / 2.0,
+        f64::midpoint(sure(0.03), sure(0.01)),
         (sure(0.03) - sure(0.01)) / 2.0,
     );
     println!("{sink} ± {uneven}");
@@ -456,7 +456,7 @@ fn nonsense_changes_nothing() {
     let mut feel = feel::<1, 4>([None, None, Some(0), Some(0)], points, GUESS);
     assert_eq!(feel.spot(&Vector2::zeros()), None);
     let mut fine = standing();
-    fine.effort = wants([Vector3::z() * 50.0; 4]);
+    fine.effort = Some(wants([Vector3::z() * 50.0; 4]));
     let step = Elapsed::seconds(STEP);
     for _ in 0..50 {
         feel.step(&fine, step).unwrap();
