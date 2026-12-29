@@ -98,7 +98,7 @@ def height(ahead, slope=0.0, stairs=None, edge=EDGE):
 
 
 def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, how="", load=0.0, rough=0.0, late=0, switches=False, unlike=0.0, seed=4, solid=True, careless=False,
-             slope=0.0, sink=0.0, stairs=None, edge=EDGE, heading=0.0, sight=None, heard=None, motors=None):
+             slope=0.0, sink=0.0, stairs=None, edge=EDGE, heading=0.0, sight=None, heard=None, motors=None, stage=None):
     """Returns one row for each step: the time, where everything really is and how it moves, what the controller answered, the real forces and places of the feet, and where it thinks that it is, how fast it moves and which feet stand.
 
     The controller only gets what its sensors say. It has a gyroscope and an accelerometer with noise and with constant errors, its joints, which are not calibrated perfectly, and the currents of its motors. If it `looks`, it also needs
@@ -109,6 +109,7 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, h
     one foot, makes a hole of `sink` m that stays. That is a simple model, and nobody compared it with real snow. `stairs` are from `flight`. Slopes begin at `edge`. All of that lies along the x axis of the room, and at
     first, the robot looks to the left of that by `heading`, in rad.
     With "real" `motors`, they get weaker the faster they turn, as those of the maker do. With "ideal" ones, they do all that the controller asks for. Without a word, it is what `--motors` says.
+    A `stage` has more to stand on or to hold, see `mujoco_carry.py`, and then the robot has the shape of its hands.
     What the controller gets to hear in each step ends up in `heard`, if that is a list. If it is not `solid`, its limbs go through each other. If it is `careless`, its controller does not know that they are solid.
     """
     rng = np.random.default_rng(3)
@@ -120,6 +121,8 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, h
     hulls = []
     if radius == 0 and solid:
         lines = (Path(__file__).parent / "g1_shapes.txt").read_text().splitlines()[1:]
+        if stage:
+            lines += stage.hands
         hulls = [(int(link), " ".join(points)) for link, *points in map(str.split, lines)]
     assets = "".join(f'<mesh name="hull{i}" vertex="{points}"/>' for i, (_, points) in enumerate(hulls))
 
@@ -189,6 +192,9 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, h
             place = np.array([x - 9.5, y - 13.5]) * 0.1
             if high > 1e-4 and np.abs(place).max() > 0.35:
                 world += f'<geom type="box" size="0.05 0.05 {high}" pos="{place[0]} {place[1]} {high}" {ground}/>'
+    if stage:
+        world += stage.world
+        snow += stage.things
     robot = Robot(control.links, control.base, [0, 0, -9.81], extra=shapes, world=world, ends=control.ends.reshape(-1, 2), sticky=control.sticky, assets=assets, after=snow, sensors='<gyro site="sensor"/><accelerometer site="sensor"/>',
                   options=f'timestep="{STEP}" cone="elliptic" impratio="10" integrator="implicitfast"')
     model, data = robot.model, robot.data
@@ -213,6 +219,8 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, h
     felt, gives = [np.r_[0, 0, 0, 0, 0, 9.81]], np.zeros(n)
     if sight:
         sight.begin(control, robot)
+    if stage:
+        stage.begin(robot)
     for k in range(int(seconds / STEP)):
         time = k * STEP
         if k % EVERY == 0:
@@ -228,6 +236,8 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, h
             if sight:
                 sight.look(k)
             answer = control.ask(saw[max(len(saw) - 1 - late, 0)])
+            if stage:
+                stage.look(time)
             if sight:
                 sight.check(k, answer, touching > 0, np.array([data.xpos[link] + data.xmat[link].reshape(3, 3) @ spot for link, spot in zip(links, spots)]))
         gives = does(control.motors, answer[:n], data.qvel[robot.order[6:]]) if (motors or MOTORS) == "real" else answer[:n]
