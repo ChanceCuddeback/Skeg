@@ -93,9 +93,6 @@ little to be safe.
   simple feedback, both hold it. But only if the next step says that no time has passed. Otherwise the plan is
   moved on by that time first, and without its first input it lets the pendulum fall as well. The docs of
   `suggest` do not say for which moment its inputs are, and the example of `Ilqr` gives its first step a time.
-- **A `Tree` takes a link that nothing resists, and then answers NaN.** A last link without mass, inertia and rotor,
-  such as a flange or the frame of a sensor, passes `Tree::new`. The mass matrix has no inverse then, and
-  `accelerations` is NaN for every joint.
 - **A `Region` takes any shape.** `Region::new` checks nothing. With a shape that is negative in some direction,
   states that are as far away as you like count as inside.
 
@@ -106,7 +103,6 @@ little to be safe.
   state is from where the last plan expected it, in the answer, so that the caller can refuse a reading.
 - A first plan that can come from a `Policy`, such as the LQR that holds the target. And docs for `suggest` that
   say for which moment its inputs are, or a `suggest` after which the next step does not move the plan on.
-- `Tree::new` refuses a joint that moves nothing with any mass, or the docs say to join such a link to its parent.
 - `Region::new` refuses a shape that is not symmetric or is negative in some direction.
 - An example for `learn` with a `Health` behind it, which stops using a sensor that is called quiet. And a gate in
   the docs and the example, or far readings count so little that it does not need one.
@@ -142,7 +138,6 @@ little to be safe.
 - For two actuators that differ by 0.1 %, a demand that can be met is met to 1 %, or `is_best` is false.
 - After one reading of 5 rad/s, a pendulum that stood upright stays within 0.05 rad, with an `Mpc` and an `Ilqr`.
 - From 0.3 rad, it comes back the short way.
-- A tree with a last link without mass is refused, or its accelerations are finite.
 - A region with a shape that is negative in some direction is refused.
 
 ## Step 2: evidence without hardware
