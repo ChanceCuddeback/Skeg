@@ -21,11 +21,11 @@ use super::{
     AnyTask, Decision, Limit, Plan, Status,
     curved::{Bends, Curved, Order, Sloped, slopes},
     limits::{length, push_back, raise},
-    plan::Track,
+    plan::{Track, inputs_of},
     sets::Set,
 };
 use crate::{
-    Anytime, Controller, Elapsed,
+    Anytime, Controller, Elapsed, Policy,
     manifold::{Manifold, Space},
     real::{Real, all_finite, real, symmetric},
 };
@@ -149,7 +149,7 @@ pub struct IlqrState<S, const N: usize, const M: usize, const H: usize, const C:
 ///
 /// - **It finds the best plan close to the last one,** not the best of all, and it does not start where
 ///   all is balanced. See [`Mpc`](super::Mpc#what-it-cannot-do) for what that means. If something moved
-///   the system far away from the plan, [`suggest`](Self::suggest) a new one.
+///   the system far away from the plan, suggest a new one, such as what a [policy](Self::suggest_from) would do.
 /// - **One wrong reading can spoil a good plan,** if the system falls over by itself and the plan is long. See there as well, also for how to
 ///   refuse it.
 /// - **A plan that ran out of time may break the [other limits](super::Task::excess).** With a single round per
@@ -432,6 +432,31 @@ where
             ..Track::blank()
         };
         self.memory.caution = Caution::new();
+    }
+
+    /// Starts to plan with what a [`Policy`] would do from a state, such as an [LQR](crate::design::lqr) that holds the target, or the
+    /// last [`Plan`] of another solver. The policy may ask for more than is allowed. Then the plan does what comes closest.
+    ///
+    /// A first plan of zeros can lead far away for something that falls over, and the solver then looks for the best way from
+    /// there. A pendulum that a motor could have pushed straight back from 0.3 rad fell and came up on the other side, with plans of
+    /// 1.5 s. With an LQR as the start, it came straight back.
+    ///
+    /// Do this before the first step, or after something threw the system off. Then give the same state to the next step, with a time of 0, as for
+    /// [`suggest`](Self::suggest).
+    ///
+    /// `false` if the policy has no answer on the way, such as a plan that is too short. Then nothing changes.
+    #[must_use = "it tells whether the policy had an answer"]
+    pub fn suggest_from<L>(&mut self, state: &P::State, policy: &L) -> bool
+    where
+        L: Policy<Scalar = S, State = P::State, Command = SVector<S, M>>,
+    {
+        let next = |k: usize, x: &P::State, u: &SVector<S, M>| self.task.next(k, x, u);
+        let inputs = inputs_of(policy, state, self.step, &self.task.allowed(), next);
+        let Some(inputs) = inputs else {
+            return false;
+        };
+        self.suggest(inputs);
+        true
     }
 
     /// The last plan with its feedback, for a loop that is faster than this. See [`Plan`].

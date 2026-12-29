@@ -43,16 +43,9 @@ little to be safe.
 - **A `Pid` cannot be told what really happened.** If something else takes over, such as a person or a second
   controller behind it, its integral does not know. And there is no input for a command that is known in advance
   (feedforward).
-- **A first plan can go the long way.** A pendulum that starts 0.3 rad from upright, with a motor that could push
-  it straight back, falls and comes up on the other side, with an `Mpc` and with an `Ilqr`. From 0.02 rad as well.
-  The first plan starts from inputs of 0, and with those the pendulum falls. `suggest` helps: with the inputs of a
-  simple feedback, both hold it. But only if the next step says that no time has passed. Otherwise the plan is
-  moved on by that time first, and without its first input it lets the pendulum fall as well. The docs of
-  `suggest` say so now, with a test.
 
 **What we add**
 
-- A first plan that can come from a `Policy`, such as the LQR that holds the target.
 - A way to tell a `Pid` the command that was applied, so that it takes over without a jump (tracking, or bumpless
   transfer), and a feedforward input.
 
@@ -60,7 +53,6 @@ little to be safe.
 
 - After ten seconds of manual control, the first command of the `Pid` differs from the last manual one by no more
   than what the present error calls for.
-- From 0.3 rad, it comes back the short way.
 
 ## Step 2: evidence without hardware
 

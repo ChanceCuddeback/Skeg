@@ -148,6 +148,12 @@ These change a bit with any change of the last digits. In an earlier count, one 
 straight down for 7 s first. From there, all plans of 1 s cost about the same, so nothing tells it where to
 go. `suggest` helps.
 
+**Where does the first plan start?** From inputs of 0, unless you say otherwise. For something that falls over, that can be the wrong
+start. A pendulum 0.3 rad from upright, with a motor that could push it straight back, fell and came up on the other
+side, with plans of 1.5 s from an `Mpc`, an `Ilqr` and a `SamplingMpc`. With plans of 0.75 s, the first two pushed it
+back. `suggest_from` starts from what a `Policy` would do. With the LQR that holds the target, all three
+came straight back.
+
 **How long is a step?** That matters more. With a motor of 5 N and 10 iterations per step, 5 starts with
 each of 5 pendulums, 4 of which are 10 to 20 % heavier, lighter, longer or shorter than the model says:
 
