@@ -40,9 +40,6 @@ Clock cycles have been counted on an emulated Cortex-M4F. **Nothing has run on r
 **Problem.** A review found places where the code does less than its docs promise, or where the docs promise too
 little to be safe.
 
-- **`skeg_lab_optimal::lqr` accepts costs that are negative in some direction.** It refuses asymmetric ones.
-  `design::lqr` and `design::steady_kalman` took both until a check was added, with a test: a cost of
-  `diag(1, -0.5)` gave a stabilizing gain where the docs promise `NoSolution`.
 - **A `Pid` cannot be told what really happened.** If something else takes over, such as a person or a second
   controller behind it, its integral does not know. And there is no input for a command that is known in advance
   (feedforward).
@@ -78,7 +75,6 @@ little to be safe.
   the last reading, or one that you name, and keeps the cheaper one, for the price of one more pass. And how far a
   state is from where the last plan expected it, in the answer, so that the caller can refuse a reading.
 - A first plan that can come from a `Policy`, such as the LQR that holds the target.
-- The check of `design::lqr` in `skeg_lab_optimal::lqr` as well.
 - A decision: should limits on the outputs of a `LinearMpc` have a price unless you say otherwise, or should
   `with_outputs` ask for one? Its own docs say that hardware needs it.
 - A way to tell a `Pid` the command that was applied, so that it takes over without a jump (tracking, or bumpless
@@ -88,8 +84,6 @@ little to be safe.
 
 **Done when**
 
-- In `skeg_lab_optimal::lqr`, random negative costs are all refused, and costs that are 0 in some directions
-  still work.
 - After ten seconds of manual control, the first command of the `Pid` differs from the last manual one by no more
   than what the present error calls for.
 - Every `try_` variant has a test with NaN, infinity and numbers out of range, and none panics.

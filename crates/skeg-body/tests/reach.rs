@@ -3,11 +3,14 @@
 mod common;
 mod robots;
 
+use core::f64::consts::PI;
+
 use common::{Answers, Largest, link, vector};
 use robots::{POINT, each, off};
 use skeg::{
     manifold::Manifold,
     nalgebra::{Matrix3, Rotation3, SVector, UnitQuaternion, Vector3},
+    real::{Real, real},
 };
 use skeg_body::{
     Aim, Base, Bound, Floating, Foot, Joint, Limb, Limbs, Link, Pose, Posture, Pull, Reach, Sought,
@@ -468,6 +471,80 @@ fn it_does_not_fall_over() {
     };
     assert!(find(false) > 0.1);
     assert!((find(true) - 0.08).abs() < 1e-5, "{}", find(true));
+}
+
+/// Two flat feet side by side have four corners on one line, twice. Rounding must not make it lose that edge.
+fn edges_of_flat_feet<S: Real>() {
+    let turned = |angle: f64, [x, y]: [f64; 2]| {
+        let (sin, cos) = angle.sin_cos();
+        [cos * x - sin * y, sin * x + cos * y]
+    };
+    let base = Base {
+        mass: S::one(),
+        center: Vector3::zeros(),
+        inertia: Matrix3::identity(),
+    };
+    let block = Floating::<S, 0>::new(base, []).unwrap();
+    let mut state = State {
+        pose: Pose::origin(),
+        positions: SVector::zeros(),
+        speeds: Whole::zeros(),
+    };
+    for case in 0..100_000 {
+        // All over the room, and turned in every way.
+        let part = |factor: f64| (f64::from(case) * factor).fract() * 2.0 - 1.0;
+        let angle = part(0.618_033_988_75) * PI;
+        let place = [part(0.754_877_666_2) * 3.0, part(0.569_840_290_9) * 3.0];
+        let at = |point: [f64; 2]| {
+            let [x, y] = turned(angle, point);
+            Vector3::new(real(place[0] + x), real(place[1] + y), S::zero())
+        };
+        let corners: [Vector3<S>; 8] = core::array::from_fn(|i| {
+            let side = [0.13, 0.07, -0.07, -0.13][i / 2];
+            at([[0.1, -0.05][i % 2], side])
+        });
+        let mut broken = |point: [f64; 2]| {
+            state.pose.place = at(point);
+            let edges = block.balance(&state, &corners, S::zero());
+            edges.iter().flatten().any(|edge| edge.least > S::zero())
+        };
+        assert!(!broken([0.02, 0.0]), "{case}: it is above its feet");
+        for outside in [[0.5, 0.0], [-0.5, 0.0], [0.0, 0.5], [0.0, -0.5]] {
+            assert!(broken(outside), "{case}: nothing keeps it from {outside:?}");
+        }
+    }
+}
+
+/// The docs say that places on one line keep nothing from the ends of it.
+#[test]
+fn a_line_has_no_ends() {
+    let base = Base {
+        mass: 1.0,
+        center: Vector3::zeros(),
+        inertia: Matrix3::identity(),
+    };
+    let block = Floating::<f64, 0>::new(base, []).unwrap();
+    let places = [-0.1, 0.0, 0.1].map(|x| Vector3::new(x, 0.0, 0.0));
+    let is_broken = |x: f64, y: f64| {
+        let state = State {
+            pose: Pose {
+                place: Vector3::new(x, y, 0.5),
+                ..Pose::origin()
+            },
+            positions: SVector::zeros(),
+            speeds: Whole::zeros(),
+        };
+        let edges = block.balance(&state, &places, 0.0);
+        edges.iter().flatten().any(|edge| edge.least > 0.0)
+    };
+    assert!(is_broken(0.0, 0.01) && is_broken(0.0, -0.01));
+    assert!(!is_broken(0.5, 0.0), "it got better. Update the docs");
+}
+
+#[test]
+fn no_edge_gets_lost() {
+    edges_of_flat_feet::<f32>();
+    edges_of_flat_feet::<f64>();
 }
 
 /// A bound that nobody can keep gives way, and that shows.

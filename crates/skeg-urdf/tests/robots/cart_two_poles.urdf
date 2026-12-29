@@ -1,0 +1,47 @@
+<?xml version="1.0"?>
+<!--
+A cart with a pole on a pole, with 0 hanging down. One force for three joints.
+-->
+<robot name="cart_two_poles">
+  <link name="ground"/>
+  <link name="cart">
+    <inertial>
+      <origin xyz="0 0 0"/>
+      <mass value="2"/>
+      <inertia ixx="0" ixy="0" ixz="0" iyy="0" iyz="0" izz="0"/>
+    </inertial>
+  </link>
+  <link name="first">
+    <inertial>
+      <origin xyz="0 0 -0.5"/>
+      <mass value="0.4"/>
+      <inertia ixx="0" ixy="0" ixz="0" iyy="0" iyz="0" izz="0"/>
+    </inertial>
+  </link>
+  <link name="second">
+    <inertial>
+      <origin xyz="0 0 -0.4"/>
+      <mass value="0.3"/>
+      <inertia ixx="0" ixy="0" ixz="0" iyy="0" iyz="0" izz="0"/>
+    </inertial>
+  </link>
+  <joint name="rail" type="prismatic">
+    <origin xyz="0 0 0"/>
+    <parent link="ground"/>
+    <child link="cart"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="-10" upper="10" effort="0" velocity="0"/>
+  </joint>
+  <joint name="lower_hinge" type="continuous">
+    <origin xyz="0 0 0"/>
+    <parent link="cart"/>
+    <child link="first"/>
+    <axis xyz="0 -1 0"/>
+  </joint>
+  <joint name="upper_hinge" type="continuous">
+    <origin xyz="0 0 -0.5"/>
+    <parent link="first"/>
+    <child link="second"/>
+    <axis xyz="0 -1 0"/>
+  </joint>
+</robot>
