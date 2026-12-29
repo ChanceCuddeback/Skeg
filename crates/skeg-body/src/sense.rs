@@ -117,6 +117,8 @@ pub struct SenseState<S: Real, const F: usize> {
     holds: [Option<Vector3<S>>; F],
     /// How unsure it is about its place, as a variance in m².
     doubt: S,
+    /// By how much its feet corrected its speed in the last step.
+    corrected: Vector3<S>,
 }
 
 /// Works out the [`State`] of a robot with feet from what it feels itself: a gyroscope, an accelerometer, its joints, and which feet stand. (Leg odometry with an
@@ -192,6 +194,7 @@ impl<S: Real, const N: usize, const F: usize> Sense<S, N, F> {
                 place: Vector3::zeros(),
                 holds: [None; F],
                 doubt: S::zero(),
+                corrected: Vector3::zeros(),
             },
         }
     }
@@ -218,6 +221,13 @@ impl<S: Real, const N: usize, const F: usize> Sense<S, N, F> {
         self.memory.known.as_ref().map(RootEstimate::estimate)
     }
 
+    /// By how much its feet corrected its speed in the last step, in the axes of the room, in m/s.
+    ///
+    /// That is what the gyroscope and the accelerometer did not expect. If it adds up in one direction, they were off, or a foot slides that should stand. [`Feel`](crate::Feel) wants to know that.
+    pub const fn corrected(&self) -> Vector3<S> {
+        self.memory.corrected
+    }
+
     /// Corrects where it is and which way it looks. Call it after [`step`](Controller::step), whenever there is something new. Any rate will do, and it need not be regular.
     ///
     /// The better it knows its place itself, the less it moves. So noise in what it sees hardly shakes it, and the drift still goes away. Before the first step, nothing happens.
@@ -239,6 +249,7 @@ impl<S: Real, const N: usize, const F: usize> Sense<S, N, F> {
             mut place,
             mut holds,
             mut doubt,
+            corrected,
             ..
         } = self.memory;
         if let Some((heading, noise)) = sight.heading {
@@ -282,6 +293,7 @@ impl<S: Real, const N: usize, const F: usize> Sense<S, N, F> {
             place,
             holds,
             doubt,
+            corrected,
         };
         true
     }
@@ -409,7 +421,11 @@ impl<S: Real, const N: usize, const F: usize> Controller for Sense<S, N, F> {
             || self.start(felt),
             |known| known.moved(&self.go_on(&known.estimate().mean, felt, time.since_last)),
         );
-        let Moving { turn, offset, .. } = known.estimate().mean;
+        let Moving {
+            turn,
+            offset,
+            speed: expected,
+        } = known.estimate().mean;
         let up = turn.inverse() * Vector3::z();
         let legs = self
             .feet
@@ -527,6 +543,7 @@ impl<S: Real, const N: usize, const F: usize> Controller for Sense<S, N, F> {
                 place: middle,
                 holds,
                 doubt,
+                corrected: speed - expected,
             };
             state
         })

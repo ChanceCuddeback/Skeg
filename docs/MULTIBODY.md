@@ -197,11 +197,24 @@ What went wrong on the way to that jump:
   ground pushes showed it, below 0 in the air. Now the flight is simulated by a better method, fast joints cost something, and a test looks at the momentum of every step.
 - Four corners of a foot that lands not quite level want four different things. Without some give, pushes became a million times the weight.
 
+## At the same time: ground that is not level
+
+`Walk` asks a `Terrain` about the ground. Three parts were built side by side, each checked against the simulation and then put together:
+
+- **Feet feel it** (`Feel`): how steep, how slippery and how soft. This did the most. With its own sensors and told nothing, the humanoid now walks on slopes of 10° (16 of 16, before 0) and on ice with a friction of 0.15 (8 of 8,
+  before 0).
+- **Eyes see it** (`HeightMap`): a simulated lidar and a depth camera, 5 mm off in the usual case. That is good enough to plan with. So far, it only helps on low stairs that go down.
+- **Three steps at a time** (`Walk::with_plan`): not clearly better than one step, except after very hard shoves. So it is only an option.
+
+What was wrong on slopes was simple: the lower foot came down too late, because it expected the ground at the height of the other one.
+
+What is still open: loose snow, stairs of 10 cm, and how much the height drifts that `Sense` believes in, up to 16 cm in 18 s on a slope of 5°.
+
 ## What to do next
 
 - **Part 4,** slopes from formulas instead of numbers that carry them. It would make plans several times faster. The slopes that there are now make it easy to test.
 - **Plans that decide themselves** when feet touch the ground.
-- **Rougher ground:** where to step if some places are not possible, and slopes. So far, `Walk` expects the ground where the other feet are.
+- **Stairs and stones:** the plan has to choose a stair for each of the next feet and stay with it. `HeightMap::safe` knows where one can stand, but a foot that decides at the last moment brings the robot out of balance.
 - **Feeling the ground with two legs.** `Touch` is good enough for four legs, but a humanoid on rough ground falls more often than not with it. It could learn from how fast a foot moves, and not only
   from forces.
 - **Fewer numbers for a flat foot.** Four corners have 12 numbers, but only 6 of them matter. That would help the most with the time of a humanoid.

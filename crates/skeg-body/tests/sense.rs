@@ -529,3 +529,40 @@ fn steps_of_a_motion_keep_the_laws() {
         assert!((carried - expected).amax() < 1e-12);
     }
 }
+
+/// The accelerometer feels a push that no foot moves with, such as if all of them slide. The feet correct the speed by just as much, and say so.
+#[test]
+fn it_says_how_much_its_feet_correct() {
+    let ((robot, feet), sensor) = (robot(), inertial());
+    for pushed in [0.0, 0.5] {
+        let mut sense = Sense::new(robot, feet, sensor, SLIP);
+        let felt = |pushed: f64| Felt {
+            turning: Vector3::zeros(),
+            acceleration: sensor.pose.turn.inverse() * Vector3::new(pushed, 0.0, 9.81),
+            joints: Joints {
+                positions: SVector::zeros(),
+                speeds: SVector::zeros(),
+            },
+            standing: [true; FEET],
+        };
+        let mut before = Vector3::zeros();
+        for _ in 0..1000 {
+            before = sense
+                .step(&felt(0.0), Elapsed::seconds(STEP))
+                .unwrap()
+                .speeds
+                .moving;
+        }
+        let (mut sum, mut after) = (Vector3::zeros(), before);
+        for _ in 0..25 {
+            let state = sense.step(&felt(pushed), Elapsed::seconds(STEP)).unwrap();
+            after = state.speeds.moving;
+            sum += sense.corrected();
+        }
+        // What it was pushed, and what its feet took away from that.
+        let expected = after - before - Vector3::x() * pushed * 25.0 * STEP;
+        println!("{sum:.5?} instead of {expected:.5?}");
+        assert!((sum - expected).norm() < 2e-3);
+        assert!(pushed == 0.0 && sum.norm() < 1e-9 || sum.x < -0.01);
+    }
+}
