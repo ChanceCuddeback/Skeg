@@ -909,6 +909,33 @@ extern "C" fn legs_decide(steps: u32, _: u32) {
     );
 }
 
+/// The same, but it plans three steps ahead.
+#[unsafe(no_mangle)]
+extern "C" fn legs_plan(steps: u32, all: u32) {
+    let control = four_legs::control(0.3);
+    walk_with(
+        steps,
+        |state, aim| black_box(&control).step(state, aim),
+        four_legs::walk().with_plan(),
+        &four_legs::standing(),
+        1.0,
+        all == 1,
+    );
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn human_plan(steps: u32, _: u32) {
+    let control = g1::control(0.4);
+    walk_with(
+        steps,
+        |state, aim| black_box(&control).step(state, aim),
+        g1::walk().with_plan(),
+        &g1::standing(),
+        1.0,
+        false,
+    );
+}
+
 /// It trots, and works out how it moves from its own sensors. They shake.
 #[unsafe(no_mangle)]
 extern "C" fn legs_sense(steps: u32, _: u32) {

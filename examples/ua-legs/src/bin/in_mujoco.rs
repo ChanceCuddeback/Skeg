@@ -8,17 +8,18 @@
 //! `alone`, it does not look at where it is and how it moves, but works that out from its gyroscope, its accelerometer, its joints and its feet. With `numb`, it does not even have switches in its
 //! feet, and works out which of them stand from what its motors have to do. With `sees`, it is alone but has eyes, and keeps a map of the ground. `sees-only` is the same, but its feet do not
 //! correct the map. Then, there are more kinds of lines, see [`Watch::listen`], and it also writes down its eyes. The map does not change how it walks.
+//! With `knows:10`, it is `alone`, but somebody told it that the ground goes up by 10° after the first 0.4 m. With `plans:10`, it also plans three steps ahead instead of one.
 
 use std::io::{BufRead, Write, stdin, stdout};
 
 use anyhow::Context;
 use skeg::{
     Controller, Elapsed,
-    nalgebra::{Quaternion, SVector, UnitQuaternion, Vector3},
+    nalgebra::{Quaternion, SVector, UnitQuaternion, Vector2, Vector3},
 };
 use skeg_body::{
-    Aim, Effort, Felt, Floating, Foot, Joints, Pose, Seen, Sense, State, Step, Strained, Touch,
-    Touched, Walk, Whole, Wish,
+    Aim, Effort, Felt, Floating, Foot, Joints, Pose, Seen, Sense, Spot, State, Step, Strained,
+    Terrain, Touch, Touched, Unknown, Walk, Whole, Wish,
 };
 use ua_legs::{
     eye::{Eye, Map},
@@ -216,9 +217,24 @@ impl<const N: usize, const F: usize> Machine<N, F> {
     }
 }
 
+/// Ground that goes up after the first 0.4 m by so much for each m.
+struct Slope(f32);
+
+impl Terrain<f32> for Slope {
+    fn spot(&self, place: &Vector2<f32>) -> Option<Spot<f32>> {
+        let far = place.x - 0.4;
+        let rise = if far > 0.0 { self.0 } else { 0.0 };
+        Some(Spot {
+            height: rise * far,
+            up: Vector3::new(-rise, 0.0, 1.0).normalize(),
+        })
+    }
+}
+
 /// Walks where somebody wants it to go.
 fn walks<const N: usize, const F: usize>(
     mut walk: Walk<f32, N, F>,
+    slope: Option<Slope>,
     wish: impl Fn(f32) -> Wish<f32>,
 ) -> impl FnMut(f32, State<f32, N>, [bool; F], Elapsed<f32>) -> Option<Aim<f32, N, F>> {
     move |now, state, touching, time| {
@@ -227,8 +243,15 @@ fn walks<const N: usize, const F: usize>(
             touching,
             wish: wish(now),
         };
-        walk.step(&seen, time)
+        match &slope {
+            Some(slope) => walk.step_on(&seen, slope, time),
+            None => walk.step_on(&seen, &Unknown, time),
+        }
     }
+}
+
+fn planning<const N: usize, const F: usize>(walk: Walk<f32, N, F>, plans: bool) -> Walk<f32, N, F> {
+    if plans { walk.with_plan() } else { walk }
 }
 
 fn main() -> anyhow::Result<()> {
@@ -236,11 +259,20 @@ fn main() -> anyhow::Result<()> {
     let what = arguments.next().context("what should it do?")?;
     let friction = arguments.next().map_or(Ok(0.3), |x| x.parse())?;
     let how = arguments.next().unwrap_or_default();
+    // Somebody told it how steep the ground is, in degrees.
+    let (how, slope) = match how.split_once(':') {
+        Some((how, slope)) => (how, Some(Slope(slope.parse::<f32>()?.to_radians().tan()))),
+        None => (how.as_str(), None),
+    };
+    let plans = how == "plans";
     // It does not care whether its limbs hit each other.
     let is_careless = arguments.next().is_some_and(|how| how == "careless");
     // Without switches in its feet, it also has to work out which of them stand.
     let (sees, is_numb) = (how == "sees" || how == "sees-only", how == "numb");
-    let (is_alone, feels) = (how == "alone" || is_numb || sees, how == "sees");
+    let (is_alone, feels) = (
+        ["alone", "numb", "knows", "plans"].contains(&how) || sees,
+        how == "sees",
+    );
     if what == "walk" {
         let robot = Machine {
             robot: g1::robot(),
@@ -257,7 +289,7 @@ fn main() -> anyhow::Result<()> {
             is_alone.then(g1::sense),
             is_numb.then(g1::touch),
             sees.then(|| robot.watch(g1::map(), feels)),
-            walks(g1::walk(), g1::stroll),
+            walks(planning(g1::walk(), plans), slope, g1::stroll),
             |state, aim| {
                 if is_careless {
                     control.step(state, aim)
@@ -289,7 +321,7 @@ fn main() -> anyhow::Result<()> {
             sense,
             touch,
             watch,
-            walks(four_legs::walk(), four_legs::stroll),
+            walks(planning(four_legs::walk(), plans), slope, four_legs::stroll),
             effort,
         )
     } else {

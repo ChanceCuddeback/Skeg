@@ -180,6 +180,39 @@ sensors only, of 8 (`python py/mujoco_legs.py --terrain`). In snow, they walk fo
 Snow is a simple model there: columns of 5 cm that go down if something presses on them, and stay there. The number says how deep with 32 kPa, as below a humanoid on one foot. Nobody compared it
 with real snow. With `--controller`, the same grounds test any other controller that speaks like `in_mujoco`.
 
+**If it knows the ground, it can do much more.** Give `Walk::step_on` something that knows, a `Terrain`. Then the body goes along the slope instead of level, feet turn with the ground, and they go
+over the edge of a stair and come down behind it. How often robots are still up with their own sensors if somebody tells them the slope (`--how knows`), of 3, and of 4 for the humanoid that knows:
+
+| | humanoid | humanoid, and it knows | four legs | four legs, and they know |
+|---|---|---|---|---|
+| 10° up, and down | 0, and 0 | 4, and 4 | | |
+| 15° up, and down | 0, and 0 | 4, and 3 | 0, and 0 | 3, and 3 |
+| 20° up, and down | | 0, and 0 of 2 | | |
+
+All of them assume a friction of 0.55 here, where 0.6 is true. 15° is as far as the ankles of the humanoid turn, so there, a bit less friction or other noise is enough
+to make it fall.
+
+What was wrong before: a robot that walks *across* a slope has one leg above the other. It expected the ground at the height of the foot that stands, so the lower foot came down too late, and
+it had fallen too far to that side until then. Straight up or down, that hardly matters. That is why it fell in curves.
+
+**Whoever knows the slope has to believe in enough friction for it:** more than the tangent of the slope, and about 0.2 on top for walking. The humanoid that assumes 0.2 walks on 8° as long as it does not
+know about it, and falls if it does, because then it never pushes hard enough along the slope to stay on it.
+
+### Three steps at a time
+
+`Walk::with_plan` looks for the best next three steps together (model predictive control over footsteps). It is a small quadratic program: steps as usual, legs that reach only so far and do not cross, and at the
+end, the robot has to be where it could go on forever. As long as nothing is in the way, the first step is almost the same as without it.
+
+It helps the humanoid a bit after very hard shoves, because later steps make up for what the first one cannot do. On slopes and for four legs, it makes no clear difference:
+
+| still up after a shove | one step | three steps |
+|---|---|---|
+| humanoid, simple floor in Rust, 240, 300 and 360 N, of 96 | 54 | 72 |
+| humanoid, `MuJoCo`, 330 and 400 N, of 30 | 27 | 30 |
+| four legs, `MuJoCo`, 240 and 270 N, of 30 | 20 | 20 |
+
+Limits for friction in the plan did not help, so there are none.
+
 ### Knowing where it is
 
 `WholeBody` and `Walk` need the `State` of the robot, and no sensor tells that. `Sense` works it out from what a robot carries itself: a gyroscope, an accelerometer, its joints, and which
@@ -257,6 +290,7 @@ In `f32`, on an emulated Cortex-M4F at 168 MHz. A real chip is a bit slower, bec
 | `WholeBody::step` with four feet, if it stands | | 1.3 |
 | the same if something hit it and many limits matter, typically and at most | | 2.6 and 4.1 |
 | `Walk::step` | | 0.3 |
+| the same if it plans three steps, typically and at most | | 0.4 and 1.0 |
 | both together, typically and at most | | 2.0 and 4.0 |
 | `Sense::step`, with two and with four feet on the ground | | 0.6 and 1.0 |
 | `Touch::step` | | 0.3 |
@@ -281,8 +315,8 @@ The longer times are for a program with both robots, because the compiler then s
 
 - **No friction.** It is in the joints of every real robot, and often the largest error.
 - **`Follow` knows no limits** of positions, speeds or torques. For those, there is `skeg::safety`. `WholeBody` knows positions and torques.
-- **It cannot run or climb.** `Walk` always has some feet on the ground, and it expects that this is about level and firm. Plates of 2 cm and slopes of 5° are fine, but the
-  humanoid falls on 10° and in loose snow.
+- **It cannot run or climb.** `Walk` always has some feet on the ground, and it expects that this is about level and firm, unless a `Terrain` says something else. Without one,
+  plates of 2 cm and slopes of 5° are fine, but the humanoid falls on 10°. In loose snow, it falls anyway. It does not look for good places to step on.
 - **`Walk` keeps still what does not walk.** Arms help with the balance, but only because `WholeBody` finds that this is best at the moment. Nothing plans ahead with them.
 - **`Limbs` cannot always stop in time.** After hard shoves of 240 N and more, the arms of the humanoid sometimes still touch its body for a moment. It also does not feel that they touch.
 - **`Sense` does not see the room.** Its place, its height and which way it looks drift: in a minute with 14 shoves, its height by 10 cm, and its place by 4 cm. For a goal in the room, somebody
@@ -301,6 +335,9 @@ written by hand.
 For `WholeBody`, `MuJoCo` provides the numbers of 50 random robots on up to four feet, and Clarabel solves the usual quadratic program with them. It finds nothing better: costs agree to
 1e-9, and pushes to 0.001 N. And it steers a robot with four legs and a humanoid in `MuJoCo`, with friction, round feet and shoves that it does not know about
 (`py/mujoco_legs.py`). What the ground really does to each foot is never more than 4 N off what it wanted, once it stands.
+
+For the plan of `Walk`, `py/steps_reference.py` moves the pendulum with `SciPy`, adds up all later steps one by one, and lets Clarabel find the best ones, for 60 random robots with 2 to 4 groups of feet.
+Places agree to 1e-5 m, and to 1 mm in `f32`.
 
 For `Sense`, there is a robot whose motion is known exactly. Without noise, it finds that motion to a few mm and mm/s. With noise, its errors are about as large as it says
 (10.4 instead of 9 for the usual measure, NEES, over 20 runs). The rest comes from the gyroscope, which tells the mean over the last step and so is half a step late.

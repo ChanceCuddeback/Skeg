@@ -8,6 +8,7 @@ mod limbs;
 mod link;
 mod map;
 mod places;
+mod plan;
 mod pose;
 mod sense;
 mod small;

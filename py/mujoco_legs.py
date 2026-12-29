@@ -13,6 +13,7 @@ Writes runs to `examples/ua-legs/tests/reference`: it stands (`stand.txt`), it w
 `humanoid` read them. With `--table`, it only
 counts how many shoves it survives. For the robot with four legs, that takes a few minutes, and for the humanoid half an hour. `--table humanoid` counts only those.
 With `--terrain`, nobody pushes, but it walks on slopes, on slippery ground and in snow. `--terrain humanoid --assume 0.2` does that for the humanoid only, and tells its controller that friction.
+`--how knows` also tells it the slope, and with `--how plans`, it plans three steps ahead.
 
 With `--controller path`, all of that uses another program. It gets the same arguments and has to speak like `in_mujoco`, so different kinds of controllers can be compared on the same ground.
 """
@@ -29,6 +30,8 @@ from mujoco_robot import Robot
 
 ROOT = Path(__file__).resolve().parent.parent
 PROGRAM = sys.argv[sys.argv.index("--controller") + 1] if "--controller" in sys.argv else ROOT / "target/release/in_mujoco"
+# What the controller has for `--terrain`: `alone`, or `knows` if somebody tells it the slope, or `plans` if it also plans several steps.
+HOW = sys.argv[sys.argv.index("--how") + 1] if "--how" in sys.argv else "alone"
 # Where a slope begins, in m ahead.
 EDGE = 0.4
 # How many stairs there are. Behind them, it is level.
@@ -253,7 +256,8 @@ def table(which=""):
 
 def stays_up(job):
     what, believed, seconds, more = job
-    run = simulate(believed, more["friction"], what, [], seconds, alone=True, **{key: x for key, x in more.items() if key != "friction"})
+    alone = f"{HOW}:{more.get('slope', 0)}" if HOW in ("knows", "plans") else HOW
+    run = simulate(believed, more["friction"], what, [], seconds, alone=alone, **{key: x for key, x in more.items() if key != "friction"})
     return run[-1, 0] > seconds - 0.1 and run[-1, 3] - height(run[-1, 1], more.get("slope", 0), more.get("stairs"), more.get("edge", EDGE)) > 0.8 * run[0, 3]
 
 
