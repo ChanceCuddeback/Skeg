@@ -175,28 +175,29 @@ fn recorded<const K: usize>(name: &str) -> Vec<SVector<f64, K>> {
 #[test]
 fn it_strolls_in_mujoco() {
     let times = recorded::<1>("strolls.time");
-    let (seen, torques) = (
-        recorded::<37>("strolls.seen"),
+    let (poses, torques) = (
+        recorded::<7>("strolls.pose"),
         recorded::<12>("strolls.torques"),
     );
     assert!(times.last().unwrap()[0] > 13.4);
     let at = |time: f64| times.iter().position(|t| t[0] >= time).unwrap();
     let speed = |from, to| {
         let (from, to) = (at(from), at(to));
-        let way = seen[to].fixed_rows::<2>(0) - seen[from].fixed_rows::<2>(0);
+        let way = poses[to].fixed_rows::<2>(0) - poses[from].fixed_rows::<2>(0);
         way / (times[to][0] - times[from][0])
     };
     assert!(speed(1.0, 2.9).norm() < 1e-3);
     let ahead = speed(4.08, 5.68);
     assert!((ahead - Vector2::new(0.5, 0.0)).norm() < 0.05, "{ahead}");
+    // It cannot see the room, so by then it does not know exactly where ahead was.
     let left = speed(6.72, 7.68);
-    assert!((left - Vector2::new(0.0, 0.3)).norm() < 0.05, "{left}");
+    assert!((left - Vector2::new(0.0, 0.3)).norm() < 0.08, "{left}");
 
     // Its motors can do nearly all that the controller asks for.
     let (mut weak, mut count) = (0, 0);
-    for (seen, torques) in seen.iter().zip(&torques) {
+    for (turning, torques) in recorded::<12>("strolls.turning").iter().zip(&torques) {
         for (i, motor) in motors().iter().enumerate() {
-            weak += usize::from((motor.does(torques[i], seen[25 + i]) - torques[i]).abs() > 1e-3);
+            weak += usize::from((motor.does(torques[i], turning[i]) - torques[i]).abs() > 1e-3);
             count += 1;
         }
     }

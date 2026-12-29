@@ -321,30 +321,30 @@ fn numbers(name: &str) -> Vec<f64> {
     line.split(' ').map(|x| x.parse().unwrap()).collect()
 }
 
-/// `MuJoCo` made it hard: noise, a delay, 2 kg that nobody told it about, plates on the ground, and four shoves of 150 N. (`py/mujoco_legs.py`)
+/// `MuJoCo` made it hard: noise, a delay, 2 kg that nobody told it about, plates on the ground, and four shoves of 150 N. And it only has its own sensors, but none in its feet. (`py/mujoco_legs.py`)
 #[test]
 fn it_walks_in_mujoco() {
     let (times, poses) = (numbers("hard.time"), numbers("hard.pose"));
     assert!(*times.last().unwrap() > 13.4);
-    // It never fell, and it got somewhere. The last shove was a close call: it went down to 23 cm.
+    // It never fell, and it got somewhere.
     assert!(
         poses
             .chunks_exact(7)
-            .all(|pose| pose[2] > 0.2 && pose[3].hypot(pose[6]) > 0.98)
+            .all(|pose| pose[2] > 0.26 && pose[3].hypot(pose[6]) > 0.98)
     );
     let last = &poses[poses.len() - 7..];
     assert!(last[0] > 1.0 && last[1] > 1.0, "{last:?}");
 }
 
-/// The same, and it only has its own sensors.
+/// The same: what it thinks about its motion, compared to how it really moves.
 #[test]
 fn it_knows_how_it_moves_in_mujoco() {
     let (poses, moving, thinks) = (
-        numbers("alone.pose"),
-        numbers("alone.moving"),
-        numbers("alone.thinks"),
+        numbers("hard.pose"),
+        numbers("hard.moving"),
+        numbers("hard.thinks"),
     );
-    assert!(*numbers("alone.time").last().unwrap() > 13.4);
+    assert!(*numbers("hard.time").last().unwrap() > 13.4);
     let turn = |x: &[f64]| UnitQuaternion::new_normalize(Quaternion::new(x[0], x[1], x[2], x[3]));
     let (mut speed, mut worst, mut up, mut count) = (0.0, 0.0_f64, 0.0, 0.0);
     for ((pose, moving), thinks) in poses
@@ -352,7 +352,7 @@ fn it_knows_how_it_moves_in_mujoco() {
         .zip(moving.chunks_exact(3))
         .zip(thinks.chunks_exact(10))
     {
-        assert!(pose[2] > 0.29);
+        assert!(pose[2] > 0.26);
         let off = (Vector3::from_row_slice(moving) - Vector3::from_row_slice(&thinks[7..])).norm();
         let ups = [&pose[3..], &thinks[3..7]].map(|x| turn(x).inverse() * Vector3::z());
         speed += off * off;

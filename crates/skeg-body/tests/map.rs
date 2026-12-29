@@ -507,7 +507,9 @@ fn a_guess_never_replaces_what_it_knows() {
     let mut map = HeightMap::<f64, 32>::new(LOOK);
     let known = Vector3::new(0.1, 0.02, 0.3);
     assert!(map.see(&known, 0.01) && map.see(&known, 0.01));
-    assert!(map.guess(&Vector3::new(0.0, 0.0, 0.1), 0.2, 0.04));
+    let feet = [[0.0, 0.1], [0.0, -0.1], [0.1, 0.0], [-0.1, 0.0]];
+    let feet = |rise: f64| feet.map(|[x, y]| Vector3::new(x, y, 0.1 + rise * x));
+    assert!(map.guess(&feet(0.0), 0.2, 0.04));
     assert!((map.height(&known.xy()).unwrap().0 - 0.3).abs() < 1e-9);
     let (height, doubt) = map.height(&Vector2::new(-0.18, 0.18)).unwrap();
     assert!((height - 0.1).abs() < 1e-9 && (doubt - 0.04).abs() < 1e-9);
@@ -518,7 +520,23 @@ fn a_guess_never_replaces_what_it_knows() {
     assert!(map.height(&point.xy()).unwrap().0 < 0.01);
     // Nonsense changes nothing.
     let before = map.clone();
-    assert!(!map.guess(&Vector3::new(f64::NAN, 0.0, 0.0), 0.2, 0.04));
-    assert!(!map.guess(&Vector3::zeros(), 0.2, 0.0));
+    assert!(!map.guess(&[Vector3::new(f64::NAN, 0.0, 0.0)], 0.2, 0.04));
+    assert!(!map.guess(&feet(0.0), 0.2, 0.0));
+    assert!(!map.guess(&[], 0.2, 0.04));
     assert_eq!(map, before);
+    // On a slope, it goes on as below the feet. One point does not say that.
+    let mut map = HeightMap::<f64, 32>::new(LOOK);
+    assert!(map.guess(&feet(0.2), 0.3, 0.04));
+    let height = map.height(&Vector2::new(0.26, 0.02)).unwrap().0;
+    assert!((height - 0.1 - 0.2 * 0.26).abs() < 0.01, "{height}");
+    let mut map = HeightMap::<f64, 32>::new(LOOK);
+    assert!(map.guess(&feet(0.2)[2..3], 0.3, 0.04));
+    let height = map.height(&Vector2::new(0.26, 0.02)).unwrap().0;
+    assert!((height - 0.12).abs() < 1e-9, "{height}");
+    // Two points that are 2 cm apart and off by 5 mm do not say much, either.
+    let mut map = HeightMap::<f64, 32>::new(LOOK);
+    let close = [0.0, 0.02].map(|x| Vector3::new(x, 0.0, 0.25 * x));
+    assert!(map.guess(&close, 0.3, 0.04));
+    let height = map.height(&Vector2::new(0.26, 0.02)).unwrap().0;
+    assert!(height > 0.0 && height < 0.03, "{height}");
 }

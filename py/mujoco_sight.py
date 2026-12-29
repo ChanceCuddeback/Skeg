@@ -9,6 +9,7 @@ Where the eyes are, the controller says (`eyes` in `examples/ua-legs/src/g1.rs` 
 
 - A Livox MID-360: 360° around, from 7° below to 52° above the horizon in its own axes, 200000 points per second, off by 2 cm at 10 m and by 0.15° (one sigma), blind below 0.1 m. That is from its data sheet.
   It has a pattern that never repeats. Here, the directions are random.
+  Its rays also hit the robot itself. Which points are ground, the controller has to find out.
 - An Intel RealSense D435i: 87° x 58°. Its maker says "less than 2 % at 2 m". Here, that is two sigmas, and it grows with the square of the distance, as for all cameras that compare two pictures.
 
 These are guesses: how late both are, that 1 % of the points of the camera are somewhere in the air (as at edges, where it mixes near and far), and how well somebody mounted them (0.3°).
@@ -84,7 +85,7 @@ class Sight:
                 # The link with the eye has a window for it.
                 far, what, _ = self.cast(self.robot.data.xpos[body] + axes @ place, rays @ (axes @ turn).T, body)
                 deep = far * rays[:, 0] if kind == "camera" else far
-                good = (far > 0) & ~self.is_robot(what) & (deep > how["least"]) & (far < MOST)
+                good = (far > 0) & (deep > how["least"]) & (far < MOST)
                 rays, far, deep = rays[good], far[good], deep[good]
                 n = len(far)
                 if kind == "camera":
@@ -182,7 +183,7 @@ def walks(job):
     from mujoco_legs import simulate
     what, how, seconds, more = job
     sight = Sight(seed=more["seed"], foot=0.1 if what == "walk" else 0.06)
-    run = simulate(0.4 if what == "walk" else 0.3, 0.6, what, [], seconds, alone=how, sight=sight, **more)
+    run = simulate(0.4 if what == "walk" else 0.3, 0.6, what, [], seconds, how=how, sight=sight, **more)
     return np.reshape(sight.rows, (-1, 13)), run[-1, 0]
 
 

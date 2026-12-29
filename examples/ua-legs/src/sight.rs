@@ -3,9 +3,9 @@
 use std::collections::VecDeque;
 
 use anyhow::{Context, ensure};
-use skeg::nalgebra::{Vector2, Vector3};
+use skeg::nalgebra::{Matrix, Vector2, Vector3};
 use skeg_body::{
-    Floating, Foot, Pose, Spot, State, Terrain,
+    Floating, Foot, Limb, Pose, Spot, State, Terrain,
     steps::{Pieces, Region},
 };
 
@@ -20,8 +20,15 @@ const FOOT: f32 = 0.01;
 /// How often it looks for flat pieces in its map, in s, and how far around itself, in m.
 const EACH: f32 = 0.1;
 const AROUND: f32 = 1.0;
-/// It believes that the floor is level so far around itself when it begins, in m, and how far off that may be.
+/// It believes that the floor goes on as below its soles so far around itself when it begins, in m, and how far off that may be.
 const FLOOR: [f32; 2] = [0.6, 0.04];
+/// What is that close to a part of itself is itself, in m. A picture comes from a moment that it only knows roughly.
+const SELF: f32 = 0.03;
+/// A point of the ground has so many others in the same picture that are no further away than this, as a part of how far the eye is. One that is alone is somewhere in the air: near edges, cameras mix what is near and
+/// far.
+const OTHERS: usize = 3;
+const TOGETHER: f32 = 0.15;
+
 /// Keeps a map of the ground while a robot walks, from its eyes and its feet.
 #[derive(Clone, Debug)]
 pub struct Watch<const N: usize, const F: usize> {
@@ -30,8 +37,10 @@ pub struct Watch<const N: usize, const F: usize> {
     /// Of the balls that are its feet, or 0.
     radius: f32,
     eyes: Vec<Eye<f32>>,
-    /// Where each eye was, and when.
-    past: VecDeque<(f32, Vec<Pose<f32>>)>,
+    /// When, where each eye was, and where its own parts were.
+    past: VecDeque<(f32, Vec<Pose<f32>>, Vec<Part>)>,
+    /// Its own shape.
+    shape: Vec<Limb<f32>>,
     /// Since when each foot stands, and whether it already said how high the ground is.
     since: [Option<(f32, bool)>; F],
     /// Whether its feet may correct the map.
@@ -48,6 +57,23 @@ pub struct Watch<const N: usize, const F: usize> {
     guessed: bool,
 }
 
+/// Where a part of the robot is in the room.
+#[derive(Clone, Copy, Debug)]
+struct Part {
+    ends: [Vector3<f32>; 2],
+    radius: f32,
+}
+
+impl Part {
+    /// Whether a place is not further away from it than `near`.
+    fn is_at(&self, place: &Vector3<f32>, near: f32) -> bool {
+        let [from, to] = self.ends;
+        let (line, away) = (to - from, place - from);
+        let part = away.dot(&line) / line.norm_squared().max(1e-9);
+        (away - line * part.clamp(0.0, 1.0)).norm() < self.radius + near
+    }
+}
+
 impl<const N: usize, const F: usize> Watch<N, F> {
     /// `radius` is that of feet that are balls, or 0. If it does not feel, only its eyes fill the map.
     pub fn new(
@@ -55,6 +81,7 @@ impl<const N: usize, const F: usize> Watch<N, F> {
         feet: [Foot<f32>; F],
         radius: f32,
         eyes: &[Eye<f64>],
+        shape: &[Limb<f64>],
         map: Map,
         feels: bool,
     ) -> Self {
@@ -64,6 +91,14 @@ impl<const N: usize, const F: usize> Watch<N, F> {
             radius,
             eyes: eyes.iter().map(Eye::cast).collect(),
             past: VecDeque::new(),
+            shape: shape
+                .iter()
+                .map(|limb| Limb {
+                    link: limb.link,
+                    ends: limb.ends.map(Matrix::cast),
+                    radius: limb.radius as f32,
+                })
+                .collect(),
             since: [None; F],
             feels,
             now: None,
@@ -84,11 +119,17 @@ impl<const N: usize, const F: usize> Watch<N, F> {
             .iter()
             .map(|eye| eye.place(&self.robot, state))
             .collect();
-        self.past.push_back((now, places));
+        let parts = self.shape.iter().map(|limb| Part {
+            ends: limb
+                .ends
+                .map(|end| self.robot.point(state, limb.link, &end)),
+            radius: limb.radius,
+        });
+        self.past.push_back((now, places, parts.collect()));
         while self
             .past
             .front()
-            .is_some_and(|(then, _)| now - then > LONGEST)
+            .is_some_and(|(then, ..)| now - then > LONGEST)
         {
             self.past.pop_front();
         }
@@ -128,8 +169,8 @@ impl<const N: usize, const F: usize> Watch<N, F> {
             self.stands = sum / count;
             if !self.guessed {
                 self.guessed = true;
-                let place = state.pose.place.xy().push(self.stands);
-                self.map.guess(&place, FLOOR[0], FLOOR[1]);
+                let sole: Vec<_> = (0..F).filter(|f| standing[*f]).map(|f| points[f]).collect();
+                self.map.guess(&sole, FLOOR[0], FLOOR[1]);
             }
         }
         if now - self.looked >= EACH {
@@ -147,18 +188,25 @@ impl<const N: usize, const F: usize> Watch<N, F> {
             .past
             .iter()
             .min_by(|a, b| (a.0 - when).abs().total_cmp(&(b.0 - when).abs()));
-        let Some((eye, pose)) = self
-            .eyes
-            .get(which)
-            .zip(closest.and_then(|(_, poses)| poses.get(which)))
-        else {
+        let Some((eye, (_, poses, parts))) = self.eyes.get(which).zip(closest) else {
             return;
         };
-        for point in points {
-            let away = pose.turn * point;
-            // What is above its head is no ground.
-            if away.z < 0.0 {
-                self.map.see(&(pose.place + away), eye.doubt(&away));
+        let pose = poses[which];
+        // What is above its head is no ground, and neither are its own legs.
+        let ground: Vec<_> = points
+            .map(|point| pose.turn * point)
+            .filter(|away| {
+                let place = pose.place + away;
+                let noise = 3.0 * (eye.noise[0] + eye.noise[1] * away.norm_squared());
+                away.z < 0.0 && !parts.iter().any(|part| part.is_at(&place, SELF + noise))
+            })
+            .collect();
+        for away in &ground {
+            let near = TOGETHER * away.norm();
+            let others = ground.iter().filter(|other| (*other - away).norm() < near);
+            // It is one of them itself.
+            if others.take(OTHERS + 1).count() > OTHERS {
+                self.map.see(&(pose.place + away), eye.doubt(away));
             }
         }
     }

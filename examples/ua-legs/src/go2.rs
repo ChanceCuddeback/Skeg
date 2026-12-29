@@ -8,7 +8,7 @@ use skeg::{
     real::{Real, real},
 };
 use skeg_body::{
-    Floating, Foot, Gait, Inertial, Motor, Pose, Sense, State, Touch, Walk, Weights, Whole,
+    Floating, Foot, Gait, Inertial, Motor, Noise, Pose, Sense, State, Touch, Walk, Weights, Whole,
     WholeBody,
 };
 use skeg_urdf::Robot;
@@ -142,19 +142,34 @@ pub fn walk<S: Real>() -> Walk<S, JOINTS, FEET> {
     Walk::new(robot().cast(), feet(1.0), gait, &standing())
 }
 
-/// How it knows how it moves, from cheap sensors.
-pub fn sense<S: Real>() -> Sense<S, JOINTS, FEET> {
-    let inertial = Inertial {
+/// Its gyroscope and its accelerometer. We do not know how good they are, so it expects cheap ones and some shaking.
+pub fn inertial<S: Real>() -> Inertial<S> {
+    Inertial {
         pose: sensor(),
         turning_noise: real(2e-3),
         acceleration_noise: real(2e-2),
         offset: real(0.02),
         drift: real(1e-4),
-    };
-    Sense::new(robot().cast(), feet(1.0), inertial, real(0.05)).with_round_feet(real(RADIUS))
+    }
 }
 
-/// How it knows which feet stand if they have no switches.
+/// How it knows how it moves, from cheap sensors.
+pub fn sense<S: Real>() -> Sense<S, JOINTS, FEET> {
+    Sense::new(robot().cast(), feet(1.0), inertial(), real(0.05)).with_round_feet(real(RADIUS))
+}
+
+/// How it knows which feet stand from its motors alone. A real one also has a sensor in each foot.
 pub fn touch<S: Real>() -> Touch<S, JOINTS, FEET, 12> {
-    Touch::new(robot().cast(), feet(1.0), sensor(), real(8.0), real(0.005))
+    let noise = Noise {
+        speeds: real(0.05),
+        torques: real(0.3),
+    };
+    Touch::new(
+        robot().cast(),
+        feet(1.0),
+        inertial(),
+        noise,
+        real(8.0),
+        real(0.005),
+    )
 }
