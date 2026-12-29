@@ -74,6 +74,8 @@ pub struct Touch<S: Real, const N: usize, const F: usize, const U: usize> {
     noise: Noise<S>,
     light: S,
     seconds: S,
+    /// Whether it learns loads.
+    learns: bool,
     memory: TouchState<S, N, F>,
 }
 
@@ -113,6 +115,7 @@ impl<S: Real, const N: usize, const F: usize, const U: usize> Touch<S, N, F, U> 
             noise,
             light,
             seconds,
+            learns: true,
             memory: TouchState {
                 last: None,
                 touched: Touched {
@@ -122,6 +125,15 @@ impl<S: Real, const N: usize, const F: usize, const U: usize> Touch<S, N, F, U> 
                 load: [Vector3::zeros(); 2],
             },
         }
+    }
+
+    /// The same, but it never learns a load.
+    ///
+    /// Use this if some of the points are hands. What they hold is a load, too, and then nothing says which part of it the hands feel.
+    #[must_use]
+    pub const fn without_loads(mut self) -> Self {
+        self.learns = false;
+        self
     }
 
     /// How much noise there is in what the motors do not explain, and which of it comes together, after so many `seconds`. (A covariance matrix.)
@@ -272,8 +284,10 @@ impl<S: Real, const N: usize, const F: usize, const U: usize> Controller for Tou
         }
         // If something is left all the time, the robot carries something.
         let part = FloatCore::min(time.since_last / real(LEARNS), S::one());
-        for (load, left) in load.iter_mut().zip(&left) {
-            *load += left * part;
+        if self.learns {
+            for (load, left) in load.iter_mut().zip(&left) {
+                *load += left * part;
+            }
         }
 
         let part = if last.is_some() {
