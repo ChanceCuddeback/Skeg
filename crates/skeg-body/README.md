@@ -184,37 +184,36 @@ Arms and legs are solid there. Those of the humanoid have their published shapes
 ### Slopes, ice and snow
 
 Without help, `Walk` expects level and firm ground, and `WholeBody` believes the friction that you tell it. `Feel` and `HeightMap` tell them more. How often robots are still up after they walked ahead, to the side
-and round a curve with their own sensors only, of 8 (`python py/mujoco_legs.py --terrain`, with `--how feels` and `--how feels+looks`). In snow, they walk for 4 s. All of them assume a friction of 0.4 at first:
+and round a curve with their own sensors only, of 8 (`python py/mujoco_legs.py --terrain`, with `--how feels`, `--how feels+looks` and `--how feels+looks+exact`). In snow, they walk for 4 s. All of them assume a friction of 0.4 at first:
 
-| | humanoid | with `Feel` | with `Feel` and eyes | four legs | with `Feel` and eyes |
-|---|---|---|---|---|---|
-| level | 8 | 8 | 8 | 8 | 8 |
-| 5° up | 8 | 8 | 8 | 8 | 8 |
-| 5° down | 8 | 8 | 8 | 8 | 8 |
-| 8° up | 0 | 8 | 7 | 8 | 8 |
-| 8° down | 7 | 8 | 7 | 8 | 8 |
-| 10° up | 0 | 8 | 7 | 8 | 8 |
-| 10° down | 0 | 8 | 7 | 8 | 8 |
-| 15° up | 0 | 5 | 4 | 6 | 8 |
-| 15° down | 0 | 2 | 0 | 0 | 1 |
-| stairs of 5 cm, up | 1 | 4 | 1 | 4 | 2 |
-| stairs of 5 cm, down | 1 | 1 | 5 | 7 | 7 |
-| stairs of 10 cm, up | 0 | 0 | 0 | 6 | 5 |
-| stairs of 10 cm, down | 0 | 0 | 0 | 0 | 0 |
-| friction of 0.3 | 8 | 8 | 7 | 8 | 8 |
-| friction of 0.2 | 0 | 8 | 7 | 6 | 8 |
-| friction of 0.15 | 0 | 8 | 7 | 1 | 8 |
-| friction of 0.1 | 0 | 5 | 6 | 1 | 8 |
-| snow, 1 cm | 7 | 6 | 7 | 8 | 8 |
-| snow, 2 cm | 2 | 1 | 3 | 8 | 8 |
-| snow, 3 cm | 0 | 2 | 0 | 8 | 8 |
-| snow, 4 cm | 0 | 1 | 0 | 8 | 8 |
-| packed snow (friction of 0.2, 1 cm) | 7 | 8 | 7 | 8 | 8 |
-| **all, of 176** | 57 | 115 | 106 | 135 | 151 |
+| | humanoid | with `Feel` | with `Feel` and eyes | and with a planner | four legs | with `Feel` and eyes |
+|---|---|---|---|---|---|---|
+| level | 8 | 8 | 8 | 8 | 8 | 8 |
+| 5° up | 8 | 8 | 8 | 8 | 8 | 8 |
+| 5° down | 8 | 8 | 8 | 8 | 8 | 8 |
+| 8° up | 0 | 8 | 7 | 8 | 8 | 8 |
+| 8° down | 7 | 8 | 7 | 8 | 8 | 8 |
+| 10° up | 0 | 8 | 7 | 8 | 8 | 8 |
+| 10° down | 0 | 8 | 7 | 8 | 8 | 8 |
+| 15° up | 0 | 5 | 4 | 6 | 6 | 8 |
+| 15° down | 0 | 2 | 0 | 7 | 0 | 1 |
+| stairs of 5 cm, up | 1 | 4 | 1 | 3 | 4 | 2 |
+| stairs of 5 cm, down | 1 | 1 | 5 | 5 | 7 | 7 |
+| stairs of 10 cm, up | 0 | 0 | 0 | 0 | 6 | 5 |
+| stairs of 10 cm, down | 0 | 0 | 0 | 0 | 0 | 0 |
+| friction of 0.3 | 8 | 8 | 7 | 8 | 8 | 8 |
+| friction of 0.2 | 0 | 8 | 7 | 8 | 6 | 8 |
+| friction of 0.15 | 0 | 8 | 7 | 8 | 1 | 8 |
+| friction of 0.1 | 0 | 5 | 6 | 7 | 1 | 8 |
+| snow, 1 cm | 7 | 6 | 7 | 6 | 8 | 8 |
+| snow, 2 cm | 2 | 1 | 3 | 0 | 8 | 8 |
+| snow, 3 cm | 0 | 2 | 0 | 0 | 8 | 8 |
+| snow, 4 cm | 0 | 1 | 0 | 0 | 8 | 8 |
+| packed snow (friction of 0.2, 1 cm) | 7 | 8 | 7 | 8 | 8 | 8 |
+| **all, of 176** | 57 | 115 | 106 | 122 | 135 | 151 |
 
-- **Begin with `Feel`.** For the humanoid, it does the most, and eyes on top of that only help on low stairs that go down. On ice and slopes, they make it slightly worse.
-- **Loose snow and stairs are not solved.** The humanoid stumbles in snow of 2 cm and more, and on stairs its feet land on edges. Moving each foot to the closest safe place at the last moment did not help. That has to
-  be part of the plan.
+- **Begin with `Feel`.** For the humanoid, it does the most. Eyes on top of that only help with a planner that [chooses where to step](../../docs/FOOTHOLDS.md): then, it is better on steep slopes and low stairs, but worse in snow.
+- **Loose snow and stairs of 10 cm are not solved.** The humanoid stumbles in snow of 2 cm and more. On stairs of 10 cm, it gets up a few steps with a planner, but falls before it has gone sideways and round the curve.
 - **It costs a bit on rough ground.** With plates of 2 cm, a load that it does not know, a delay, and shoves of 150 and 210 N, the humanoid survives 36 of 36 without, 34 with `Feel`, and 32 with eyes, too.
 
 Snow is a simple model there: columns of 5 cm that go down if something presses on them, and stay there. The number says how deep with 32 kPa, as below a humanoid on one foot. Nobody compared it

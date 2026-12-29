@@ -87,7 +87,10 @@ How often the humanoid is still up after 6 s with **nothing but its own sensors*
 | 10 cm up | 0 | 6 |
 | 10 cm down | 0 | 0 |
 
-**So 5 cm works mostly, and 10 cm does not.** The reason is not the planner. On the simple floor in Rust, we gave the robot perfect stairs with one flaw at a time: with 2 cm of error in where a stair ends, or 1 cm in its
+Over 18 s, and with a way that also goes sideways and round a curve on the stairs, it is 3 and 5 of 8 on 5 cm, and none on 10 cm. On slopes and ice, the planner helps as well: over all 22 grounds, 122 of 176 instead
+of 106.
+
+**So 5 cm works more often than not, and 10 cm does not.** The reason is not the planner. On the simple floor in Rust, we gave the robot perfect stairs with one flaw at a time: with 2 cm of error in where a stair ends, or 1 cm in its
 height, it falls about as often as with its own eyes. The walk has too little in reserve for that. When a leg swings over a stair in 0.3 s, the rest of the body goes back and forth with up to 1.5 m/s, because one leg
 is a fifth of the robot, and the plan thinks that legs weigh nothing.
 

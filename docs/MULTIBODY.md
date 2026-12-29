@@ -215,7 +215,7 @@ What is still open: loose snow, stairs of 10 cm (see [where to step](FOOTHOLDS.m
 
 - **Part 4,** slopes from formulas instead of numbers that carry them. It would make plans several times faster. The slopes that there are now make it easy to test.
 - **Plans that decide themselves** when feet touch the ground.
-- **Stairs and stones:** a plan now chooses a stair for each of the next feet ([how, and which of six ways](FOOTHOLDS.md)). With its own eyes, the humanoid mostly walks on stairs of 5 cm, and rarely on those of 10 cm. The next step
+- **Stairs and stones:** a plan now chooses a stair for each of the next feet ([how, and which of six ways](FOOTHOLDS.md)). With its own eyes, the humanoid walks on stairs of 5 cm more often than not, and rarely on those of 10 cm. The next step
   there is a plan that knows that legs have mass.
 - **Feeling the ground with two legs.** `Touch` is good enough for four legs, but a humanoid on rough ground falls more often than not with it. It could learn from how fast a foot moves, and not only
   from forces.
