@@ -4,7 +4,8 @@ On stairs, each foot has to land on one stair, and not on its edge. That is a ch
 choose, says which one to take, and what is still missing. All of them are in [`skeg_body::steps`](../crates/skeg-body/src/steps/mod.rs) and stay there, also those that lost here, because on another robot or
 another computer another one may win.
 
-**In short:** take [`Exact`](../crates/skeg-body/src/steps/exact.rs). If your computer is too slow for it, take [`TreeSearch`](../crates/skeg-body/src/steps/tree.rs), which you can stop at any time.
+**In short:** on paper, [`Exact`](../crates/skeg-body/src/steps/exact.rs) is the best, and [`TreeSearch`](../crates/skeg-body/src/steps/tree.rs) as good for less time. But a humanoid that only has its own sensors, on stairs that differ
+each time, falls often on steps of 5 cm, with and without a plan, and nearly always on 10 cm. There, choosing well is not what is missing. So begin without a planner.
 
 ## What others do
 
@@ -30,7 +31,7 @@ and how far the ankle pushes off the middle of the foot. It agrees with Clarabel
 
 ## How they compare
 
-**A point that falls over** (`cargo run --release -p ua-legs --bin footholds`), on 100 random grounds of each kind, with random shoves. How often it fell, and how long a plan takes:
+**A point that falls over,** and that knows the ground (`cargo run --release -p ua-legs --bin footholds`), on 100 random grounds of each kind, with random shoves. How often it fell, and how long a plan takes:
 
 | | stairs, 30 cm deep | 24 cm deep | gaps up to 30 cm | stones of 26 cm, some missing | on a PC, µs, typically and 99 % |
 |---|---|---|---|---|---|
@@ -41,23 +42,27 @@ and how far the ankle pushes off the middle of the foot. It agrees with Clarabel
 | `Route` | 0 | 3 | 8 | 43 | 8 and 22 |
 | `Grid` | 5 | 5 | 21 | 92 | 14 and 28 |
 
-**A humanoid in MuJoCo** (a Unitree G1 with its own sensors, 6 s ahead) that somebody told where the stairs are. How often it was still up, of 20, and how long a plan takes on an emulated Cortex-M4F at 168 MHz:
+**A humanoid in MuJoCo** (a Unitree G1) that only has its own sensors, and no switches in its feet. Each time, the stairs begin somewhere else, it comes to them at another angle of up to 15°, each stair is a bit higher or deeper than the
+one before, and there is a load on its back that it does not know about. How often it was still up after 14 s, of 16, and for how many s on average. It goes ahead, then to the side, and then round a curve. A plan takes so long on an emulated Cortex-M4F at 168 MHz:
 
-| | 10 cm up | 10 cm down | on the chip, ms, typically and at most |
-|---|---|---|---|
-| `Exact` | 12 | 19 | 13 and 21 |
-| `TreeSearch` | 14 | 19 | 11 and 12 |
-| `Sparse` | 9 | 12 | 15 and 17 |
-| `Nearest` | 9 | 6 | 1.1 and 1.4 |
-| `Route` | 8 | 10 | 1.2 and 1.5 |
-| `Grid` | 2 | 1 | 2.5 and 2.8 |
-| nobody chooses | 0 | 0 | |
+| | 5 cm up | 5 cm down | 10 cm up | 10 cm down | on the chip, ms, typically and at most |
+|---|---|---|---|---|---|
+| `Exact` | 7, 11.6 s | 6, 10.3 s | 1, 8.5 s | 0, 6.8 s | 13 and 21 |
+| `TreeSearch` | 6, 10.3 s | 5, 11.3 s | 0, 8.9 s | 0, 7.3 s | 11 and 12 |
+| `Sparse` | 4, 9.1 s | 1, 8.9 s | 0, 8.0 s | 0, 7.4 s | 15 and 17 |
+| `Nearest` | 5, 10.1 s | 0, 8.4 s | 0, 7.9 s | @N | 1.1 and 1.4 |
+| `Route` | 3, 8.6 s | 0, 8.5 s | 0, 7.7 s | @R | 1.2 and 1.5 |
+| `Grid` | 0, 7.2 s | 0, 8.0 s | 0, 6.9 s | @G | 2.5 and 2.8 |
+| nobody chooses | 3, 10.9 s | 12, 13.7 s | 0, 7.9 s | 1, 8.5 s | |
 
-`Exact` and `TreeSearch` are equally good there: in another round of 40 walks, it was 34 to 31 the other way round.
+An earlier version of this page had 12 and 19 of 20 for `Exact` on 10 cm. In those runs, somebody told the robot where each stair is. No robot has that, so these runs do not exist any more.
 
 What the numbers say:
 
-- **Looking ahead matters on gaps and stones.** There, `Exact` and `TreeSearch` hardly ever fall. `Nearest`, `Sparse` and `Grid` fall in 1 of 5 walks over gaps, and more than 2 of 5 on stones. On regular stairs, the closest one is often right.
+- **With its own sensors, no planner is clearly better than none.** Up, `Exact` helps a bit (7 against 3, which can be chance). Down, it is better to step as usual, even if a foot hangs over an edge (12 against 6). A step that a planner makes longer,
+  shorter or later costs balance, and the robot has little to spare.
+- **Among the planners, it is the same order as on paper:** `Exact` and `TreeSearch` first, `Grid` last.
+- **Looking ahead matters on gaps and stones,** for the point that falls over. There, `Exact` and `TreeSearch` hardly ever fall. `Nearest`, `Sparse` and `Grid` fall in 1 of 5 walks over gaps, and more than 2 of 5 on stones. On regular stairs, the closest one is often right.
 - **`Route` does not know that the robot is falling.** It finds the same way as `Exact` in quiet moments, for almost nothing, and the wrong one after a shove.
 - **`Grid` only thinks about one step,** so it walks into dead ends. In its paper, a network behind it repairs that.
 - **`Sparse` is no faster here.** It takes few but large problems. With many more choices for each step, that would change.
@@ -65,36 +70,31 @@ What the numbers say:
 
 ## What had to change besides the plan
 
-With perfect knowledge of the stairs and the exact planner, the humanoid still fell each time at first. What it needed, each found by looking at one fall step by step:
+To find mistakes in the walk itself, we first gave it perfect knowledge of the stairs. With the exact planner, it still fell each time. What it needed, each found by looking at one fall step by step:
 
 1. **A foot that comes down behind an edge in time.** It has to arrive above its place earlier, because it cannot come down before its heel is past the edge.
 2. **A body that goes up from foot to foot.** Before, it had to jump up by a whole stair when a foot landed.
 3. **A crouch.** Between two stairs, one leg has to be longer, and there is no more leg.
 4. **4 cm between foot and edge** if there is room. A robot does not know where it is to 1 cm.
 5. **A foot that first goes up** if its toe is already below the next stair, as far as it knows.
+6. **A foot that goes on** if its toe only scraped over an edge. Before, it stopped there, and came down half over the edge.
+
+And with nothing but its own sensors, more was missing:
+
+1. **To feel when a foot lands, without a switch in it.** Each joint has some noise, and that looked like a landing in 76 of 85 steps. Now, [`Touch`](../crates/skeg-body/src/touch.rs) weighs each sensor by its noise, and it is 1 of 85. It also learns what the robot
+   carries.
+2. **To know its own body in the picture.** The eyes see arms and legs, too. The robot knows where they are, and leaves out what is close to them, and points that are alone in the air.
 
 ## Finding stairs
 
 [`Pieces`](../crates/skeg-body/src/steps/pieces.rs) finds flat pieces in a `HeightMap`. It grows each one from a point until it meets something in the way (IRIS). Compared to Drake's `Iris` on 24 maps with stairs
 and boxes, its pieces have 101 % of the area in the middle case (`py/pieces_reference.py`). In MuJoCo, with a simulated lidar and depth camera, its stairs are off by 1 to 3 cm.
 
-How often the humanoid is still up after 6 s with **nothing but its own sensors**, of 20:
-
-| | nobody chooses | `Exact` |
-|---|---|---|
-| 5 cm up | 2 | 12 |
-| 5 cm down | 11 | 15 |
-| 10 cm up | 0 | 6 |
-| 10 cm down | 0 | 0 |
-
-Over 18 s, and with a way that also goes sideways and round a curve on the stairs, it is 3 and 5 of 8 on 5 cm, and none on 10 cm. On slopes and ice, the planner helps as well: over all 22 grounds, 122 of 176 instead
-of 106.
-
-**So 5 cm works more often than not, and 10 cm does not.** The reason is not the planner. On the simple floor in Rust, we gave the robot perfect stairs with one flaw at a time: with 2 cm of error in where a stair ends, or 1 cm in its
-height, it falls about as often as with its own eyes. The walk has too little in reserve for that. When a leg swings over a stair in 0.3 s, the rest of the body goes back and forth with up to 1.5 m/s, because one leg
+**What is missing is reserve, and not the plan.** With switches in its feet and stairs straight ahead, 9 of 12 survive on 5 cm, so its sensors do not explain most falls either. On the simple floor in Rust, we gave the robot perfect stairs with one flaw at a time: with 2 cm of
+error in where a stair ends, or 1 cm in its height, it falls about as often as with its own eyes. When a leg swings over a stair in 0.3 s, the rest of the body goes back and forth with up to 1.5 m/s, because one leg
 is a fifth of the robot, and the plan thinks that legs weigh nothing.
 
-What did not help: a stronger will to stay with a choice, to wait longer at the edge, slower steps, to keep a stair as it was first seen, and a larger margin.
+What did not help: a stronger will to stay with a choice, to wait longer at the edge, slower steps, to keep a stair as it was first seen, a larger margin, and to wait until a foot that touches something stays there.
 
 ## What to do next
 
@@ -115,4 +115,4 @@ let aim = walk.step_by(&seen, &ground, &mut planner, time)?;
 ```
 
 [`ua_legs::sight`](../examples/ua-legs/src/sight.rs) does all of that, and `python py/mujoco_legs.py --terrain humanoid --how feels+looks+exact` tests it. Instead of `exact`, there are `tree`, `nearest`, `sparse`, `route` and
-`grid`, and with `knows` instead of `looks`, somebody tells the robot where the stairs are.
+`grid`. The tests in `tests/stairs.rs` tell the robot where the stairs are. They only check the walk, on a simple floor.
