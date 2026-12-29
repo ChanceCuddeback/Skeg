@@ -250,3 +250,26 @@ fn it_survives_a_lot_in_mujoco() {
     let last = poses.last().unwrap();
     assert!(last[0] > 1.0 && last[1] > 1.0, "{last}");
 }
+
+/// The same jump twice, with real motors. If the controller knows them, it never asks for more than they have, and gets higher.
+#[test]
+fn it_jumps_higher_if_it_knows_its_motors() {
+    let [naive, knows] = ["naive", "knows"].map(|name| {
+        let poses = recorded::<7>(&format!("{name}.pose"));
+        let (asked, gives) = (
+            recorded::<12>(&format!("{name}.torques")),
+            recorded::<12>(&format!("{name}.gives")),
+        );
+        let off = asked.iter().zip(&gives).map(|(a, b)| (a - b).amax());
+        let highest = poses.iter().map(|pose| pose[2]).fold(0.0, f64::max);
+        let end = poses.last().unwrap()[2];
+        // It stands again, both times 2.5 cm lower than before, because its feet land a bit further apart.
+        assert!((end - poses[0][2]).abs() < 0.03, "{name}: {end}");
+        (highest - poses[0][2], off.fold(0.0, f64::max))
+    });
+    println!("it rises by {:.3} m, or by {:.3} m", naive.0, knows.0);
+    println!("and misses up to {:.1} or {:.1e} N m", naive.1, knows.1);
+    assert!(knows.0 > 1.08 * naive.0);
+    // The numbers in the file have 7 digits, and the controller works in `f32`.
+    assert!(naive.1 > 5.0 && knows.1 < 1e-3);
+}

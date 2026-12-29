@@ -6,7 +6,7 @@ use skeg::{
 };
 use skeg_body::{Foot, Limbs, Pose, State, Whole};
 use ua_legs::{
-    four_legs, g1,
+    four_legs, g1, go2,
     jump::{Jump, Planned, STEP, find},
 };
 
@@ -56,6 +56,11 @@ fn plan_is_possible<const N: usize, const F: usize, const R: usize>(
         assert!((0..N).all(|i| low[i] - 0.01 < q[i] && q[i] < high[i] + 0.01));
         let torques = plan.torques[k].component_div(&jump.strongest);
         assert!(torques.amax() < 1.0 + 1e-6);
+        for (i, motor) in jump.motors.iter().flatten().enumerate() {
+            let (asked, speed) = (plan.torques[k][i], before.speeds.joints[i]);
+            let off = (motor.does(asked, speed) - asked).abs();
+            assert!(off < 1e-3, "{k}: motor {i} at {speed} rad/s misses {off}");
+        }
     }
     let end = plan.states.last().unwrap();
     let off = (end.pose.place - jump.goal.pose.place).amax();
@@ -73,6 +78,37 @@ fn both_plans_are_possible() {
     let again = Planned::<f64, 29>::read(&plan.write("x"), "x").unwrap();
     let step: SVector<f64, 70> = plan.states[30].step_to(&again.states[30]);
     assert!(step.amax() < 1e-8);
+}
+
+/// All jumps of the Go2 are possible, too. Those that know its motors never ask them for more than they have, and the others do from some height on.
+#[test]
+fn plans_of_the_go2_are_possible() {
+    let text = include_str!("reference/go2_jump.txt");
+    let names: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.split_once(".air = ").map(|(name, _)| name))
+        .collect();
+    let knowing = names.iter().filter(|name| name.ends_with("knows"));
+    assert_eq!((names.len(), knowing.count()), (11, 3));
+    for name in names {
+        let parts = name.strip_prefix("go2.").unwrap().rsplit_once('.');
+        let (flight, who) = parts.unwrap();
+        let plan = Planned::read(text, name).unwrap();
+        let jump = go2::jump(0.3, flight.parse().unwrap(), 0.4, who == "knows");
+        plan_is_possible(&jump, &plan);
+        let motors = go2::motors();
+        let steps = plan.states.iter().zip(&plan.torques);
+        let missing = steps.map(|(state, asked)| {
+            let speeds = &state.speeds.joints;
+            let gives = SVector::<f64, 12>::from_fn(|i, _| motors[i].does(asked[i], speeds[i]));
+            (gives - asked).amax()
+        });
+        let missing = missing.fold(0.0, f64::max);
+        println!("{name} asks for up to {missing:.1} N m too much");
+        // Most jumps need no more than there is.
+        let is_hard = who == "naive" && flight > "0.36";
+        assert_eq!(missing > 0.5, is_hard, "{name}: {missing}");
+    }
 }
 
 /// The planner finds a small hop by itself. (The long ones take minutes.)

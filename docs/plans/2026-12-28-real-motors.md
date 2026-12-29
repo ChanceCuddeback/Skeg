@@ -69,6 +69,47 @@ can push with other joints or other feet. That must cost nothing for those who d
 **Done when** a robot survives at least as much as in step 1 with real motors, a test shows a state in which the old controller asks for something impossible and the new one does not, and the cycles are counted
 again with `tools/on-chip`.
 
+### What step 2 came to
+
+`WholeBody::with_motors` does it, for all three robots with legs (the word `motors` in `in_mujoco.rs`). `py/mujoco_go2.py` measures what a Go2 gains, always with real motors. `py/film_go2.py` makes a film of that.
+
+**Jumps get higher.** Both controllers follow the same plan, of somebody who does not know the motors. The body rises by so many cm:
+
+| planned time in the air | 0.24 s | 0.28 s | 0.32 s | 0.34 s | 0.36 s | 0.38 s | 0.40 s | 0.44 s |
+|---|---|---|---|---|---|---|---|---|
+| does not know its motors | 4.2 | 6.4 | 8.6 | 9.7 | 10.6 | 10.7 | 11.5 | 12.9 |
+| knows them | 4.3 | 6.6 | 9.2 | 10.4 | 11.7 | 12.0 | 13.0 | 14.7 |
+
+These are single runs without noise. With ideal motors, the last one gets to 20.4 cm. It does not jump further: with 0.44 s, it lands 24 cm ahead instead of 29, and the plan says 30.
+
+**Heavy loads hardly change.** Nobody tells the robot about the load, and in 30 cases somebody shoves it with 120 N. In the last of 9 s, the median of how far it leans is:
+
+| load | 10 kg | 18 kg | 20 kg | 21 kg | 22 kg | 23 kg | 24 kg | 26 kg |
+|---|---|---|---|---|---|---|---|---|
+| does not know its motors | 2° | 5° | 11° | 29° | 48° | 49° | 51° | 52° |
+| knows them | 2° | 5° | 11° | 19° | 37° | 43° | 47° | 49° |
+
+So up to 20 kg, it stands, and then it tips over, about 1 kg later if it knows its motors. The body also sinks, from 31.5 cm without a load to 24.7 cm with 20 kg, the same for both. At first we counted who was "still up". That
+said 30 of 30 with 21 kg and 0 of 30 with 23 kg, but it was mostly about where we had put the limit.
+
+**Shoves:** nothing gained, and perhaps a bit lost. Counted as in step 1 (`python py/mujoco_legs.py --table go2 --motors known`):
+
+| real motors | 150 to 210 N, of 180 | 240 and 270 N, of 120 | everything is hard, no switches, of 240 |
+|---|---|---|---|
+| Go2, does not know them | 180 | 113 | 237 |
+| Go2, knows them | 180 | 110 | 237 |
+| made-up robot, does not know them | 180 | 73 | 233 |
+| made-up robot, knows them | 178 | 69 | 228 |
+
+Each difference is small enough to be chance, but none of them goes the other way, and we wanted at least as many. So **this point is not met.** It stays switched off unless one asks for it. The humanoid can know its motors as well, but nobody has counted that.
+
+**On the chip,** it costs nothing if one does not use it. If one does, a step for the made-up robot takes 1.37 ms instead of 1.32 while it stands, and 2.19 instead of 2.13 while it walks and gets hit. The worst one takes
+3.70 instead of 3.65. (`python run.py legs_walk --rounds 1` in `tools/on-chip`.) So it is a bit slower, by 2 to 4 %, and the plan said that it must not be.
+
+- **The planner does not use it well.** If it knows the motors, too, it finds jumps of up to 0.32 s, and nothing above. But there are some: the plans for 0.34 and 0.36 s of the one that does not know them stay within all
+  limits, a test checks that. So its search gets stuck. To begin with such a plan could help. That is not done.
+- **With a load, jumps end badly.** With 6 kg that nobody told it about, it falls from 0.34 s on, whether it knows its motors or not.
+
 ## Step 3: friction and rotors
 
 For the motors of a G1, Unitree says both: static friction, friction that grows with the speed, and inertia. For a Go2, it does not, so that stays a guess, and the docs have to say so. The simulation gets both kinds of

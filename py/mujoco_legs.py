@@ -17,7 +17,7 @@ With `--how`, it has more than that, and you can put these together with a `+`: 
 is only what it believes at first), `looks` (it has eyes, and a map of the ground), `plans` (it plans three steps ahead), and `exact`, `tree`, `nearest`, `sparse`, `route` or `grid` (that planner chooses
 where to step on stairs, see `docs/FOOTHOLDS.md`). So a robot with everything that it can find out alone is `--how feels+looks`.
 
-With `--motors real`, the motors get weaker the faster they turn. That is for `--table` and `--terrain`. Of the runs that it writes down, those of the Go2 always have real ones, and the others never.
+With `--motors real`, the motors get weaker the faster they turn, and with `--motors known`, the controller knows that, too. That is for `--table` and `--terrain`. Of the runs that it writes down, those of the Go2 always have real ones, and the others never.
 
 With `--controller path`, all of that uses another program. It gets the same arguments and has to speak like `in_mujoco`, so different kinds of controllers can be compared on the same ground.
 """
@@ -38,6 +38,9 @@ PROGRAM = sys.argv[sys.argv.index("--controller") + 1] if "--controller" in sys.
 HOW = sys.argv[sys.argv.index("--how") + 1] if "--how" in sys.argv else "alone"
 # For `--table` and `--terrain`, see `does`.
 MOTORS = sys.argv[sys.argv.index("--motors") + 1] if "--motors" in sys.argv else "ideal"
+IS_KNOWN = MOTORS == "known"
+if IS_KNOWN:
+    MOTORS = "real"
 # Where a slope begins, in m ahead.
 EDGE = 0.4
 # How many stairs there are. Behind them, it is level.
@@ -91,6 +94,7 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, n
     With `stairs`, it goes up by so many m every so many m, or down. Slopes and stairs begin at `edge`.
     If it is `alone`, nobody tells it where it is and how it moves. It only has a gyroscope and an accelerometer with noise and with constant errors, its joints, which are not
     calibrated perfectly, and its feet. If `alone` is "numb", there are no switches in its feet either. See `in_mujoco.rs` for all that it can be, such as "feels+looks".
+    With "told", somebody tells it all the same, so that "told+motors" is a robot that knows its state and its motors.
     If it "sees" or "looks", it also needs the eyes of `sight`, a `Sight` from `mujoco_sight.py`.
     With "real" `motors`, they get weaker the faster they turn, as those of the maker do. With "ideal" ones, they do all that the controller asks for.
     If it is not `solid`, its limbs go through each other. If it is `careless`, its controller does not know that they are solid.
@@ -193,7 +197,7 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, n
             seen = np.r_[time, data.qpos[:7], data.qpos[robot.positions], data.qvel[robot.order]]
             off = np.r_[0, np.full(3, 0.002), np.full(4, 0.002), np.full(n, 0.002), np.full(3, 0.03), np.full(3, 0.02), np.full(n, 0.05)]
             sees, feels = seen + noise * off * rng.normal(size=len(seen)), np.mean(felt, axis=0)
-            if alone:
+            if alone and "told" not in str(alone).split("+"):
                 # In rad/s per √Hz, and in m/s² per √Hz.
                 feels = feels + offsets[0] + np.repeat([5e-4, 3e-3], 3) * own.normal(size=6) / np.sqrt(EVERY * STEP)
                 sees = np.r_[time, np.full(7, np.nan), seen[8 : 8 + n] + offsets[1] + 0.001 * own.normal(size=n), np.full(6, np.nan), seen[14 + n :] + 0.05 * own.normal(size=n)]
@@ -244,10 +248,15 @@ ALONE = dict(HARD, noise=0, alone=True)
 HARD_SHOVES = [(1.0, 0.1, (0, 150, 0)), (5.0, 0.1, (-150, 0, 0)), (9.5, 0.1, (110, -110, 0)), (12.0, 0.1, (150, 0, 0))]
 
 
+def also(alone):
+    """The same, but with `--motors known`, the controller also knows its motors."""
+    return f"{alone if isinstance(alone, str) else 'alone' if alone else 'told'}+motors" if IS_KNOWN else alone
+
+
 def survives(job):
     """Whether it does, and how often a motor could not do what it should, of all steps and all motors."""
     what, moment, force, more = job
-    run = simulate(0.4 if what == "walk" else 0.3, 0.6, what, [(moment, 0.1, force)], moment + 2.5, motors=MOTORS, **more)
+    run = simulate(0.4 if what == "walk" else 0.3, 0.6, what, [(moment, 0.1, force)], moment + 2.5, motors=MOTORS, **dict(more, alone=also(more.get("alone", False))))
     n = 29 if what == "walk" else 12
     asked, gave = run[:, 14 + 2 * n : 14 + 3 * n], run[:, -n:]
     return run[-1, 0] > moment + 2.4 and run[-1, 3] > 0.8 * run[0, 3], np.mean(np.abs(asked - gave) > 1e-6)
@@ -284,7 +293,7 @@ def stays_up(job):
     if "looks" in alone or "sees" in alone:
         from mujoco_sight import Sight
         more["sight"] = Sight(seed=more["seed"], foot=0.1 if what == "walk" else 0.06)
-    run = simulate(believed, more.pop("friction"), what, [], seconds, alone=alone, motors=MOTORS, **more)
+    run = simulate(believed, more.pop("friction"), what, [], seconds, alone=also(alone), motors=MOTORS, **more)
     return run[-1, 0] > seconds - 0.1 and run[-1, 3] - height(run[-1, 1], more.get("slope", 0), more.get("stairs"), more.get("edge", EDGE)) > 0.8 * run[0, 3]
 
 
@@ -348,6 +357,11 @@ if __name__ == "__main__":
     run = simulate(0.3, 0.6, "go2", HARD_SHOVES, 13.5, motors="real", **ALONE)
     print(f"go2, alone: {'fine' if run[-1, 0] > 13.4 else 'fell'} after {run[-1, 0]:.1f} s")
     record(answers, "alone", run, ("time", "pose", "moving", "thinks", "turning", "torques", "gives"))
+    # The same jump, with a controller that does not know its motors and with one that does.
+    for name, how in (("naive", "told+plan:go2.0.44.naive"), ("knows", "told+motors+plan:go2.0.44.naive")):
+        run = simulate(0.4, 0.6, "go2-leap", [], 3, alone=how, motors="real")
+        print(f"go2 jumps, {name}: it rises by {100 * (run[:, 3].max() - run[0, 3]):.1f} cm")
+        record(answers, name, run, ("time", "pose", "turning", "torques", "gives"))
     answers.save(tolerance=1e-3)
 
     # The Unitree G1.
