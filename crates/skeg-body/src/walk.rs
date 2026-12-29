@@ -1162,9 +1162,10 @@ fn swing<S: Real>(
     let left = seconds - since;
     let half = seconds * real(0.5);
     // Over what is in its way, and not down before it is beyond that. So it has to get there earlier, because it needs some time to come down.
-    let (edge, falls) = edge.map_or((goal.z, S::zero()), |(edge, falls)| {
-        (FloatCore::max(edge, goal.z), falls)
-    });
+    let (edge, falls) = edge.map_or_else(
+        || (goal.z, S::zero()),
+        |(edge, falls)| (FloatCore::max(edge, goal.z), falls),
+    );
     let across = left - falls;
     let far = Vector2::new(goal.x - place.x, goal.y - place.y).norm();
     // If it is late, it lands late.

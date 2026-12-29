@@ -15,7 +15,7 @@
 //! - `looks`: it has eyes, and walks by the map that they and its feet make. Then, there are more kinds of lines, see [`Watch::listen`], and it also writes down its eyes.
 //! - `sees`: the same, but the map does not change how it walks. With `sees-only`, its feet do not correct the map.
 //! - `plans`: it plans three steps ahead instead of one.
-//! - `exact`: somebody chooses where to step, so that no foot lands on an edge. With `knows:0.1/0.3/0.4`, somebody told it that stairs of 10 cm, 30 cm deep, begin after 0.4 m.
+//! - `exact`, `nearest`, `sparse`, `grid`, `route`, `tree`: that [`Planner`](skeg_body::steps::Planner) chooses where to step, so that no foot lands on an edge. With `knows:0.1/0.3/0.4`, somebody told it that stairs of 10 cm, 30 cm deep, begin after 0.4 m.
 
 use std::io::{BufRead, Write, stdin, stdout};
 
@@ -27,9 +27,10 @@ use skeg::{
 use skeg_body::{
     Aim, Effort, Feel, Felt, Floating, Foot, Footing, Joints, Pose, Seen, Sense, Spot, State, Step,
     Strained, Terrain, Touch, Trodden, Walk, Whole, WholeBody, Wish,
-    steps::{EDGES, Edge, Exact, Region},
+    steps::{EDGES, Edge, Region},
 };
 use ua_legs::{
+    choose::Chooser,
     eye::{Eye, Map},
     four_legs, g1,
     jump::Planned,
@@ -408,18 +409,18 @@ impl<const N: usize, const F: usize> Terrain<f32> for Ground<N, F> {
 /// Walks where somebody wants it to go.
 fn walks<const N: usize, const F: usize>(
     mut walk: Walk<f32, N, F>,
-    chooses: bool,
+    chooses: Option<Chooser>,
     wish: impl Fn(f32) -> Wish<f32>,
 ) -> impl Plan<N, F> {
-    let mut planner = Exact::default();
+    let mut planner = chooses;
     move |now, state, touching, ground, time| {
         let seen = Seen {
             state,
             touching,
             wish: wish(now),
         };
-        if chooses {
-            walk.step_by(&seen, ground, &mut planner, time)
+        if let Some(planner) = &mut planner {
+            walk.step_by(&seen, ground, planner, time)
         } else {
             walk.step_on(&seen, ground, time)
         }
@@ -463,6 +464,7 @@ fn main() -> anyhow::Result<()> {
     let friction = arguments.next().map_or(Ok(0.3), |x| x.parse())?;
     let how = arguments.next().unwrap_or_default();
     let has = |what: &str| how.split('+').any(|word| word == what);
+    let chooser = how.split('+').find_map(Chooser::new);
     // Somebody told it how steep the ground is, in degrees, or how high and deep stairs are and where they begin, in m.
     let told = how
         .split('+')
@@ -512,7 +514,7 @@ fn main() -> anyhow::Result<()> {
                 is_alone.then(g1::sense),
                 (is_numb || feels).then(g1::touch),
                 ground,
-                walks(g1::walk(), false, |_| STAYS),
+                walks(g1::walk(), None, |_| STAYS),
                 |now, state, aim, friction| {
                     let control = believing(&control, friction);
                     let pulls = g1::hand(1).pulls(control.robot(), state, &g1::circle(now), 200.0);
@@ -524,7 +526,7 @@ fn main() -> anyhow::Result<()> {
             is_alone.then(g1::sense),
             (is_numb || feels).then(g1::touch),
             ground,
-            walks(planning(g1::walk(), has("plans")), has("exact"), g1::stroll),
+            walks(planning(g1::walk(), has("plans")), chooser, g1::stroll),
             |_, state, aim, friction| {
                 let control = believing(&control, friction);
                 if is_careless {
@@ -578,7 +580,7 @@ fn main() -> anyhow::Result<()> {
             ground,
             walks(
                 planning(four_legs::walk(), has("plans")),
-                has("exact"),
+                chooser,
                 four_legs::stroll,
             ),
             effort,
