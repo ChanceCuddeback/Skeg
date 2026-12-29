@@ -27,7 +27,7 @@ Version 0.1.1. Done:
   LQR, sampling), tubes against gusts, moving horizon estimation, small least-squares problems, a safety filter,
   allocation, tables, regions and funnels, tuning by trial, extremum seeking, and design for sampled systems.
 - **`skeg-body` and `skeg-ur`:** arms, robots with a free base, whole-body control, steps, and an estimate from a
-  robot's own sensors. In MuJoCo, a robot with four legs and a humanoid walk with it. A UR5e has its numbers.
+  robot's own sensors. In MuJoCo, a made-up robot with four legs, a Go2 and a humanoid walk with it. A UR5e has its numbers.
 - **`skeg-urdf`:** reads other robots from URDF files, and writes them as Rust code for a chip.
 - **`skeg-lab`:** the toolbox, and a comparison of `skeg` with it in
   [`tests/chip.rs`](crates/skeg-lab/tests/chip.rs).
@@ -285,6 +285,7 @@ one to the next.
 - **Orientations in `Mhe`.** `Mpc` and `Ilqr` have them. How is in
   [`docs/SKEG.md`](docs/SKEG.md#orientations-in-the-optimizer).
 - **Problems written in Python** that become Rust code, as in OpEn. The solver would not have to change.
+- **Motors like real ones.** They get weaker the faster they turn, in the simulations. What is left is in [a plan](docs/plans/2026-12-28-real-motors.md): a controller that knows that, friction with a source, and heat.
 - **Robots with many joints.** [`docs/MULTIBODY.md`](docs/MULTIBODY.md#what-to-do-next) has its own order: slopes
   in closed form, rougher ground, contact on a computer.
 

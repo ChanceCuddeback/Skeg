@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use skeg::nalgebra::{SVector, Vector2, Vector3};
-use skeg_body::{Floating, Foot, Spot, State, Terrain, Whole};
+use skeg_body::{Floating, Foot, Motor, Spot, State, Terrain, Whole};
 
 /// How long a step of the controller is, in s.
 pub const STEP: f64 = 0.002;
@@ -73,6 +73,8 @@ pub struct World<const N: usize, const F: usize> {
     ground: Ground,
     /// How deep each piece of the snow is pressed, in m.
     pressed: HashMap<[i64; 2], f64>,
+    /// What its motors can do. Without that, they do all that somebody asks for.
+    motors: Option<[Motor<f64>; N]>,
     pub state: State<f64, N>,
 }
 
@@ -95,8 +97,15 @@ impl<const N: usize, const F: usize> World<N, F> {
             holds: [None; F],
             ground,
             pressed: HashMap::new(),
+            motors: None,
             state,
         }
+    }
+
+    /// The same with real motors. No controller gets to know that.
+    pub fn with_motors(mut self, motors: [Motor<f64>; N]) -> Self {
+        self.motors = Some(motors);
+        self
     }
 
     /// Where its center of mass is.
@@ -137,8 +146,13 @@ impl<const N: usize, const F: usize> World<N, F> {
     /// One step of the controller. Somebody pushes at the base.
     pub fn step(&mut self, torques: &SVector<f32, N>, push: &Vector3<f64>) {
         for _ in 0..PARTS {
+            let mut joints = torques.cast::<f64>();
+            if let Some(motors) = &self.motors {
+                let speeds = &self.state.speeds.joints;
+                joints = SVector::from_fn(|i, _| motors[i].does(joints[i], speeds[i]));
+            }
             let mut forces = Whole {
-                joints: torques.cast::<f64>(),
+                joints,
                 ..Whole::zeros()
             };
             let pushes = self.pushes();

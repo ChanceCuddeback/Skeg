@@ -96,6 +96,10 @@ fn it_says_what_the_file_says_about_a_joint() {
         (antenna.ends, antenna.strongest, antenna.fastest),
         (None, None, None)
     );
+    // Its motor is as strong as the file says, until it is too fast.
+    let motor = wrist.motor().unwrap();
+    assert!((motor.does(50.0, 3.9) - 12.0).abs() < 1e-15 && motor.does(50.0, 4.1).abs() < 1e-15);
+    assert_eq!(antenna.motor(), None);
     assert_eq!(joint("other_finger").follows.as_deref(), Some("finger"));
     assert_eq!(wrist.follows, None);
 }
