@@ -150,6 +150,8 @@ pub struct IlqrState<S, const N: usize, const M: usize, const H: usize, const C:
 /// - **It finds the best plan close to the last one,** not the best of all, and it does not start where
 ///   all is balanced. See [`Mpc`](super::Mpc#what-it-cannot-do) for what that means. If something moved
 ///   the system far away from the plan, [`suggest`](Self::suggest) a new one.
+/// - **One wrong reading can spoil a good plan,** if the system falls over by itself and the plan is long. See there as well, also for how to
+///   refuse it.
 /// - **A plan that ran out of time may break the [other limits](super::Task::excess).** With a single round per
 ///   step, this is common at first. Look at [`Decision::excess`], and do not rely on this for safety.
 /// - **A plan at a limit has no feedback there.** While an input is at its limit, its gain is 0, even if

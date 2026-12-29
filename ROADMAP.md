@@ -55,13 +55,6 @@ little to be safe.
   usual plan after 2 steps, and by its docs a state that no input can save then gives `Stuck`. There is a test for
   the reading now, and the docs name a single reading. But a `LinearMpc` with limits on its outputs still has no
   price unless you set one. Without one, it says `OutOfTime` where an `ExactMpc` says `Stuck`.
-- **One wrong reading sends a balanced pendulum once around, with an `Mpc` or an `Ilqr`.** It stood upright, and one
-  reading said 5 rad/s. The command for that reading hardly moved it. But the next plans started from the one for
-  the wrong state, and with right readings again, the pendulum fell, went around once, and stood after 41 to 48
-  steps of 0.05 s. With 100 rad/s, it took up to 74 steps and three turns. One that never got the reading did not
-  move. The docs say that a plan stays close to the last one, and name `suggest`, but nothing notices the case.
-  For an `Ilqr`, what it remembered before the reading, given back with `restore`, or a suggested plan straight
-  back kept it within 0.007 rad. Both need somebody who notices the reading.
 - **A first plan can go the long way.** A pendulum that starts 0.3 rad from upright, with a motor that could push
   it straight back, falls and comes up on the other side, with an `Mpc` and with an `Ilqr`. From 0.02 rad as well.
   The first plan starts from inputs of 0, and with those the pendulum falls. `suggest` helps: with the inputs of a
@@ -71,9 +64,6 @@ little to be safe.
 
 **What we add**
 
-- A planner that does not let one reading replace a good plan. For example, it also tries the plan from before
-  the last reading, or one that you name, and keeps the cheaper one, for the price of one more pass. And how far a
-  state is from where the last plan expected it, in the answer, so that the caller can refuse a reading.
 - A first plan that can come from a `Policy`, such as the LQR that holds the target.
 - A decision: should limits on the outputs of a `LinearMpc` have a price unless you say otherwise, or should
   `with_outputs` ask for one? Its own docs say that hardware needs it.
@@ -89,7 +79,6 @@ little to be safe.
 - Every `try_` variant has a test with NaN, infinity and numbers out of range, and none panics.
 - After one reading of 1000 m, a `LinearMpc` as the first example of its docs builds it is back to its usual plan
   within a few steps, and the cart stays within its limits. The same test runs for every planner.
-- After one reading of 5 rad/s, a pendulum that stood upright stays within 0.05 rad, with an `Mpc` and an `Ilqr`.
 - From 0.3 rad, it comes back the short way.
 
 ## Step 2: evidence without hardware
