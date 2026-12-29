@@ -2,7 +2,7 @@
 
 use skeg::real::Real;
 use skeg_body::steps::{
-    Choices, Exact, Grid, Nearest, Planned, Planner, Region, Route, Situation, Sparse, Tree,
+    Choices, Exact, Grid, Nearest, Planned, Planner, Region, Route, Situation, Sparse, TreeSearch,
 };
 
 /// One of the planners of [`skeg_body::steps`].
@@ -18,8 +18,8 @@ pub enum Chooser {
     Grid(Grid),
     /// See [`Route`].
     Route(Route),
-    /// See [`Tree`].
-    Tree(Tree),
+    /// See [`TreeSearch`].
+    Tree(TreeSearch),
 }
 
 impl Chooser {
@@ -35,7 +35,7 @@ impl Chooser {
             "sparse" => Self::Sparse(Sparse::default()),
             "grid" => Self::Grid(Grid::default()),
             "route" => Self::Route(Route::default()),
-            "tree" => Self::Tree(Tree::default()),
+            "tree" => Self::Tree(TreeSearch::default()),
             _ => return None,
         })
     }

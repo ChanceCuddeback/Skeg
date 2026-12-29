@@ -14,14 +14,14 @@ const CURIOUS: f64 = 0.3;
 /// For each first step and each pair of steps, it remembers how good the plans were that began like that. It never tries the same plan twice, and what it does not know yet begins with what is closest to a plan
 /// for ground where every place is fine. So there is nothing random in it. You can stop it at any time, and it has the best plan so far: `tries` says when.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Tree {
+pub struct TreeSearch {
     /// How many whole plans it tries at most.
     pub tries: u32,
     /// How many convex problems it solved for the last plan.
     pub solved: u32,
 }
 
-impl Default for Tree {
+impl Default for TreeSearch {
     fn default() -> Self {
         Self {
             tries: 12,
@@ -71,7 +71,7 @@ fn pick<S: Real>(known: &[Known<S>; PIECES], far: &[Option<S>; PIECES]) -> Optio
     best.map(|(i, _)| i)
 }
 
-impl<S: Real, const F: usize> Planner<S, F> for Tree {
+impl<S: Real, const F: usize> Planner<S, F> for TreeSearch {
     fn plan(
         &mut self,
         situation: &Situation<'_, S, F>,

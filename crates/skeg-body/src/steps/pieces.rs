@@ -107,6 +107,17 @@ impl Window {
             .flat_map(move |i| (self.first[1]..=self.last[1]).map(move |j| [i, j]))
     }
 
+    /// Where a cell is in [`Marks`]. There is room for one more on each side.
+    fn slot(self, index: [i32; 2]) -> [usize; 2] {
+        [0, 1].map(|axis| (index[axis] - self.first[axis] + 1) as usize)
+    }
+
+    /// The other way round.
+    #[expect(clippy::cast_possible_wrap, reason = "a map is not that large")]
+    fn index(self, slot: [usize; 2]) -> [i32; 2] {
+        [0, 1].map(|axis| self.first[axis] + slot[axis] as i32 - 1)
+    }
+
     /// The cell and the 8 around it.
     fn around([i, j]: [i32; 2]) -> impl Iterator<Item = [i32; 2]> {
         let own = Self {
@@ -127,16 +138,19 @@ impl<S: Real, const N: usize> Pieces<S, N> {
     /// Looks at the map around a place, up to so many m to each side. That takes much longer than a step of a controller, so do it a few times per second.
     pub fn look<const W: usize>(&mut self, map: &HeightMap<S, W>, around: &Vector2<S>, within: S) {
         let before = core::mem::replace(&mut self.found, [None; N]);
+        let most = map.look().cell * real(W as f64 * 0.5 - 2.0);
+        let within = FloatCore::min(within, most);
         let ends = [-within, within].map(|far| map.index(&around.add_scalar(far)));
         let ([Some(first), Some(last)], Some(center)) = (ends, map.index(around)) else {
             return;
         };
         let window = Window { first, last };
-        let mut count = 0;
+        // Where it already began, and found nothing.
+        let mut tried: Marks<W> = [[false; W]; W];
         // Those that it knows come first, and then the closest ones.
         for piece in before.iter().flatten() {
             if let Some(index) = map.index(&piece.middle) {
-                self.begin(map, window, index, &mut count);
+                self.begin(map, window, index, &mut tried);
             }
         }
         let far = (0..2)
@@ -148,7 +162,7 @@ impl<S: Real, const N: usize> Pieces<S, N> {
                 let is_side = i.abs() == ring;
                 let mut j = -ring;
                 while j <= ring {
-                    self.begin(map, window, [center[0] + i, center[1] + j], &mut count);
+                    self.begin(map, window, [center[0] + i, center[1] + j], &mut tried);
                     j += if is_side || ring == 0 { 1 } else { 2 * ring };
                 }
             }
@@ -161,23 +175,34 @@ impl<S: Real, const N: usize> Pieces<S, N> {
         map: &HeightMap<S, W>,
         window: Window,
         index: [i32; 2],
-        count: &mut usize,
+        tried: &mut Marks<W>,
     ) {
         let is_in = (0..2).all(|i| (window.first[i]..=window.last[i]).contains(&index[i]));
-        let place = map.middle(index);
-        if *count == N
-            || !is_in
-            || self
-                .found
-                .iter()
-                .flatten()
-                .any(|piece| piece.region.beyond(&place) < map.look().cell)
-        {
+        if !is_in || self.found.iter().all(Option::is_some) {
             return;
         }
-        if let Some(piece) = grow(map, window, index) {
-            self.found[*count] = Some(piece);
-            *count += 1;
+        let [i, j] = window.slot(index);
+        let place = map.middle(index);
+        let is_old = |piece: &Piece<S>| piece.region.beyond(&place) < map.look().cell;
+        if tried[i][j] || self.found.iter().flatten().any(is_old) {
+            return;
+        }
+        // From some cell beside it, it may have found one that it already has.
+        let near = map.look().cell * real(3.0);
+        let found = grow(map, window, index).filter(|new| {
+            let mut others = self.found.iter().flatten();
+            others.all(|piece| (piece.middle - new.middle).norm() > near)
+        });
+        if let Some(piece) = found {
+            if let Some(room) = self.found.iter_mut().find(|piece| piece.is_none()) {
+                *room = Some(piece);
+            }
+        } else {
+            // The ones next to it would hardly do better.
+            for index in Window::around(index) {
+                let [i, j] = window.slot(index);
+                tried[i][j] = true;
+            }
         }
     }
 
@@ -186,6 +211,9 @@ impl<S: Real, const N: usize> Pieces<S, N> {
         self.found.iter().flatten().map(|piece| &piece.region)
     }
 }
+
+/// Something about each cell of a window, and of those around it.
+type Marks<const W: usize> = [[bool; W]; W];
 
 /// The piece around a cell.
 fn grow<S: Real, const W: usize>(
@@ -215,16 +243,24 @@ fn grow<S: Real, const W: usize>(
         if plane.up().z < map.upright() {
             return None;
         }
-        let is_fine = |index: [i32; 2]| {
-            let needs = match is_on(&plane, index) {
-                Some(true) => return true,
-                Some(false) => MANY,
-                None => FRIENDS,
-            };
-            let friends = Window::around(index).filter(|its| is_on(&plane, *its) == Some(true));
-            friends.count() >= needs
-        };
-        let edges = cut(map, window, &middle, &metric, is_fine)?;
+        let mut seen: Marks<W> = [[false; W]; W];
+        for index in window.cells() {
+            let [i, j] = window.slot(index);
+            seen[i][j] = is_on(&plane, index) == Some(true);
+        }
+        let mut on = seen;
+        for index in window.cells() {
+            let [i, j] = window.slot(index);
+            if !seen[i][j] {
+                let friends = seen[i - 1..=i + 1]
+                    .iter()
+                    .flat_map(|row| &row[j - 1..=j + 1])
+                    .filter(|is_on| **is_on)
+                    .count();
+                on[i][j] = friends >= FRIENDS && (friends >= MANY || map.cell(index).is_none());
+            }
+        }
+        let edges = cut(map, window, &middle, &metric, &on)?;
         let its = Region {
             edges,
             at: middle.push(plane.at(&middle)),
@@ -234,10 +270,11 @@ fn grow<S: Real, const W: usize>(
         let mut fit = Fit::new(middle);
         let (mut sum, mut square, mut count) = (Vector2::zeros(), Matrix2::zeros(), S::zero());
         for index in window.cells() {
+            let [i, j] = window.slot(index);
             let place = map.middle(index);
-            if let Some(height) = map.cell(index)
+            if seen[i][j]
                 && its.beyond(&place) < S::zero()
-                && is_on(&plane, index) == Some(true)
+                && let Some(height) = map.cell(index)
             {
                 fit.add(&place, height);
                 let away = place - middle;
@@ -270,41 +307,50 @@ fn grow<S: Real, const W: usize>(
         .map(|region| Piece { region, middle })
 }
 
-/// Edges around a place, so that nothing that is in the way is inside of them. `None` if the place itself is in the way, or almost.
+/// Edges around a place, so that no cell that is not `on` its plane is inside of them. `None` if the place itself is not, or almost.
 fn cut<S: Real, const W: usize>(
     map: &HeightMap<S, W>,
     window: Window,
     middle: &Vector2<S>,
     metric: &Matrix2<S>,
-    is_fine: impl Fn([i32; 2]) -> bool,
+    on: &Marks<W>,
 ) -> Option<[Option<Edge<S>>; EDGES]> {
     let half = map.look().cell * real(0.5);
+    // Those that are next to one that is on the plane. Nobody gets to any other one without crossing them. The cells around the window count as well, because nobody asked for those.
+    let mut waits: Marks<W> = [[false; W]; W];
+    let mut rows = [false; W];
+    for index in window.cells() {
+        let [i, j] = window.slot(index);
+        if on[i][j] {
+            for (i, j) in [(i - 1, j), (i + 1, j), (i, j - 1), (i, j + 1)] {
+                if !on[i][j] {
+                    (waits[i][j], rows[i]) = (true, true);
+                }
+            }
+        }
+    }
+    let [i, j] = window.slot(map.index(middle)?);
+    if !on.get(i).and_then(|row| row.get(j)).is_some_and(|on| *on) {
+        return None;
+    }
     let mut edges = [None; EDGES];
-    // The cells around the window as well. Nobody asked for them, so they are in the way.
-    let is_in = |index: [i32; 2]| {
-        (0..2).all(|axis| (window.first[axis]..=window.last[axis]).contains(&index[axis]))
-    };
-    let all = Window {
-        first: window.first.map(|i| i - 1),
-        last: window.last.map(|i| i + 1),
-    };
+    let mut last: Option<Edge<S>> = None;
     // Usually, it is done after a few times.
     for count in 0..TRIES {
         let mut closest: Option<(S, Vector2<S>, Vector2<S>)> = None;
-        for index in all.cells() {
-            let its = map.middle(index);
-            // A cell is a square. An edge that cuts a corner off it is good enough, so that a line across the grid is one edge and not many.
-            let is_behind = edges
-                .iter()
-                .flatten()
-                .any(|edge: &Edge<S>| edge.way.dot(&its) > edge.most);
-            if is_behind || is_in(index) && is_fine(index) {
-                continue;
-            }
-            let away = closest_in(&(its - middle), half, metric);
-            let far = away.dot(&(metric * away));
-            if closest.is_none_or(|(least, ..)| far < least) {
-                closest = Some((far, away, its));
+        for (i, row) in waits.iter_mut().enumerate().filter(|(i, _)| rows[*i]) {
+            for (j, waits) in row.iter_mut().enumerate().filter(|(_, waits)| **waits) {
+                let its = map.middle(window.index([i, j]));
+                // A cell is a square. An edge that cuts a corner off it is good enough, so that a line across the grid is one edge and not many.
+                if last.is_some_and(|edge| edge.way.dot(&its) > edge.most) {
+                    *waits = false;
+                    continue;
+                }
+                let away = closest_in(&(its - middle), half, metric);
+                let far = away.dot(&(metric * away));
+                if closest.is_none_or(|(least, ..)| far < least) {
+                    closest = Some((far, away, its));
+                }
             }
         }
         let Some((far, away, its)) = closest else {
@@ -316,10 +362,11 @@ fn cut<S: Real, const W: usize>(
         if count < EDGES {
             // Along the ellipse that touches it.
             let way = (metric * away).normalize();
-            edges[count] = Some(Edge {
+            last = Some(Edge {
                 way,
                 most: way.dot(&(middle + away)),
             });
+            edges[count] = last;
             continue;
         }
         // There is no edge left, such as at the rim of a disc. So one of them has to move, the one for which that is the least.
@@ -332,6 +379,7 @@ fn cut<S: Real, const W: usize>(
         if edge.most - edge.way.dot(middle) < half {
             return None;
         }
+        last = Some(*edge);
     }
     None
 }
@@ -472,14 +520,15 @@ mod tests {
             |place| (place.norm() < 0.5).then_some(0.0),
             0.0,
         ));
-        let region = disc.iter().next().unwrap();
-        let far = (0..100).map(|i| f64::from(i) * 0.0628);
-        let ends = far.map(|angle| Vector2::new(angle.cos(), angle.sin()) * 0.28);
-        assert!(ends.clone().all(|place| region.beyond(&place) < 0.0));
-        assert!(
-            ends.into_iter()
-                .all(|place| region.beyond(&(place * 2.0)) > 0.0)
-        );
+        let ends = |far: f64| {
+            let angles = (0..100).map(|i| f64::from(i) * 0.0628);
+            angles.map(move |angle| Vector2::new(angle.cos(), angle.sin()) * far)
+        };
+        let has_most = |region: &Region<f64>| ends(0.4).all(|place| region.beyond(&place) < 0.0);
+        assert!(disc.iter().any(has_most));
+        for region in disc.iter() {
+            assert!(ends(0.6).all(|place| region.beyond(&place) > 0.0));
+        }
         // It knows nothing where nobody saw anything, and a hole of one cell does not matter.
         assert_eq!(found(&map::<f64>(|_| None, 0.0)).iter().count(), 0);
         let hole = |place: &Vector2<f64>| (place.norm() > 0.03).then_some(0.0);

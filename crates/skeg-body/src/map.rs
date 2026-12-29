@@ -222,7 +222,7 @@ impl<S: Real, const W: usize> HeightMap<S, W> {
         true
     }
 
-    /// Nobody saw the ground around a place, but it is probably level there, up to so many m away, and off by `noise` in m (one sigma). That is for a robot that begins to walk: its eyes do not see
+    /// Nobody saw the ground around a place, but it is probably level there, up to so many m to each side, and off by `noise` in m (one sigma). That is for a robot that begins to walk: its eyes do not see
     /// what is next to its feet, and it has to step somewhere.
     ///
     /// What it knows stays as it is, and one look later is enough to correct a guess. `false` if a number makes no sense. Then it changes nothing.
@@ -233,7 +233,7 @@ impl<S: Real, const W: usize> HeightMap<S, W> {
         for i in -Self::SIZE / 2..Self::SIZE / 2 {
             for j in -Self::SIZE / 2..Self::SIZE / 2 {
                 let away = Vector2::new(real(f64::from(i)), real(f64::from(j))) * self.look.cell;
-                if away.norm_squared() > within * within {
+                if away.amax() > within {
                     continue;
                 }
                 let index = self.index(&(place.xy() + away));

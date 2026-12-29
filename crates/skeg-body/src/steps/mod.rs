@@ -25,7 +25,7 @@ pub use pieces::Pieces;
 pub use route::Route;
 pub use situation::{Falling, PAIRS, Pair, Planned, STEPS, Situation};
 pub use sparse::Sparse;
-pub use tree::Tree;
+pub use tree::TreeSearch;
 
 /// The most sides that a piece of ground can have.
 pub const EDGES: usize = 8;
@@ -368,7 +368,7 @@ mod tests {
             assert!((cost - least).abs() < 1e-6 * (1.0 + least));
             solved += exact.solved;
             // With enough time, the tree has tried all.
-            let mut tree = Tree {
+            let mut tree = TreeSearch {
                 tries: 200,
                 solved: 0,
             };
@@ -414,7 +414,7 @@ mod tests {
             assert!(best >= usual && good >= close, "{best} {good}");
         }
         lands(Exact::default(), [59, 59]);
-        lands(Tree::default(), [50, 55]);
+        lands(TreeSearch::default(), [50, 55]);
         lands(Nearest::default(), [35, 45]);
         lands(Sparse::default(), [35, 50]);
         lands(Route::default(), [20, 30]);
@@ -436,7 +436,7 @@ mod tests {
                 assert!((plan.places[0] - free.places[0]).norm() < 1e-5);
             };
             check(Exact::default().plan(situation, &none));
-            check(Tree::default().plan(situation, &none));
+            check(TreeSearch::default().plan(situation, &none));
             check(Nearest::default().plan(situation, &none));
             check(Sparse::default().plan(situation, &none));
             check(Route::default().plan(situation, &none));
