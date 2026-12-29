@@ -7,6 +7,14 @@
 //! The first argument is what to do: `stand`, `trot` or `leap` for the robot with four legs, and `walk`, `reach` or `jump` for the humanoid. The second one is the friction that it believes in. If there is a third one,
 //! `alone`, it does not look at where it is and how it moves, but works that out from its gyroscope, its accelerometer, its joints and its feet. With `numb`, it does not even have switches in its
 //! feet, and works out which of them stand from what its motors have to do.
+//!
+//! It can also have more than that. All of these are `alone`, too, and a `+` puts them together, as in `feels+looks`:
+//!
+//! - `knows:10`: somebody told it that the ground goes up by 10° after the first 0.4 m.
+//! - `feels`: it feels with its feet how steep and how slippery the ground is. Then, the friction is only what it believes at first. At the end of each answer, it also says what it feels.
+//! - `looks`: it has eyes, and walks by the map that they and its feet make. Then, there are more kinds of lines, see [`Watch::listen`], and it also writes down its eyes.
+//! - `sees`: the same, but the map does not change how it walks. With `sees-only`, its feet do not correct the map.
+//! - `plans`: it plans three steps ahead instead of one.
 
 use std::io::{BufRead, Write, stdin, stdout};
 
@@ -16,14 +24,30 @@ use skeg::{
     nalgebra::{Quaternion, SVector, UnitQuaternion, Vector2, Vector3},
 };
 use skeg_body::{
-    Aim, Effort, Felt, Floating, Foot, Joints, Pose, Seen, Sense, State, Step, Strained, Touch,
-    Touched, Walk, Whole, Wish,
+    Aim, Effort, Feel, Felt, Floating, Foot, Footing, Joints, Pose, Seen, Sense, Spot, State, Step,
+    Strained, Terrain, Touch, Trodden, Walk, Whole, WholeBody, Wish,
 };
-use ua_legs::{four_legs, g1, jump::Planned};
+use ua_legs::{
+    eye::{Eye, Map},
+    four_legs, g1,
+    jump::Planned,
+    sight::Watch,
+};
 
 fn write(name: &str, numbers: impl IntoIterator<Item = f64>) {
     let numbers: Vec<String> = numbers.into_iter().map(|x| format!("{x:?}")).collect();
     println!("{name} {}", numbers.join(" "));
+}
+
+/// Says what to do at a time, from where the robot is, which feet touch the ground, and what it knows about that.
+trait Plan<const N: usize, const F: usize>:
+    FnMut(f32, State<f32, N>, [bool; F], &Ground<N, F>, Elapsed<f32>) -> Option<Aim<f32, N, F>>
+{
+}
+
+impl<const N: usize, const F: usize, T> Plan<N, F> for T where
+    T: FnMut(f32, State<f32, N>, [bool; F], &Ground<N, F>, Elapsed<f32>) -> Option<Aim<f32, N, F>>
+{
 }
 
 /// What the simulation has to know about a robot.
@@ -38,6 +62,7 @@ struct Machine<const N: usize, const F: usize> {
     sensor: [f64; 3],
     /// Friction in each joint, in N m. The controller does not know about it.
     sticky: f64,
+    eyes: [Eye<f64>; 2],
 }
 
 impl<const N: usize, const F: usize> Machine<N, F> {
@@ -84,19 +109,63 @@ impl<const N: usize, const F: usize> Machine<N, F> {
         );
     }
 
+    /// Whoever sees also says where its eyes are: for each, its link, its place there, and its turn, row by row.
+    fn watch(&self, map: Map, feels: bool) -> Watch<N, F> {
+        let feet = self.feet.map(|foot| Foot {
+            link: foot.link,
+            at: foot.at.cast(),
+            friction: foot.friction as f32,
+            strongest: foot.strongest as f32,
+        });
+        let radius = self.radius as f32;
+        Watch::new(&self.robot, feet, radius, &self.eyes, map, feels)
+    }
+
+    fn describe_eyes(&self) {
+        let eyes = self.eyes.iter().flat_map(|eye| {
+            let mut row = vec![eye.link.map_or(-1.0, |link| link as f64)];
+            row.extend(eye.pose.place.iter());
+            row.extend(
+                eye.pose
+                    .turn
+                    .to_rotation_matrix()
+                    .matrix()
+                    .transpose()
+                    .iter(),
+            );
+            row
+        });
+        write("eyes", eyes);
+    }
+
     /// `aim` says what to do at a time, and `effort` finds the torques for that.
     fn run<const U: usize>(
         &self,
         mut sense: Option<Sense<f32, N, F>>,
         mut touch: Option<Touch<f32, N, F, U>>,
-        mut aim: impl FnMut(f32, State<f32, N>, [bool; F], Elapsed<f32>) -> Option<Aim<f32, N, F>>,
-        effort: impl Fn(f32, &State<f32, N>, &Aim<f32, N, F>) -> Option<Effort<f32, N, F>>,
+        mut ground: Ground<N, F>,
+        mut aim: impl Plan<N, F>,
+        effort: impl Fn(f32, &State<f32, N>, &Aim<f32, N, F>, Option<f32>) -> Option<Effort<f32, N, F>>,
     ) -> anyhow::Result<()> {
         self.describe();
+        if ground.watch.is_some() {
+            self.describe_eyes();
+        }
+        let robot = self.robot.cast::<f32>();
         let mut last = None;
         let (mut torques, mut planned) = (SVector::zeros(), [true; F]);
+        let (mut last_effort, mut pushes) = (None, [Vector3::zeros(); F]);
         for line in stdin().lock().lines() {
-            let numbers: Result<Vec<f32>, _> = line?.split_whitespace().map(str::parse).collect();
+            let line = line?;
+            let is_other = ground
+                .watch
+                .as_mut()
+                .map_or(Ok(false), |watch| watch.listen(&line))?;
+            if is_other {
+                stdout().flush()?;
+                continue;
+            }
+            let numbers: Result<Vec<f32>, _> = line.split_whitespace().map(str::parse).collect();
             let x = numbers.context("a number is not a number")?;
             let size = 1 + 7 + N + 6 + N + F + 6;
             anyhow::ensure!(x.len() == size, "{size} numbers for each step");
@@ -127,7 +196,7 @@ impl<const N: usize, const F: usize> Machine<N, F> {
                     standing: touching,
                 };
                 if let Some(touch) = touch.as_mut() {
-                    let Touched { standing, .. } = touch
+                    let touched = touch
                         .step(
                             &Strained {
                                 felt,
@@ -137,30 +206,126 @@ impl<const N: usize, const F: usize> Machine<N, F> {
                             time,
                         )
                         .context("it feels nonsense")?;
-                    (felt.standing, touching) = (standing, standing);
+                    pushes = touched.pushes;
+                    // Somebody who feels the ground also has switches in the feet.
+                    if ground.feel.is_none() {
+                        (felt.standing, touching) = (touched.standing, touched.standing);
+                    }
                 }
                 state = sense.step(&felt, time).context("it feels nonsense")?;
+                pushes = pushes.map(|push| state.pose.turn * push);
             }
-            let aim = aim(x[0], state, touching, time).context("it makes no sense")?;
-            let effort = effort(x[0], &state, &aim).context("a state that makes no sense")?;
+            // What the ground did when it wanted to push like in the last step.
+            let mut footing = None;
+            if let Some(feel) = ground.feel.as_mut() {
+                let trodden = Trodden {
+                    state,
+                    touching,
+                    planned,
+                    effort: last_effort,
+                    pushes,
+                    corrected: sense.as_ref().map_or_else(Vector3::zeros, Sense::corrected),
+                };
+                footing = Some(feel.step(&trodden, time).context("it feels nonsense")?);
+            }
+            let friction = footing.map(|footing| footing.friction);
+            if let Some(watch) = ground.watch.as_mut() {
+                watch
+                    .step(x[0], &state, &touching)
+                    .context("it is nowhere")?;
+            }
+            ground.stands = core::array::from_fn(|f| {
+                let Foot { link, at, .. } = self.feet[f];
+                let point = robot.point(&state, link, &at.cast());
+                touching[f].then(|| point.xy())
+            });
+            let aim = aim(x[0], state, touching, &ground, time).context("it makes no sense")?;
+            let effort =
+                effort(x[0], &state, &aim, friction).context("a state that makes no sense")?;
+            last_effort = Some(effort);
             torques = effort.torques;
             planned = aim.feet.map(|step| matches!(step, Step::Stands(_)));
-            let pushes = effort.pushes.iter().flat_map(|push| push.iter().copied());
+            let answers = effort.pushes.iter().flat_map(|push| push.iter().copied());
             let turn = state.pose.turn;
             let answer = effort
                 .torques
                 .iter()
                 .copied()
-                .chain(pushes)
+                .chain(answers)
                 .chain([if effort.is_best { 1.0 } else { 0.0 }])
                 .chain(state.pose.place.iter().copied())
                 .chain([turn.w, turn.i, turn.j, turn.k])
                 .chain(state.speeds.moving.iter().copied())
                 .chain(touching.map(|touches| if touches { 1.0 } else { 0.0 }));
-            write("do", answer.map(f64::from));
+            // Nobody has to read these: how slippery and how soft the ground is, and which way it pushes where the robot is.
+            let feels = ground.feel.iter().zip(footing).flat_map(|(feel, footing)| {
+                let spot = feel.spot(&state.pose.place.xy());
+                let up = spot.map_or_else(Vector3::zeros, |spot| spot.up);
+                let Footing {
+                    friction,
+                    sink,
+                    uneven,
+                } = footing;
+                [friction, sink, uneven, up.x, up.y, up.z]
+            });
+            write("do", answer.chain(feels).map(f64::from));
             stdout().flush()?;
         }
         Ok(())
+    }
+}
+
+/// Ground that goes up after the first 0.4 m by so much for each m.
+struct Slope(f32);
+
+impl Terrain<f32> for Slope {
+    fn spot(&self, place: &Vector2<f32>) -> Option<Spot<f32>> {
+        let far = place.x - 0.4;
+        let rise = if far > 0.0 { self.0 } else { 0.0 };
+        Some(Spot {
+            height: rise * far,
+            up: Vector3::new(-rise, 0.0, 1.0).normalize(),
+        })
+    }
+}
+
+/// All that the robot has to find out about the ground.
+struct Ground<const N: usize, const F: usize> {
+    told: Option<Slope>,
+    watch: Option<Watch<N, F>>,
+    /// Whether it walks by the map of the one who watches.
+    looks: bool,
+    feel: Option<Feel<f32, N, F>>,
+    /// Where its standing feet are.
+    stands: [Option<Vector2<f32>>; F],
+}
+
+/// What is closer than that to a point of a foot is below that foot, in m.
+const BELOW: f32 = 0.05;
+
+impl<const N: usize, const F: usize> Terrain<f32> for Ground<N, F> {
+    fn spot(&self, place: &Vector2<f32>) -> Option<Spot<f32>> {
+        if let Some(slope) = &self.told {
+            return slope.spot(place);
+        }
+        let seen = || self.watch.as_ref().filter(|_| self.looks)?.spot(place);
+        let felt = || self.feel.as_ref()?.spot(place);
+        // Feet know best what is below them, and eyes what comes.
+        let is_below = self
+            .stands
+            .iter()
+            .flatten()
+            .any(|foot| (foot - place).norm() < BELOW);
+        if is_below {
+            felt().or_else(seen)
+        } else {
+            seen().or_else(felt)
+        }
+    }
+
+    fn safe(&self, place: &Vector2<f32>, within: f32) -> Option<Vector2<f32>> {
+        let seen = self.watch.as_ref().filter(|_| self.looks);
+        seen?.safe(place, within)
     }
 }
 
@@ -168,15 +333,31 @@ impl<const N: usize, const F: usize> Machine<N, F> {
 fn walks<const N: usize, const F: usize>(
     mut walk: Walk<f32, N, F>,
     wish: impl Fn(f32) -> Wish<f32>,
-) -> impl FnMut(f32, State<f32, N>, [bool; F], Elapsed<f32>) -> Option<Aim<f32, N, F>> {
-    move |now, state, touching, time| {
+) -> impl Plan<N, F> {
+    move |now, state, touching, ground, time| {
         let seen = Seen {
             state,
             touching,
             wish: wish(now),
         };
-        walk.step(&seen, time)
+        walk.step_on(&seen, ground, time)
     }
+}
+
+fn planning<const N: usize, const F: usize>(walk: Walk<f32, N, F>, plans: bool) -> Walk<f32, N, F> {
+    if plans { walk.with_plan() } else { walk }
+}
+
+/// The same controller on ground that is as slippery as that, if somebody knows.
+fn believing<const N: usize, const F: usize, const U: usize, const K: usize, const C: usize>(
+    control: &WholeBody<f32, N, F, U, K, C>,
+    friction: Option<f32>,
+) -> WholeBody<f32, N, F, U, K, C> {
+    let mut control = *control;
+    if let Some(friction) = friction {
+        control.believe(&[friction; F]);
+    }
+    control
 }
 
 /// It stands for a while before it jumps, in s.
@@ -199,10 +380,22 @@ fn main() -> anyhow::Result<()> {
     let what = arguments.next().context("what should it do?")?;
     let friction = arguments.next().map_or(Ok(0.3), |x| x.parse())?;
     let how = arguments.next().unwrap_or_default();
+    let has = |what: &str| how.split('+').any(|word| word == what);
+    // Somebody told it how steep the ground is, in degrees.
+    let told = how
+        .split('+')
+        .find_map(|word| word.strip_prefix("knows:"))
+        .map(|slope| {
+            slope
+                .parse()
+                .map(|slope: f32| Slope(slope.to_radians().tan()))
+        })
+        .transpose()?;
     // It does not care whether its limbs hit each other.
     let is_careless = arguments.next().is_some_and(|how| how == "careless");
     // Without switches in its feet, it also has to work out which of them stand.
-    let (is_alone, is_numb) = (how == "alone" || how == "numb", how == "numb");
+    let (is_alone, is_numb, feels) = (!how.is_empty() && how != "told", has("numb"), has("feels"));
+    let watches = has("sees") || has("sees-only") || has("looks");
     if ["walk", "reach", "jump"].contains(&what.as_str()) {
         let robot = Machine {
             robot: g1::robot(),
@@ -212,27 +405,38 @@ fn main() -> anyhow::Result<()> {
             start: g1::standing(),
             sensor: g1::SENSOR,
             sticky: 0.3,
+            eyes: g1::eyes(),
         };
         let (control, limbs) = (g1::control::<f32>(friction), g1::limbs());
+        let ground = Ground {
+            told,
+            watch: watches.then(|| robot.watch(g1::map(), !has("sees-only"))),
+            looks: has("looks"),
+            feel: feels.then(|| g1::feel(friction)),
+            stands: [None; _],
+        };
         if what == "jump" {
             let (robot_, feet) = (g1::robot().cast(), g1::feet(1.0));
             let plan = planned("humanoid")?;
             let control = g1::follower::<f32>(friction);
             return robot.run(
                 is_alone.then(g1::sense),
-                is_numb.then(g1::touch),
-                |now, state, _, _| {
+                (is_numb || feels).then(g1::touch),
+                ground,
+                |now, state, _, _: &_, _| {
                     Some(plan.follow(&robot_, &feet, f64::from(now) - WAITS, &state))
                 },
-                |_, state, aim| g1::effort(&control, &limbs, state, aim),
+                |_, state, aim, _| g1::effort(&control, &limbs, state, aim),
             );
         }
         if what == "reach" {
             return robot.run(
                 is_alone.then(g1::sense),
-                is_numb.then(g1::touch),
+                (is_numb || feels).then(g1::touch),
+                ground,
                 walks(g1::walk(), |_| STAYS),
-                |now, state, aim| {
+                |now, state, aim, friction| {
+                    let control = believing(&control, friction);
                     let pulls = g1::hand(1).pulls(control.robot(), state, &g1::circle(now), 200.0);
                     g1::effort_towards(&control, &limbs, state, aim, &pulls)
                 },
@@ -240,9 +444,11 @@ fn main() -> anyhow::Result<()> {
         }
         return robot.run(
             is_alone.then(g1::sense),
-            is_numb.then(g1::touch),
-            walks(g1::walk(), g1::stroll),
-            |_, state, aim| {
+            (is_numb || feels).then(g1::touch),
+            ground,
+            walks(planning(g1::walk(), has("plans")), g1::stroll),
+            |_, state, aim, friction| {
+                let control = believing(&control, friction);
                 if is_careless {
                     control.step(state, aim)
                 } else {
@@ -259,13 +465,21 @@ fn main() -> anyhow::Result<()> {
         start: four_legs::standing(),
         sensor: [0.02, 0.0, 0.03],
         sticky: 0.0,
+        eyes: four_legs::eyes(),
     };
     let control = four_legs::control::<f32>(friction);
-    let effort = |_, state: &_, aim: &_| control.step(state, aim);
+    let effort = |_, state: &_, aim: &_, friction| believing(&control, friction).step(state, aim);
     let (sense, touch) = (
         is_alone.then(four_legs::sense),
-        is_numb.then(four_legs::touch),
+        (is_numb || feels).then(four_legs::touch),
     );
+    let ground = Ground {
+        told,
+        watch: watches.then(|| robot.watch(four_legs::map(), !has("sees-only"))),
+        looks: has("looks"),
+        feel: feels.then(|| four_legs::feel(friction)),
+        stands: [None; _],
+    };
     if what == "leap" {
         let (robot_, feet) = (four_legs::robot().cast(), four_legs::feet(1.0));
         let plan = planned("legs")?;
@@ -273,18 +487,22 @@ fn main() -> anyhow::Result<()> {
         robot.run(
             sense,
             touch,
-            |now, state, _, _| Some(plan.follow(&robot_, &feet, f64::from(now) - WAITS, &state)),
-            |_, state, aim| control.step(state, aim),
+            ground,
+            |now, state, _, _: &_, _| {
+                Some(plan.follow(&robot_, &feet, f64::from(now) - WAITS, &state))
+            },
+            |_, state, aim, _| control.step(state, aim),
         )
     } else if what == "trot" {
         robot.run(
             sense,
             touch,
-            walks(four_legs::walk(), four_legs::stroll),
+            ground,
+            walks(planning(four_legs::walk(), has("plans")), four_legs::stroll),
             effort,
         )
     } else {
-        let story = |now, state, _, _| Some(four_legs::story(now, &state));
-        robot.run(sense, touch, story, effort)
+        let story = |now, state, _, _: &_, _| Some(four_legs::story(now, &state));
+        robot.run(sense, touch, ground, story, effort)
     }
 }
