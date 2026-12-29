@@ -116,18 +116,18 @@ In this order. The points were in step 1 of the roadmap unless it says otherwise
 
 ## What is done of it
 
-The first four points, later on the same day:
+The first four points, later on the same day, in pull requests #72 to #75:
 
 - **`skeg_lab_optimal::lqr` refuses costs that are negative in some direction,** also together with the cost for state and
-  input. None of its callers gave such a cost.
+  input. None of its callers gave such a cost. (#73)
 - **The example of `learn` has a gate and a `Health`,** and goes on after a sensor freezes. New: a `Health` must not
-  listen before the learner knows the noise well. Otherwise it called a good sensor quiet in 21 of 400 runs.
+  listen before the learner knows the noise well. Otherwise it called a good sensor quiet in 21 of 400 runs. (#74)
 - **A planner does not keep the plan from before the last reading.** With feedback and a plan of up to 0.75 s, one wrong
   reading does little. With 1.5 s, the pendulum goes around once. With the 2.5 s of the review, a bit of noise is enough for
-  that, so the review had tried something that the docs warn of. Refusing the reading works best and needs nothing new.
+  that, so the review had tried something that the docs warn of. Refusing the reading works best and needs nothing new. (#75)
 - **`Floating::balance` lost an edge to rounding,** for about 1 in 20 000 to 30 000 places of two flat feet side by side.
   That is fixed. All else held: the laws of motion under random pushes, points that are held, `Walk` and `WholeBody` in a
-  room that is turned, and `Sense` and `Touch` on that walk. It was one made-up robot with four legs on a simple floor.
+  room that is turned, and `Sense` and `Touch` on that walk. It was one made-up robot with four legs on a simple floor. (#72)
 
 And once more, a finding was a mistake in the experiment: `Sense` seemed to be off by 3 cm, but it had been started while the
 robot moved. Its docs say not to.
