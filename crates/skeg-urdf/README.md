@@ -74,9 +74,27 @@ The numbers are those of the file, so look at its license before you publish the
 
 Drake 1.60 reads the same files on its own, and says which torques a random motion takes, on a base that is bolted down and on one that is free, and where each link is then.
 
-- For the three robots in [`tests/robots`](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg-urdf/tests/robots), everything is the same to 1e-12. One of them has everything that can be
+- For three of the robots in [`tests/robots`](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg-urdf/tests/robots), everything is the same to 1e-12. One of them has everything that can be
   odd in a file. This runs in CI.
 - 84 files come with `example-robot-data` 6.0.0, `mujoco` 4.2.0 and `drake` 1.60.0, such as a Panda, a PR2, a Talos and a G1. One is empty, and one is a single link that weighs nothing. Of the
   other 82, 66 are the same to 1e-9 as they are. For 12, Drake replaces numbers, 3 have the empty texture, and 1 is refused because of an inertia. Once, we took out the textures and put possible
   numbers where there were none. Then all 82 were the same. (`py/urdf_reference.py` says how to repeat this with the files as they are.)
 - A UR5e from the file of its maker is the same as the one in `skeg-ur`, which was written by hand, to 1e-9.
+
+## Systems from textbooks
+
+These are small files to learn from, and to test with. The start of each file says more. In [`tests/textbook.rs`](https://github.com/ChanceCuddeback/Skeg/blob/main/crates/skeg-urdf/tests/textbook.rs), each one is the same as its equations from pen
+and paper, and Drake says the same about the files. An LQR from `skeg`, designed with the model from the file, keeps each from falling over in a simulation, except for the spherical one, where nobody tries.
+
+| File | What it shows |
+|---|---|
+| `pendulum` | one joint against gravity |
+| `cart_pole` | one force for two joints |
+| `acrobot` | the same without a cart. With the motor at the shoulder, it is a pendubot |
+| `cart_two_poles` | one force for three joints |
+| `furuta` | joints that do not move in a plane, with all forces between them that there are |
+| `reaction_wheel` | a mass matrix that never changes, and a motor that can only push off from a wheel |
+| `bead_on_beam` | a load that is heavier for the motor the further out it is |
+| `spherical_pendulum` | gimbal lock: at a right angle, one hinge moves nothing, and the mass matrix has no inverse |
+
+For a new one, put its `.urdf` into `tests/robots`, run `python py/urdf_reference.py`, and add its name in `tests/drake.rs` and its equations in `tests/textbook.rs`.

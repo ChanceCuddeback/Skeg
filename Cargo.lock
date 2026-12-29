@@ -7822,6 +7822,7 @@ dependencies = [
  "anyhow",
  "skeg",
  "skeg-body",
+ "skeg-lab-optimal",
  "skeg-ur",
  "thiserror 2.0.21",
  "urdf-rs",

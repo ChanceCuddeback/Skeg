@@ -19,7 +19,8 @@ thiserror = { workspace = true, features = ["std"] }
 urdf-rs.workspace = true
 
 [dev-dependencies]
-# The same robot, written by hand.
+# The same robots, written by hand.
+skeg-lab-optimal.workspace = true
 skeg-ur.workspace = true
 
 [lints]

@@ -1,0 +1,34 @@
+<?xml version="1.0"?>
+<!--
+A pole at the end of an arm that a motor turns about the vertical, with 0 hanging down. (Furuta's pendulum.) It does not move in a plane, so its joints push each other in all ways that
+there are: by accelerating, by turning (centrifugal) and by both at once (Coriolis).
+-->
+<robot name="furuta">
+  <link name="ground"/>
+  <link name="arm">
+    <inertial>
+      <origin xyz="0.15 0 0"/>
+      <mass value="0.3"/>
+      <inertia ixx="0" ixy="0" ixz="0" iyy="0.00225" iyz="0" izz="0.00225"/>
+    </inertial>
+  </link>
+  <link name="pole">
+    <inertial>
+      <origin xyz="0 0 -0.25"/>
+      <mass value="0.1"/>
+      <inertia ixx="0" ixy="0" ixz="0" iyy="0" iyz="0" izz="0"/>
+    </inertial>
+  </link>
+  <joint name="motor" type="continuous">
+    <origin xyz="0 0 0"/>
+    <parent link="ground"/>
+    <child link="arm"/>
+    <axis xyz="0 0 1"/>
+  </joint>
+  <joint name="hinge" type="continuous">
+    <origin xyz="0.3 0 0"/>
+    <parent link="arm"/>
+    <child link="pole"/>
+    <axis xyz="1 0 0"/>
+  </joint>
+</robot>

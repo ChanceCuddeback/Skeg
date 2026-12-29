@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<!--
+A mass on a string that swings in all directions, with 0 hanging down. Two hinges at the same place, and nothing between them that weighs anything. If the second one is at a right angle, the
+first one moves nothing, and the mass matrix has no inverse. (Gimbal lock.)
+-->
+<robot name="spherical_pendulum">
+  <link name="ground"/>
+  <link name="cross"/>
+  <link name="mass">
+    <inertial>
+      <origin xyz="0 0 -0.6"/>
+      <mass value="0.7"/>
+      <inertia ixx="0" ixy="0" ixz="0" iyy="0" iyz="0" izz="0"/>
+    </inertial>
+  </link>
+  <joint name="first" type="continuous">
+    <origin xyz="0 0 0"/>
+    <parent link="ground"/>
+    <child link="cross"/>
+    <axis xyz="1 0 0"/>
+  </joint>
+  <joint name="second" type="continuous">
+    <origin xyz="0 0 0"/>
+    <parent link="cross"/>
+    <child link="mass"/>
+    <axis xyz="0 1 0"/>
+  </joint>
+</robot>

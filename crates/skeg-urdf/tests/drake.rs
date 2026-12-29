@@ -136,27 +136,46 @@ fn compare(text: &str, answers: &str) -> Result<(Off, bool), BadRobot> {
     Ok((off, true))
 }
 
+/// Files in `tests/robots`: their names, and the text of each with the answers of Drake.
+macro_rules! robots {
+    ($($name:literal),*) => {
+        [$((
+            $name,
+            include_str!(concat!("robots/", $name, ".urdf")),
+            include_str!(concat!("robots/", $name, ".txt")),
+        )),*]
+    };
+}
+
+fn all_agree(robots: &[(&str, &str, &str)], can_be_free: bool) {
+    for (name, text, answers) in robots {
+        let (off, is_free) = compare(text, answers).unwrap();
+        println!("{name}: {off:?}");
+        assert_eq!(is_free, can_be_free, "{name}");
+        assert!(off.fixed < 1e-12 && off.free < 1e-12, "{name}: {off:?}");
+        assert!(off.places < 1e-12 && off.weight < 1e-12, "{name}: {off:?}");
+    }
+}
+
 #[test]
 fn robots_do_the_same_as_in_drake() {
-    let ur5e = (
-        include_str!("robots/ur5e.urdf"),
-        include_str!("robots/ur5e.txt"),
-    );
-    let odd = (
-        include_str!("robots/odd.urdf"),
-        include_str!("robots/odd.txt"),
-    );
-    let walker = (
-        include_str!("robots/walker.urdf"),
-        include_str!("robots/walker.txt"),
-    );
-    for (text, answers) in [ur5e, odd, walker] {
-        let (off, is_free) = compare(text, answers).unwrap();
-        println!("{off:?}");
-        assert!(is_free);
-        assert!(off.fixed < 1e-12 && off.free < 1e-12, "{off:?}");
-        assert!(off.places < 1e-12 && off.weight < 1e-12, "{off:?}");
-    }
+    all_agree(&robots!["ur5e", "odd", "walker"], true);
+}
+
+/// `textbook.rs` compares them with their equations. They stand on the ground, which weighs nothing here.
+#[test]
+fn textbook_systems_do_the_same_as_in_drake() {
+    let robots = robots![
+        "pendulum",
+        "acrobot",
+        "cart_pole",
+        "cart_two_poles",
+        "furuta",
+        "reaction_wheel",
+        "bead_on_beam",
+        "spherical_pendulum"
+    ];
+    all_agree(&robots, false);
 }
 
 /// See `py/urdf_reference.py` for how to get them.

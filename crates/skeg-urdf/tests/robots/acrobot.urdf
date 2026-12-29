@@ -1,0 +1,36 @@
+<?xml version="1.0"?>
+<!--
+Two sticks with a motor at the elbow only, and 0 hanging down. It has fewer motors than joints. With the motor at the shoulder instead, it is a pendubot.
+The numbers are those of Drake, as in `skeg_lab_optimal::systems`.
+-->
+<robot name="acrobot">
+  <link name="ground"/>
+  <link name="upper">
+    <inertial>
+      <origin xyz="0 0 -0.5"/>
+      <mass value="1"/>
+      <inertia ixx="0.083" ixy="0" ixz="0" iyy="0.083" iyz="0" izz="0"/>
+    </inertial>
+  </link>
+  <link name="lower">
+    <inertial>
+      <origin xyz="0 0 -1"/>
+      <mass value="1"/>
+      <inertia ixx="0.33" ixy="0" ixz="0" iyy="0.33" iyz="0" izz="0"/>
+    </inertial>
+  </link>
+  <joint name="shoulder" type="continuous">
+    <origin xyz="0 0 0"/>
+    <parent link="ground"/>
+    <child link="upper"/>
+    <axis xyz="0 -1 0"/>
+    <dynamics damping="0.1"/>
+  </joint>
+  <joint name="elbow" type="continuous">
+    <origin xyz="0 0 -1"/>
+    <parent link="upper"/>
+    <child link="lower"/>
+    <axis xyz="0 -1 0"/>
+    <dynamics damping="0.1"/>
+  </joint>
+</robot>
