@@ -48,6 +48,8 @@
 //! # What does not work
 //!
 //! - **Actuators whose effect is not in proportion to the command.** Choose something for the command that is, such as the thrust of a propeller and not its speed.
+//! - **Actuators that do nearly the same.** A demand that only their difference can meet is met in part: 96 % of it if two of them differ by 1 %,
+//!   and 56 % if by 0.1 %. The preference for commands in the middle counts as much as so small a difference. [`Shared::reached`] says what came of it.
 //! - **Strict priorities.** A weight that is 10 times larger makes an error 100 times as expensive, but not infinitely so.
 //! - **Many actuators.** Its work grows with about the cube of their number. It is made for up to about 12. For more, or for limits of several of them together, take [`Squares`](crate::optimize::squares::Squares).
 

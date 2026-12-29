@@ -207,3 +207,24 @@ fn extreme_demands_give_commands_within_the_limits() {
 fn limits_have_an_order() {
     let _ = Allocator::new(drone(), Vector4::repeat(1.0), Vector4::zeros());
 }
+
+/// The docs say that a demand which only the difference of two nearly equal actuators can meet is met in part.
+#[test]
+fn nearly_equal_actuators_meet_a_demand_only_in_part() {
+    use skeg::nalgebra::{Matrix2, Vector2};
+
+    // How much of a demand of `(0, close)` comes out, which the commands -1 and 1 would meet in full.
+    let part = |close: f64| {
+        let effect = Matrix2::new(1.0, 1.0, 1.0, 1.0 + close);
+        let wide = Vector2::repeat(1e6);
+        let shared = Allocator::new(effect, -wide, wide)
+            .share(&Vector2::new(0.0, close))
+            .unwrap();
+        // It says what came of it.
+        assert!((shared.reached - effect * shared.commands).norm() < 1e-12);
+        shared.reached[1] / close
+    };
+    assert!(part(0.1) > 0.999);
+    assert!((0.95..0.97).contains(&part(0.01)), "{}", part(0.01));
+    assert!((0.5..0.6).contains(&part(0.001)), "{}", part(0.001));
+}
