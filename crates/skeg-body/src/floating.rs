@@ -809,6 +809,8 @@ impl<S: Real, const N: usize> Floating<S, N> {
     /// Keeps a [`Posture`](crate::Posture) from falling over: its center of mass stays above the area between some places on the ground, and away from the edge of that by `margin`, in m.
     ///
     /// The places are in the axes of the room, in any order, such as where the corners of its feet stand. z is up. There is one bound for each edge, and `None` for those that are inside.
+    ///
+    /// They need some area between them. If all are on one line, such as those of a single foot without a width, nothing keeps the center of mass from its ends.
     pub fn balance<const F: usize>(
         &self,
         state: &State<S, N>,
@@ -817,6 +819,8 @@ impl<S: Real, const N: usize> Floating<S, N> {
     ) -> [Option<Bound<S, N>>; F] {
         let center = self.center_of_mass(state);
         let [ahead, aside, _] = self.center_moves(state);
+        // Each comparison of two directions can be off by a few times the rounding, and the search for the next corner makes one for each place.
+        let almost = <S as FloatCore>::epsilon() * real((4 * (F + 1)) as f64);
         core::array::from_fn(|i| {
             let from = &places[i];
             // The next corner is the one with all others to the left of the way there. (Jarvis' march.)
@@ -844,9 +848,11 @@ impl<S: Real, const N: usize> Floating<S, N> {
             }
             let way = way?;
             let is_edge = places.iter().all(|to| {
-                let its = to - from;
+                let its = Vector3::new(to.x - from.x, to.y - from.y, S::zero());
                 let left = way.x * its.y - way.y * its.x;
-                left > S::zero() || left == S::zero() && way.x * its.x + way.y * its.y >= S::zero()
+                // Rounding puts a corner on the line of the edge to either side, such as those of two flat feet side by side. Without some room for that, the edge would get lost.
+                let rounding = way.norm() * its.norm() * almost;
+                left > rounding || left >= -rounding && way.dot(&its) >= S::zero()
             });
             let inside = Vector3::new(-way.y, way.x, S::zero()).normalize();
             is_edge.then(|| Bound {
