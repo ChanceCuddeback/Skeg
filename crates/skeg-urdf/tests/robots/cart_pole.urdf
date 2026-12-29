@@ -1,0 +1,35 @@
+<?xml version="1.0"?>
+<!--
+A pole that swings freely on a cart, with 0 hanging down. A force on the cart has to do everything.
+The numbers are those of `cartpole.urdf` in Underactuated Robotics, as in `skeg_lab_optimal::systems`.
+-->
+<robot name="cart_pole">
+  <link name="ground"/>
+  <link name="cart">
+    <inertial>
+      <origin xyz="0 0 0"/>
+      <mass value="10"/>
+      <inertia ixx="0" ixy="0" ixz="0" iyy="0" iyz="0" izz="0"/>
+    </inertial>
+  </link>
+  <link name="pole">
+    <inertial>
+      <origin xyz="0 0 -0.5"/>
+      <mass value="1"/>
+      <inertia ixx="0" ixy="0" ixz="0" iyy="0" iyz="0" izz="0"/>
+    </inertial>
+  </link>
+  <joint name="rail" type="prismatic">
+    <origin xyz="0 0 0"/>
+    <parent link="ground"/>
+    <child link="cart"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="-10" upper="10" effort="0" velocity="0"/>
+  </joint>
+  <joint name="hinge" type="continuous">
+    <origin xyz="0 0 0"/>
+    <parent link="cart"/>
+    <child link="pole"/>
+    <axis xyz="0 -1 0"/>
+  </joint>
+</robot>
