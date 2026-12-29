@@ -21,7 +21,10 @@
 use nalgebra::ComplexField;
 use num_traits::float::FloatCore;
 
-use crate::real::{Real, real};
+use crate::{
+    Invalid,
+    real::{Real, real},
+};
 
 /// What a filter lets through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,14 +124,26 @@ impl<T: Real, const S: usize> Cascade<T, S> {
 ///
 /// # Panics
 ///
-/// If `cutoff` is not between 0 and half of `rate`.
+/// If `cutoff` is not between 0 and half of `rate`, or if `rate` is not finite.
 #[must_use]
 pub fn butterworth<T: Real, const S: usize>(band: Band, cutoff: T, rate: T) -> Cascade<T, S> {
+    try_butterworth(band, cutoff, rate).unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// The same as [`butterworth`], for frequencies that arrive while the program runs.
+///
+/// # Errors
+///
+/// [`Invalid::Cutoff`] if `cutoff` is not between 0 and half of `rate`, or if `rate` is not finite.
+pub fn try_butterworth<T: Real, const S: usize>(
+    band: Band,
+    cutoff: T,
+    rate: T,
+) -> Result<Cascade<T, S>, Invalid> {
     let (one, two) = (T::one(), real::<T>(2.0));
-    assert!(
-        cutoff > T::zero() && cutoff < rate / two,
-        "the cutoff must be between 0 and half of the rate"
-    );
+    if !(cutoff > T::zero() && cutoff < rate / two && FloatCore::is_finite(rate)) {
+        return Err(Invalid::Cutoff);
+    }
     let warped = ComplexField::tan(T::pi() * cutoff / rate);
     let square = warped * warped;
     let order = real::<T>(2.0 * S as f64);
@@ -149,5 +164,5 @@ pub fn butterworth<T: Real, const S: usize>(band: Band, cutoff: T, rate: T) -> C
             ],
         }
     });
-    Cascade::new(sections)
+    Ok(Cascade::new(sections))
 }

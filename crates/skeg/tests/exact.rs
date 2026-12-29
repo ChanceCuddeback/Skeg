@@ -14,7 +14,7 @@ use plans::{Answers, Known};
 use skeg::{
     Anytime, Controller, Elapsed,
     design::Sampled,
-    nalgebra::{Matrix2, Matrix4, SMatrix, Vector4},
+    nalgebra::{Matrix2, Matrix4, SMatrix, Vector2, Vector4},
     optimize::{
         Status,
         exact::ExactMpc,
@@ -161,6 +161,63 @@ fn carts() -> LinearTask<f64, 4, 2, 2> {
     LinearTask::new(model, error, effort, Range::within(1.0))
         .unwrap()
         .with_outputs(SMatrix::identity(), Range::within(0.4))
+}
+
+/// The farther the target, the more it is worth to break a limit. The usual price grows along, so the carts still keep to their
+/// speed limit. The same if the end of the plan costs nothing.
+#[test]
+fn the_usual_price_is_high_enough() {
+    let usual = carts();
+    let endless = LinearTask {
+        last: Matrix4::zeros(),
+        ..usual
+    };
+    for (what, task) in [("usual", usual), ("no last cost", endless)] {
+        let design = ExactMpc::<f64, 4, 2, 15, 60, 2>::new(task, 0.1).unwrap();
+        for far in [1.0, 30.0, 300.0, 3000.0] {
+            let mut control = design.cast::<f32>();
+            control.set_target(Vector4::new(0.0, 0.0, far, 0.0), Vector2::zeros());
+            let (mut x, mut fastest) = (Vector4::<f64>::zeros(), 0.0_f64);
+            for _ in 0..60 {
+                let decision = control.step(&x.cast(), Elapsed::seconds(0.1)).unwrap();
+                x = task.model.transition * x + task.model.input * decision.input.cast();
+                fastest = fastest.max(x[0]);
+            }
+            // It does go there, but not faster than allowed.
+            assert!(fastest > 0.35 && fastest < 0.41, "{what}, {far}: {fastest}");
+        }
+    }
+}
+
+/// The usual price changes with the state, also from one plan to the next. A plan that starts from the last one still ends at the
+/// same place as one that starts from nothing, even after a reading that makes no sense.
+#[test]
+fn a_price_that_changes_does_not_matter_for_the_next_plan() {
+    let mut rng = Rng(9);
+    let mut stuck = 0;
+    for round in 0..20 {
+        let task = shaky(&mut rng);
+        let design = ExactMpc::<f64, 4, 2, 15, 60, 2>::new(task, 0.1).unwrap();
+        let mut warm = design.with_tolerance(1e-9).with_rounds(5000);
+        let blank = warm.state();
+        let mut x = Vector4::zeros();
+        for k in 0..30 {
+            let size = [0.3, 3.0, 6.0, 1000.0, 20.0, 0.1][(k + round) % 6];
+            let reading = x + Vector4::from_fn(|_, _| size * rng.normal());
+            let mut cold = warm;
+            cold.restore(blank);
+            let time = Elapsed::seconds(0.1);
+            let a = warm.step(&reading, time).unwrap();
+            let b = cold.step(&reading, time).unwrap();
+            assert!(a.status != Status::OutOfTime, "{round} {k}: {a:?}");
+            assert_eq!(a.status, b.status, "{round} {k}");
+            let gap = (warm.inputs() - cold.inputs()).amax();
+            assert!(gap < 1e-5, "{round} {k}: {gap}");
+            stuck += u32::from(a.status == Status::Stuck);
+            x = Vector4::from_fn(|_, _| 0.1 * rng.normal());
+        }
+    }
+    assert!(stuck > 100, "{stuck}");
 }
 
 /// The last plan, moved on by the time that has passed, is nearly the next one.

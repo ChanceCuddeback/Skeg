@@ -12,7 +12,7 @@ use super::{
     sets::Set,
 };
 use crate::{
-    Anytime, Controller, Elapsed,
+    Anytime, Controller, Elapsed, Invalid,
     manifold::Space,
     real::{Real, all_finite, real},
 };
@@ -347,10 +347,26 @@ where
     ///
     /// If `seconds` is not above 0.
     pub fn new(task: P, seconds: S) -> Self {
-        assert!(
-            seconds > S::zero() && FloatCore::is_finite(seconds),
-            "a step must take some time"
-        );
+        Self::check(seconds).unwrap_or_else(|error| panic!("{error}"));
+        Self::build(task, seconds)
+    }
+
+    /// The same as [`new`](Self::new), for a time that arrives while the program runs.
+    ///
+    /// # Errors
+    ///
+    /// [`Invalid::Time`] if `seconds` is not finite and above 0.
+    pub fn try_new(task: P, seconds: S) -> Result<Self, Invalid> {
+        Self::check(seconds)?;
+        Ok(Self::build(task, seconds))
+    }
+
+    fn check(seconds: S) -> Result<(), Invalid> {
+        let is_fine = seconds > S::zero() && FloatCore::is_finite(seconds);
+        is_fine.then_some(()).ok_or(Invalid::Time)
+    }
+
+    fn build(task: P, seconds: S) -> Self {
         let search = Search::new();
         Self {
             task,

@@ -114,6 +114,11 @@ in our tests on a computer.
   pendulum by 0.04 rad. If the reading was refused, none fell either, and it stayed within 0.015 rad. That needs no more
   memory and nothing new, so the docs of `Mpc` say how to do it. To repeat it, run
   `cargo run --release --bin wrong_reading` in `tools/review`.
+- **Limits on outputs have a price that fits, unless you set one** (December 2026). Without one, a limit that cannot be
+  kept made the prices of a `LinearMpc` grow for seconds. With a fixed one, a target far away was worth breaking a limit: an
+  `ExactMpc` for a cart with at most 0.5 m/s went at 2.6 m/s if the target was 30 m away. And a price in terms of the
+  last cost was 0 if the end cost nothing, so limits did not count at all. Now it follows from how hard it is for the
+  inputs to move the outputs, and from the distance to the target.
 - **One way for all limits.** `Mpc`, `Mhe` and `Optimizer` share it. A number has to be not above 0, or
   exactly 0. Simple shapes are [sets](../crates/skeg/src/optimize/sets.rs) instead, which is much faster.
 
