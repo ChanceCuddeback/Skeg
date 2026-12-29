@@ -108,7 +108,6 @@ In this order. The points were in step 1 of the roadmap unless it says otherwise
      hardware needs one.
    - `Pid`: a way to tell it the command that was applied, and a feedforward input. That adds to what a `Pid` saves,
      and step 6 of the roadmap wants a number for the format of saved states first.
-   - `try_` variants for the constructors and setters that panic. New interface in six types.
    - Solvers will not be `Copy` (decided, step 2 of the roadmap). When to do it is open.
 2. **Then step 2 of the roadmap:** scenes for the plain controllers in `tools/on-chip`, budgets, and a job in CI. That
    needs `rustup target add thumbv7em-none-eabihf`, so a session in the cloud can only do it if
