@@ -222,6 +222,31 @@ impl<S: Real, const W: usize> HeightMap<S, W> {
         true
     }
 
+    /// Nobody saw the ground around a place, but it is probably level there, up to so many m to each side, and off by `noise` in m (one sigma). That is for a robot that begins to walk: its eyes do not see
+    /// what is next to its feet, and it has to step somewhere.
+    ///
+    /// What it knows stays as it is, and one look later is enough to correct a guess. `false` if a number makes no sense. Then it changes nothing.
+    pub fn guess(&mut self, place: &Vector3<S>, within: S, noise: S) -> bool {
+        let Some(noise) = Self::variance(place, noise) else {
+            return false;
+        };
+        for i in -Self::SIZE / 2..Self::SIZE / 2 {
+            for j in -Self::SIZE / 2..Self::SIZE / 2 {
+                let away = Vector2::new(real(f64::from(i)), real(f64::from(j))) * self.look.cell;
+                if away.amax() > within {
+                    continue;
+                }
+                let index = self.index(&(place.xy() + away));
+                if let Some([i, j]) = index.and_then(|index| self.slots(index))
+                    && self.known(&self.cells[i][j]).is_none()
+                {
+                    self.cells[i][j] = Cell::at(place.z, noise - self.faded);
+                }
+            }
+        }
+        true
+    }
+
     /// A foot stands there with these points, and each may be off by `noise` in m (one sigma), as the robot knows its own legs. For a flat foot, they are its corners.
     ///
     /// Call it once when a foot stands firmly, and not in each step of the controller. The errors of a foot stay the same while it stands, so it would believe them too much, and it takes a while,
@@ -287,6 +312,17 @@ impl<S: Real, const W: usize> HeightMap<S, W> {
         Some((height, ComplexField::sqrt(doubt)))
     }
 
+    /// How high the ground is in a cell. `None` if it does not know.
+    pub(crate) fn cell(&self, index: [i32; 2]) -> Option<S> {
+        let [i, j] = self.slots(index)?;
+        self.known(&self.cells[i][j]).map(|(height, _)| height)
+    }
+
+    /// The least vertical part of the way that ground pushes if a foot can stand on it.
+    pub(crate) const fn upright(&self) -> S {
+        self.upright
+    }
+
     /// Its height and its variance, if it is sure enough.
     fn known(&self, cell: &Cell<S>) -> Option<(S, S)> {
         let doubt = cell.doubt + self.faded;
@@ -303,7 +339,7 @@ impl<S: Real, const W: usize> HeightMap<S, W> {
         FloatCore::floor(x / self.look.cell).to_i32()
     }
 
-    fn index(&self, place: &Vector2<S>) -> Option<[i32; 2]> {
+    pub(crate) fn index(&self, place: &Vector2<S>) -> Option<[i32; 2]> {
         Some([self.index_of(place.x)?, self.index_of(place.y)?])
     }
 
@@ -329,7 +365,7 @@ impl<S: Real, const W: usize> HeightMap<S, W> {
     }
 
     /// The middle of a cell.
-    fn middle(&self, index: [i32; 2]) -> Vector2<S> {
+    pub(crate) fn middle(&self, index: [i32; 2]) -> Vector2<S> {
         Vector2::from(index.map(|i| (real::<S>(f64::from(i)) + real(0.5)) * self.look.cell))
     }
 

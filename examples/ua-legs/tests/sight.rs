@@ -86,15 +86,21 @@ fn feet_tell_once_and_only_if_they_stand_firmly() {
     let left = core::array::from_fn(|f| f < 4);
     for feels in [true, false] {
         let mut watch = watch(feels);
+        // Nobody stands, so it cannot even guess how high the floor is.
+        watch.step(-0.1, &turned(), &[false; 8]).unwrap();
+        assert_eq!(watch.map.height(&place(0).xy()), None);
+        // Then it believes in a level floor around it, but not firmly.
         watch.step(0.0, &turned(), &left).unwrap();
         watch.step(0.09, &turned(), &left).unwrap();
-        assert_eq!(watch.map.height(&place(0).xy()), None);
+        for foot in [0, 4] {
+            let (height, sigma) = watch.map.height(&place(foot).xy()).unwrap();
+            assert!(height.abs() < 1e-4 && sigma > 0.039);
+        }
         watch.step(0.11, &turned(), &left).unwrap();
         // The soles are at a height of 0.
         let height = watch.map.height(&place(0).xy());
-        assert_eq!(height.is_some(), feels);
-        assert!(height.is_none_or(|(height, _)| height.abs() < 1e-4));
-        assert_eq!(watch.map.height(&place(4).xy()), None);
+        let (at, sigma) = height.unwrap();
+        assert!(at.abs() < 1e-4 && (sigma < 0.011) == feels, "{sigma}");
         // It does not say so again. By then, the map is a bit less sure than after the first time.
         watch.step(0.3, &turned(), &left).unwrap();
         let later = watch.map.height(&place(0).xy());

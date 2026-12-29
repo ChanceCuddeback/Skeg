@@ -8768,6 +8768,7 @@ dependencies = [
  "skeg-lab-examples",
  "skeg-lab-optimal",
  "skeg-lab-plot",
+ "skeg-urdf",
 ]
 
 [[package]]

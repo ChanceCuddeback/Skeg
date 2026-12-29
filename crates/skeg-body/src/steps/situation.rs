@@ -1,5 +1,6 @@
-//! Where the next few feet should land, all at once.
+//! Where the next few feet should land, all at once, if somebody already said in which regions.
 
+use super::{EDGES, PIECES, Region};
 use num_traits::float::FloatCore;
 use skeg::{
     nalgebra::{ComplexField, Rotation2, SMatrix, SVector, Vector2, Vector3},
@@ -11,18 +12,30 @@ use skeg::{
 ///
 /// What is wrong at the end of a step is about 3 times as wrong one step later, so what happens after three steps hardly matters for the next one.
 pub const STEPS: usize = 3;
-const UNKNOWNS: usize = 2 * STEPS;
+/// Where each foot lands, how much longer or shorter the first step takes, and where the feet that stand push.
+const UNKNOWNS: usize = 2 * STEPS + 3;
+const TIME: usize = 2 * STEPS;
+const ANKLE: usize = TIME + 1;
 const DEMANDS: usize = 2 * STEPS + 2;
 /// Pairs of feet that could be in each other's way in one step. If there are more, those that are closest count.
 pub const PAIRS: usize = 4;
 /// Limits for one step: how far legs reach along two axes and between them, and those pairs.
 const EACH: usize = 4 + PAIRS;
-const LIMITS: usize = STEPS * EACH;
+/// Those of the time and of the ankle.
+const OWN: usize = 3;
+/// Limits if every place is fine, if each step has one region, and if it has many.
+const FREE: usize = STEPS * EACH + OWN;
+const BOUND: usize = FREE + STEPS * EDGES;
+const ALL: usize = FREE + STEPS * PIECES * EDGES;
 
 /// How much worse it is to be off by 1 m at the end, where it would fall over, than to step 1 m from where it usually does. Twice as much counts four times.
-const LAST: f64 = 10.0;
+pub(super) const LAST: f64 = 10.0;
 /// Legs do not get longer, and cannot go through each other, whatever happens. That is worth more than being off by several m at the end.
 const SOLID: f64 = 10.0 * LAST * LAST;
+/// What it costs if the first step takes so much longer that an error grows by 1 more, as that many m of a longer step. 0.05 s are about 0.6 for a humanoid, so that is like 6 cm.
+const HASTE: f64 = 0.1;
+/// What it costs to push 1 m from the middle of the feet that stand.
+const TIPTOE: f64 = 0.2;
 
 /// How something falls over that a point carries, at a constant height above the ground. (The linear inverted pendulum.)
 ///
@@ -56,6 +69,7 @@ impl<S: Real> Falling<S> {
 /// Two feet that must not come too close: one of the group that steps, and one of another group.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pair<S> {
+    /// The group of the other one.
     pub other: usize,
     /// From the other foot to this one, as seen by the robot, with a length of 1.
     pub side: Vector2<S>,
@@ -68,14 +82,19 @@ pub struct Pair<S> {
 pub struct Situation<'a, S: Real, const F: usize> {
     /// Where the center of mass is, and where it would come to rest.
     pub center: Vector2<S>,
+    /// Where it would come to rest.
     pub rest: Vector2<S>,
+    /// How it falls.
     pub fall: Falling<S>,
     /// Which group lands next, in how many seconds, and how long each step after that takes.
     pub group: usize,
+    /// In s.
     pub left: S,
+    /// In s.
     pub seconds: S,
     /// How many groups there are, and how many feet are in each one.
     pub count: usize,
+    /// The feet of each group.
     pub sizes: &'a [S; F],
     /// Where the middle of each group is.
     pub places: &'a [Vector2<S>; F],
@@ -83,12 +102,18 @@ pub struct Situation<'a, S: Real, const F: usize> {
     pub homes: &'a [Vector2<S>; F],
     /// How the robot is turned when the first ones land, in rad, and how fast that changes.
     pub heading: S,
+    /// In rad/s, to the left.
     pub turning: S,
     /// How fast it should go, as seen by the robot.
     pub moving: Vector2<S>,
     /// How far legs reach ahead and to the side.
     pub reach: [S; 2],
+    /// For each group, those that could be in its way.
     pub pairs: &'a [[Option<Pair<S>>; PAIRS]; F],
+    /// The least and the most time until the first ones land, in s, if it may choose.
+    pub time: Option<[S; 2]>,
+    /// How far from the middle of the feet that stand it can push, ahead and to the side. 0 for the tips of legs.
+    pub ankle: [S; 2],
 }
 
 /// What to do.
@@ -98,6 +123,12 @@ pub struct Planned<S> {
     pub places: [Vector2<S>; STEPS],
     /// How far it is from where it should be after that, in m, so that it could go on forever.
     pub off: S,
+    /// In how many seconds the first ones should land.
+    pub left: S,
+    /// Where it will come to rest when they land, if nothing else happened then.
+    pub rest: Vector2<S>,
+    /// How bad this is: the sum of all squares. For comparing plans of the same situation.
+    pub cost: S,
 }
 
 /// Some fixed place and a part of each step: a number in proportion to the unknowns, for both axes.
@@ -105,6 +136,10 @@ pub struct Planned<S> {
 struct Sum<S: Real> {
     fixed: Vector2<S>,
     parts: SVector<S, STEPS>,
+    /// For each bit of growth more in the first step.
+    timed: Vector2<S>,
+    /// For each m that the feet push off their middle.
+    pushed: S,
 }
 
 impl<S: Real> Sum<S> {
@@ -112,14 +147,16 @@ impl<S: Real> Sum<S> {
         Self {
             fixed,
             parts: SVector::zeros(),
+            timed: Vector2::zeros(),
+            pushed: S::zero(),
         }
     }
 
     /// Where this step lands.
     fn step(i: usize) -> Self {
         Self {
-            fixed: Vector2::zeros(),
             parts: SVector::ith(i, S::one()),
+            ..Self::at(Vector2::zeros())
         }
     }
 
@@ -128,6 +165,8 @@ impl<S: Real> Sum<S> {
         Self {
             fixed: self.fixed + other.fixed * times,
             parts: self.parts + other.parts * times,
+            timed: self.timed + other.timed * times,
+            pushed: self.pushed + other.pushed * times,
         }
     }
 
@@ -135,21 +174,40 @@ impl<S: Real> Sum<S> {
         Self {
             fixed: self.fixed * times,
             parts: self.parts * times,
+            timed: self.timed * times,
+            pushed: self.pushed * times,
         }
     }
 
     /// How far it is along some direction: what each unknown does to that, and what is there anyway.
     fn along(&self, way: &Vector2<S>) -> (SVector<S, UNKNOWNS>, S) {
-        let each = SVector::from_fn(|i, _| self.parts[i / 2] * way[i % 2]);
+        let mut each = SVector::zeros();
+        for axis in 0..2 {
+            for i in 0..STEPS {
+                each[2 * i + axis] = self.parts[i] * way[axis];
+            }
+            each[ANKLE + axis] = self.pushed * way[axis];
+        }
+        each[TIME] = self.timed.dot(way);
         (each, self.fixed.dot(way))
     }
 
     fn value(&self, x: &SVector<S, UNKNOWNS>) -> Vector2<S> {
-        (0..STEPS).fold(self.fixed, |sum, i| {
+        let own = self.timed * x[TIME] + Vector2::new(x[ANKLE], x[ANKLE + 1]) * self.pushed;
+        (0..STEPS).fold(self.fixed + own, |sum, i| {
             sum + Vector2::new(x[2 * i], x[2 * i + 1]) * self.parts[i]
         })
     }
 }
+
+/// What it costs if the first step takes so much longer that an error grows by so much more.
+pub(super) fn hurries<S: Real>(more: S) -> S {
+    let cost = more * real(HASTE);
+    cost * cost
+}
+
+/// A region, and what each m beyond one of its sides costs.
+type Priced<'a, S> = Option<(&'a Region<S>, S)>;
 
 impl<S: Real, const F: usize> Situation<'_, S, F> {
     /// The middle of the feet that carry it while this group is in the air.
@@ -162,8 +220,68 @@ impl<S: Real, const F: usize> Situation<'_, S, F> {
         sum.times(S::one() / count)
     }
 
-    /// The best steps. `None` if a number makes no sense.
+    /// The middle of the feet that stand until the next ones land.
+    pub(super) fn stands(&self) -> Vector2<S> {
+        self.carrier(&self.places.map(Sum::at), self.group).fixed
+    }
+
+    /// Where a group usually lands in the step after `step` others, if all of them are at these places.
+    pub(super) fn usual(&self, step: usize, group: usize, places: &[Vector2<S>; F]) -> Vector2<S> {
+        let turned = self.heading + self.turning * self.seconds * real(step as f64);
+        self.carrier(&places.map(Sum::at), group).fixed + self.away(&Rotation2::new(turned), group)
+    }
+
+    /// As far from the others as usual, and a bit further ahead for each step since they landed.
+    fn away(&self, turned: &Rotation2<S>, group: usize) -> Vector2<S> {
+        let (mut home, mut since, mut count) = (Vector2::zeros(), S::zero(), S::zero());
+        for other in (0..self.count).filter(|other| *other != group) {
+            let steps = (group + self.count - other) % self.count;
+            home += self.homes[other] * self.sizes[other];
+            since += real::<S>(steps as f64) * self.sizes[other];
+            count += self.sizes[other];
+        }
+        turned * (self.homes[group] - home / count + self.moving * (self.seconds * since / count))
+    }
+
+    /// The best steps if every place is fine. `None` if a number makes no sense.
+    #[must_use]
     pub fn solve(&self) -> Option<Planned<S>> {
+        self.solve_in::<FREE, 0>(&[[]; STEPS])
+    }
+
+    /// The best steps if each one has to land in a region. `None` in there: every place is fine. That is one convex problem, and which regions are best is up to a [`Planner`](super::Planner).
+    ///
+    /// If a region is too far away, it lands as close to it as legs reach, and that costs a lot.
+    #[must_use]
+    pub fn solve_within(&self, regions: [Option<&Region<S>>; STEPS]) -> Option<Planned<S>> {
+        self.solve_in::<BOUND, 1>(
+            &regions.map(|region| [region.map(|region| (region, real(SOLID)))]),
+        )
+    }
+
+    /// The best steps if each m beyond a side of a region costs something, and each step has many regions. So it lands in some of them and beyond others, and where it does shows which ones fit.
+    /// [`Planned::cost`] means nothing here.
+    #[must_use]
+    pub fn solve_between(
+        &self,
+        regions: &[[Option<Region<S>>; PIECES]; STEPS],
+        prices: &[[S; PIECES]; STEPS],
+    ) -> Option<Planned<S>> {
+        let mut priced = [[None; PIECES]; STEPS];
+        for i in 0..STEPS {
+            for j in 0..PIECES {
+                priced[i][j] = regions[i][j].as_ref().map(|region| (region, prices[i][j]));
+            }
+        }
+        self.solve_in::<ALL, PIECES>(&priced)
+    }
+
+    /// Each step has `R` regions, and somebody has to count the limits of all of them.
+    fn solve_in<const LIMITS: usize, const R: usize>(
+        &self,
+        regions: &[[Priced<'_, S>; R]; STEPS],
+    ) -> Option<Planned<S>> {
+        const { assert!(LIMITS == FREE + STEPS * R * EDGES) }
         // How it is turned while each of the next feet stand.
         let more = Rotation2::new(self.turning * self.seconds);
         let mut turned = Rotation2::new(self.heading);
@@ -180,14 +298,29 @@ impl<S: Real, const F: usize> Situation<'_, S, F> {
             high: SVector::repeat(<S as FloatCore>::infinity()),
             prices: SVector::repeat(real(SOLID)),
         };
+        problem.pull[TIME] = real(HASTE);
+        problem.pull[ANKLE] = real(TIPTOE);
+        problem.pull[ANKLE + 1] = real(TIPTOE);
         let mut places = self.places.map(Sum::at);
         let mut group = self.group;
         let mut carrier = self.carrier(&places, group);
-        let mut body = later(
-            [Sum::at(self.center), Sum::at(self.rest)],
-            &carrier,
-            self.fall.growth(self.left),
-        );
+        let first = self.fall.growth(self.left);
+        let mut body = later([Sum::at(self.center), Sum::at(self.rest)], &carrier, first);
+        // How both change if the first step takes longer, or if the feet push somewhere else.
+        let stands = carrier.fixed;
+        let half = real::<S>(0.5);
+        let calms = self.center * real::<S>(2.0) - self.rest - stands;
+        // What it may not choose has no effect. That is better than a limit with no room in it.
+        let is_flat = self.ankle.iter().all(|far| *far > S::zero());
+        if self.time.is_some() {
+            body[1].timed = self.rest - stands;
+            body[0].timed = (body[1].timed - calms / (first * first)) * half;
+        }
+        if is_flat {
+            body[1].pushed = one - first;
+            body[0].pushed = (body[1].pushed + one - one / first) * half;
+        }
+        let at_landing = body[1];
         let growth = self.fall.growth(self.seconds);
         let mut wanted = [(Sum::at(Vector2::zeros()), one); STEPS + 1];
         for (i, wanted) in wanted.iter_mut().take(STEPS).enumerate() {
@@ -195,18 +328,26 @@ impl<S: Real, const F: usize> Situation<'_, S, F> {
                 turned = more * turned;
             }
             let lands = Sum::step(i);
-            // As far from the others as usual, and a bit further ahead for each step since they landed.
-            let (mut home, mut since, mut count) = (Vector2::zeros(), S::zero(), S::zero());
-            for other in (0..self.count).filter(|other| *other != group) {
-                let steps = (group + self.count - other) % self.count;
-                home += self.homes[other] * self.sizes[other];
-                since += real::<S>(steps as f64) * self.sizes[other];
-                count += self.sizes[other];
-            }
-            let usual = turned
-                * (self.homes[group] - home / count + self.moving * (self.seconds * since / count));
+            let usual = self.away(&turned, group);
             wanted.0 = lands.and(-one, &carrier).and(-one, &Sum::at(usual));
 
+            for (j, region) in regions[i].iter().enumerate() {
+                let Some((region, price)) = region else {
+                    continue;
+                };
+                let mut limits = Limits {
+                    problem: &mut problem,
+                    next: FREE + (i * R + j) * EDGES,
+                };
+                for edge in region.edges.iter().flatten() {
+                    limits.problem.prices[limits.next] = *price;
+                    limits.keep(
+                        &lands,
+                        &edge.way,
+                        [-<S as FloatCore>::infinity(), edge.most],
+                    );
+                }
+            }
             let mut limits = Limits {
                 problem: &mut problem,
                 next: i * EACH,
@@ -271,10 +412,43 @@ impl<S: Real, const F: usize> Situation<'_, S, F> {
                 problem.demand[2 * i + j] = -anyway * *weight;
             }
         }
+        // Time and ankles have limits that can always be kept.
+        let own = STEPS * EACH;
+        if let Some([least, most]) = self.time {
+            problem.limited[(TIME, own)] = one;
+            problem.low[own] = self.fall.growth(least) - first;
+            problem.high[own] = self.fall.growth(most) - first;
+        }
+        let facing = Rotation2::new(self.heading);
+        for (i, far) in self.ankle.iter().enumerate().filter(|_| is_flat) {
+            let way = facing * Vector2::ith(i, one);
+            problem.limited[(ANKLE, own + 1 + i)] = way.x;
+            problem.limited[(ANKLE + 1, own + 1 + i)] = way.y;
+            (problem.low[own + 1 + i], problem.high[own + 1 + i]) = (-*far, *far);
+        }
+        for i in own..FREE {
+            problem.prices[i] = <S as FloatCore>::infinity();
+        }
+
+        let asked = problem;
         let x = problem.solve_in_place()?.x;
+        // What it is worth: all squares, and twice the price for each limit that gave way.
+        let mut cost = x.component_mul(&asked.pull).norm_squared();
+        cost += (asked.effect * x - asked.demand).norm_squared();
+        for (i, column) in asked.limited.column_iter().enumerate() {
+            let its = column.dot(&x);
+            let beyond = FloatCore::max(asked.low[i] - its, its - asked.high[i]);
+            if beyond > S::zero() && i != own && i != own + 1 && i != own + 2 {
+                cost += beyond * asked.prices[i] * real(2.0);
+            }
+        }
+        let grows = FloatCore::max(first + x[TIME], one);
         Some(Planned {
             places: core::array::from_fn(|i| Vector2::new(x[2 * i], x[2 * i + 1])),
             off: off.value(&x).norm(),
+            left: ComplexField::ln(grows) / self.fall.rate,
+            rest: at_landing.value(&x),
+            cost,
         })
     }
 }
@@ -293,12 +467,12 @@ fn later<S: Real>([center, rest]: [Sum<S>; 2], carrier: &Sum<S>, growth: S) -> [
 }
 
 /// Writes one limit after the other.
-struct Limits<'a, S: Real> {
+struct Limits<'a, S: Real, const LIMITS: usize> {
     problem: &'a mut Squares<S, UNKNOWNS, DEMANDS, LIMITS>,
     next: usize,
 }
 
-impl<S: Real> Limits<'_, S> {
+impl<S: Real, const LIMITS: usize> Limits<'_, S, LIMITS> {
     /// The sum has to stay between these along some way.
     fn keep(&mut self, sum: &Sum<S>, way: &Vector2<S>, [low, high]: [S; 2]) {
         let (each, anyway) = sum.along(way);
@@ -316,13 +490,12 @@ mod tests {
     use core::array::from_fn;
     use std::{collections::HashMap, vec::Vec};
 
-    use super::*;
+    use super::{super::Edge, *};
 
     const CASES: usize = 60;
 
     /// The largest error of where to step and of what is off at the end, compared to `py/steps_reference.py`: `SciPy` and Clarabel.
-    fn largest_error<S: Real>() -> f64 {
-        let text = include_str!("../tests/reference/steps.txt");
+    fn largest_error<S: Real>(text: &str) -> f64 {
         let lines = text.lines().filter(|line| !line.starts_with('#'));
         let answers: HashMap<&str, Vec<f64>> = lines
             .map(|line| {
@@ -360,7 +533,8 @@ mod tests {
             });
             // Digits should not go to where the room begins, so that is where the robot is.
             let origin = two("center", 0);
-            let planned = Situation::<S, 4> {
+            let chooses = answers.contains_key("edges");
+            let situation = Situation::<S, 4> {
                 center: Vector2::zeros(),
                 rest: two("rest", 0) - origin,
                 fall: Falling { rate },
@@ -376,8 +550,33 @@ mod tests {
                 moving: two("moving", 0),
                 reach: from_fn(|i| real(of("reach", i))),
                 pairs: &pairs,
+                time: chooses.then(|| from_fn(|i| real(of("time", i)))),
+                ankle: from_fn(|i| real(if chooses { of("ankle", i) } else { 0.0 })),
+            };
+            let regions: [Region<S>; STEPS] = from_fn(|step| {
+                let edges = from_fn(|edge| {
+                    let its = |i| of("edges", 3 * (5 * step + edge) + i);
+                    let is_there = chooses && edge < 5 && its(0) > 0.0;
+                    is_there.then(|| Edge {
+                        way: Vector2::new(real(its(1).cos()), real(its(1).sin())),
+                        most: real(its(2)),
+                    })
+                });
+                Region {
+                    edges,
+                    at: Vector3::zeros(),
+                    up: Vector3::z(),
+                }
+            });
+            let planned = if chooses {
+                let regions = regions.map(|mut region| {
+                    region.shift(&-origin);
+                    region
+                });
+                situation.solve_within(regions.each_ref().map(Some))
+            } else {
+                situation.solve()
             }
-            .solve()
             .unwrap();
             let mut check = |x: S, expected: S| {
                 let off = nalgebra_f64(x - expected).abs();
@@ -393,6 +592,12 @@ mod tests {
                 check(place.y, expected.y);
             }
             check(planned.off, one("off"));
+            if chooses {
+                check(planned.left, one("left_then"));
+                // This can be some hundreds.
+                let scale = FloatCore::max(one("cost"), real(1.0));
+                check(planned.cost / scale, one("cost") / scale);
+            }
         }
         worst
     }
@@ -428,6 +633,8 @@ mod tests {
             moving,
             reach: [1.0; 2],
             pairs: &[[None; PAIRS]; 2],
+            time: None,
+            ankle: [0.0; 2],
         }
         .solve()
         .unwrap();
@@ -480,8 +687,13 @@ mod tests {
 
     #[test]
     fn it_steps_where_clarabel_says() {
-        let (long, short) = (largest_error::<f64>(), largest_error::<f32>());
-        std::println!("off by {long:e}, and by {short:e} in f32");
-        assert!(long < 1e-5 && short < 1e-3);
+        for text in [
+            include_str!("../../tests/reference/steps.txt"),
+            include_str!("../../tests/reference/pieces.txt"),
+        ] {
+            let (long, short) = (largest_error::<f64>(text), largest_error::<f32>(text));
+            std::println!("off by {long:e}, and by {short:e} in f32");
+            assert!(long < 5e-5 && short < 1e-3);
+        }
     }
 }

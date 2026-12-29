@@ -258,6 +258,11 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
         }
     }
 
+    /// The most that it asks from each motor, as in [`new`](Self::new).
+    pub const fn strongest(&self) -> &SVector<S, N> {
+        &self.strongest
+    }
+
     /// The robot that it knows.
     pub const fn robot(&self) -> &Floating<S, N> {
         &self.robot

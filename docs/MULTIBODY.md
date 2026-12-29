@@ -209,13 +209,23 @@ What went wrong on the way to that jump:
 
 What was wrong on slopes was simple: the lower foot came down too late, because it expected the ground at the height of the other one.
 
-What is still open: loose snow, stairs of 10 cm, and how much the height drifts that `Sense` believes in, up to 16 cm in 18 s on a slope of 5°.
+What is still open: loose snow, stairs of 10 cm (see [where to step](FOOTHOLDS.md)), and how much the height drifts that `Sense` believes in, up to 16 cm in 18 s on a slope of 5°.
+
+## Then: a robot with four legs that you can buy
+
+- The Go2 of Unitree stands and trots in MuJoCo with the code and the numbers of the made-up robot. Only what it is changed: its file, and 0.01 kg m² for each motor, which the file does not say.
+- **It survives more than the made-up one:** with the same kind of motors, 113 of 120 shoves of 240 and 270 N, where that one survives 73. It is heavier, 16 kg instead of 12, and its knees are twice as strong.
+- **Motors are not what makes it look good.** After hard shoves, its knees turned with up to 31 rad/s in the first simulation, and those of the real one can do 15.7. So now a `Motor` gets weaker the faster it turns,
+  with the curves that Unitree measured. That hardly changed how much the robots survive. [The plan](plans/2026-12-28-real-motors.md) has the numbers, and what is still missing: a controller that knows its motors, friction with a
+  source, and heat.
+- It has no eyes yet, and no `Feel`.
 
 ## What to do next
 
 - **Part 4,** slopes from formulas instead of numbers that carry them. It would make plans several times faster. The slopes that there are now make it easy to test.
 - **Plans that decide themselves** when feet touch the ground.
-- **Stairs and stones:** the plan has to choose a stair for each of the next feet and stay with it. `HeightMap::safe` knows where one can stand, but a foot that decides at the last moment brings the robot out of balance.
+- **Stairs and stones:** a plan now chooses a stair for each of the next feet ([how, and which of six ways](FOOTHOLDS.md)). With its own eyes, the humanoid walks on stairs of 5 cm more often than not, and rarely on those of 10 cm. The next step
+  there is a plan that knows that legs have mass.
 - **Feeling the ground with two legs.** `Touch` is good enough for four legs, but a humanoid on rough ground falls more often than not with it. It could learn from how fast a foot moves, and not only
   from forces.
 - **Fewer numbers for a flat foot.** Four corners have 12 numbers, but only 6 of them matter. That would help the most with the time of a humanoid.
