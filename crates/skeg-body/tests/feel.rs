@@ -247,15 +247,20 @@ fn it_feels_how_slippery_it_is() {
 #[test]
 fn only_a_foot_that_slides_shows_ice() {
     let push = |part: f64| [Vector3::new(part, 0.0, 1.0) * WEIGHT];
-    for speed in [0.0, 0.5] {
+    // It gets less and stays, it gets what it wants and moves, and it gets less and moves, but only while it comes down.
+    for (gets, change, until) in [(0.1, 0.0, 500), (0.3, 4.0, 500), (0.1, 10.0, 18)] {
         let mut feel = feel::<0, 1>([None], [Vector3::zeros()], GUESS);
-        for _ in 0..500 {
+        for k in 0..500 {
             let mut now = standing();
             now.effort = wants(push(0.3));
-            now.pushes = push(if speed > 0.0 { 0.3 } else { 0.1 });
-            now.state.speeds.moving.x = -speed;
+            now.pushes = push(if k < until { gets } else { 0.3 });
+            now.state.speeds.moving.x = if k < until {
+                -change * STEP * f64::from(k)
+            } else {
+                0.0
+            };
             let Footing { friction, .. } = feel.step(&now, Elapsed::seconds(STEP)).unwrap();
-            assert!(friction == GUESS.friction, "{speed}");
+            assert!(friction == GUESS.friction, "{change}");
         }
     }
     // The same on a foot that carries almost nothing, and on one that is in the air.
@@ -303,6 +308,41 @@ fn it_dares_more_if_its_feet_hold() {
     assert!((most - 0.2 / 0.9).abs() < 0.002, "{most}");
     // Never in more than it was told.
     assert!((hold(0.6, 0.6, 0.0, 3.0) - GUESS.friction).abs() < 1e-12);
+}
+
+/// Once it knows, the robot pushes less. That says nothing new about the ice.
+#[test]
+fn it_notices_a_slide_once() {
+    let mut feel = feel::<0, 1>([None], [Vector3::zeros()], GUESS);
+    let push = |part: f64| [Vector3::new(part, 0.0, 1.0) * WEIGHT];
+    let (mut speed, mut friction) = (0.0, GUESS.friction);
+    for _ in 0..200 {
+        let knows = friction < GUESS.friction;
+        let (wanted, gets) = if knows { (0.02, 0.02) } else { (0.35, 0.1) };
+        speed -= if knows { 0.0 } else { 4.0 * STEP };
+        let mut now = standing();
+        now.effort = wants(push(wanted));
+        now.pushes = push(gets);
+        now.state.speeds.moving.x = speed;
+        friction = feel.step(&now, Elapsed::seconds(STEP)).unwrap().friction;
+    }
+    assert!((friction - 0.1).abs() < 0.01, "{friction}");
+}
+
+/// What it knew about the last place helps at once with the next one.
+#[test]
+fn a_foot_brings_along_what_it_knows() {
+    let points = FLAT.map(|[x, y]| Vector3::new(x, y, 0.15 * x));
+    let mut feel = feel::<0, 4>([None; 4], points, GUESS);
+    let mut now = standing();
+    for k in 0..152 {
+        now.planned = [k != 150; 4];
+        let there = if k > 150 { 0.3 } else { 0.0 };
+        now.state.pose.place = Vector3::new(there, 0.0, 0.15 * there);
+        feel.step(&now, Elapsed::seconds(STEP)).unwrap();
+    }
+    let [along, _] = tilt(&feel.spot(&Vector2::new(0.3, 0.0)).unwrap());
+    assert!((along - 0.15).abs() < 0.02, "{along}");
 }
 
 /// A ball rolls, so its middle moves although it holds.
@@ -362,6 +402,20 @@ fn it_feels_how_far_it_sinks_in() {
     );
     println!("{sink} ± {uneven}");
     assert!((sink - middle).abs() < 0.3 * half && (uneven / half - 1.0).abs() < 0.15);
+
+    // If a foot tilts in snow, that is not the slope of the ground.
+    let tilted = |down: f64| {
+        let points = FLAT.map(|[x, y]| Vector3::new(x, y, 0.1 * x));
+        let mut feel = feel::<0, 4>([None; 4], points, GUESS);
+        for k in 0..100 {
+            let mut now = standing();
+            now.state.speeds.moving.z = if k < 20 { -down / 0.04 } else { 0.0 };
+            now.state.pose.place.z = -down * f64::min(f64::from(k) / 20.0, 1.0);
+            feel.step(&now, Elapsed::seconds(STEP)).unwrap();
+        }
+        tilt(&feel.spot(&Vector2::zeros()).unwrap())[0]
+    };
+    assert!(tilted(0.0) > 0.09 && tilted(0.02) < 0.05);
 
     // The next foot touches the snow above the hole of this one.
     let feel = deep([0.02; 2], 21);
