@@ -50,9 +50,9 @@ one before, and there is a load on its back that it does not know about. How oft
 | `Exact` | 7, 11.6 s | 6, 10.3 s | 1, 8.5 s | 0, 6.8 s | 13 and 21 |
 | `TreeSearch` | 6, 10.3 s | 5, 11.3 s | 0, 8.9 s | 0, 7.3 s | 11 and 12 |
 | `Sparse` | 4, 9.1 s | 1, 8.9 s | 0, 8.0 s | 0, 7.4 s | 15 and 17 |
-| `Nearest` | 5, 10.1 s | 0, 8.4 s | 0, 7.9 s | @N | 1.1 and 1.4 |
-| `Route` | 3, 8.6 s | 0, 8.5 s | 0, 7.7 s | @R | 1.2 and 1.5 |
-| `Grid` | 0, 7.2 s | 0, 8.0 s | 0, 6.9 s | @G | 2.5 and 2.8 |
+| `Nearest` | 5, 10.1 s | 0, 8.4 s | 0, 7.9 s | 0, 7.0 s | 1.1 and 1.4 |
+| `Route` | 3, 8.6 s | 0, 8.5 s | 0, 7.7 s | 0, 7.1 s | 1.2 and 1.5 |
+| `Grid` | 0, 7.2 s | 0, 8.0 s | 0, 6.9 s | 0, 6.9 s | 2.5 and 2.8 |
 | nobody chooses | 3, 10.9 s | 12, 13.7 s | 0, 7.9 s | 1, 8.5 s | |
 
 An earlier version of this page had 12 and 19 of 20 for `Exact` on 10 cm. In those runs, somebody told the robot where each stair is. No robot has that, so these runs do not exist any more.
@@ -100,23 +100,27 @@ What did not help: a stronger will to stay with a choice, to wait longer at the 
 
 1. **A plan that knows that legs have mass.** That is where the reserve goes.
 2. **A trot.** On the simple floor in Rust, a planner helps four legs up short stairs (26 cm deep and 10 or 12 cm high: 16 of 16 instead of 10), but down stairs of 5 cm, they fall each time, and never without one. So give
-   it to a humanoid, and not to four legs yet. We do not know the reason. A Go2 in MuJoCo says the same, see below.
+   it to a humanoid, and not to four legs yet. A Go2 in MuJoCo says the same, see below.
 3. **Learning on top,** with `Exact` as the teacher, once there is a GPU.
 
-## A Go2 does better without
+## A Go2 climbs stairs with its own eyes, without a planner
 
-It trots over stairs in MuJoCo for 18 s, with real motors and its own sensors, and somebody told it where the stairs are. So many of 20 runs are still up (`python py/mujoco_go2.py stairs`):
+It trots over stairs in MuJoCo for 18 s, with real motors, a simulated lidar and a depth camera, and feet that feel the ground. Nobody tells it where the stairs are, and they are others in each case. So many of 20 runs are still up
+(`python py/mujoco_go2.py stairs none exact tree`):
 
-| stairs | none | exact | tree | nearest | sparse | grid | route |
-|---|---|---|---|---|---|---|---|
-| 5 cm up | 20 | 12 | 12 | 10 | 9 | 7 | 14 |
-| 10 cm up | 16 | 2 | 3 | 4 | 3 | 0 | 7 |
-| 15 cm up | 3 | 1 | 1 | 4 | 1 | 1 | 0 |
-| 5 cm down | 12 | 1 | 0 | 3 | 1 | 2 | 2 |
-| 10 cm down | 1 | 0 | 0 | 2 | 0 | 0 | 0 |
-| all 100 | **52** | 16 | 16 | 23 | 14 | 10 | 23 |
+| stairs | none | exact | tree |
+|---|---|---|---|
+| 5 cm up | 20 | 5 | 8 |
+| 10 cm up | 15 | 2 | 5 |
+| 15 cm up | 17 | 4 | 4 |
+| 5 cm down | 14 | 1 | 1 |
+| 10 cm down | 2 | 0 | 0 |
+| all 100 | **68** | 12 | 18 |
 
-If only those count that lie on the floor, it is 59 without a planner, and 31 at most with one. A controller that knows its motors changes nothing here: 50 instead of 52.
+Without a planner, it walks by its map all the same: its body follows the ground, its feet go over the edges, and they come down behind them. In an earlier count, somebody told it where the stairs are, but it felt nothing with its feet and saw
+nothing. There, it was 3 of 20 on 15 cm. A controller that knows its motors changes nothing clear here: 70 instead of 68.
+
+Why planners harm a trot, we do not know. A guess: they move a foot at the last moment, and a trot has only two feet on the ground that have to be below its body.
 
 ## How to use it
 

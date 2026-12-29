@@ -37,6 +37,8 @@ can be used as they are. Two things make it fit more joints: `geared`, for anoth
 
 ### What step 1 came to
 
+(Counted before robots only had their own sensors, see [the end](#after-that).)
+
 Done, with all four points. How many shoves the robots survive, in five directions and at three moments, standing and walking, and each of that with the real state and with their own sensors only:
 
 | | 150 to 210 N, of 180 | 240 and 270 N, of 120 |
@@ -70,6 +72,8 @@ can push with other joints or other feet. That must cost nothing for those who d
 again with `tools/on-chip`.
 
 ### What step 2 came to
+
+(Counted before robots only had their own sensors, see [the end](#after-that). With them, the last jump rises by 12.5 cm, or by 14.3 cm if it knows its motors.)
 
 `WholeBody::with_motors` does it, for all three robots with legs (the word `motors` in `in_mujoco.rs`). `py/mujoco_go2.py` measures what a Go2 gains, always with real motors. `py/film_go2.py` makes a film of that.
 
@@ -127,4 +131,5 @@ write down how much heat each task makes (the mean of the squared torques), so t
 
 ## After that
 
-Real motors become the default for all robots, and all recorded runs and tables are made anew with them, also those on slopes and in snow. That changes many numbers in the docs at once, so it is a pull request of its own.
+Done: real motors are the default for all robots, and all recorded runs were made anew with them. At the same time, the simulations stopped telling the robots things that no sensor tells: where they are, how fast they move, which feet stand, and what the ground is like.
+The tables in [the README of `skeg-body`](../../crates/skeg-body/README.md#taking-steps-on-any-number-of-legs) and in [FOOTHOLDS.md](../FOOTHOLDS.md) are from after that. `--motors ideal` still switches it off.

@@ -204,7 +204,7 @@ What went wrong on the way to that jump:
 
 - **Feet feel it** (`Feel`): how steep, how slippery and how soft. This did the most. With its own sensors and told nothing, the humanoid now walks on slopes of 10° (16 of 16, before 0) and on ice with a friction of 0.15 (8 of 8,
   before 0).
-- **Eyes see it** (`HeightMap`): a simulated lidar and a depth camera, 5 mm off in the usual case. That is good enough to plan with. So far, it only helps on low stairs that go down.
+- **Eyes see it** (`HeightMap`): a simulated lidar and a depth camera, 5 mm off in the usual case. That gets a Go2 up stairs, see below. The humanoid gains little so far.
 - **Three steps at a time** (`Walk::with_plan`): not clearly better than one step, except after very hard shoves. So it is only an option.
 
 What was wrong on slopes was simple: the lower foot came down too late, because it expected the ground at the height of the other one.
@@ -219,17 +219,33 @@ What is still open: loose snow, stairs of 10 cm (see [where to step](FOOTHOLDS.m
   with the curves that Unitree measured. That hardly changed how much the robots survive. [The plan](plans/2026-12-28-real-motors.md) has the numbers, and what is still missing: friction with a
   source, and heat.
 - **If the controller knows its motors, it jumps up to 14 % higher.** With a heavy load, that helps little: up to 20 kg on its back are fine, and with more it tips over.
-- It has no eyes yet, and no `Feel`.
+- **With its own eyes, it climbs stairs of 15 cm** in 17 of 20 cases, without a planner that chooses where to step. Down stairs of 10 cm, it falls.
+
+## Then: nothing but their own sensors
+
+At first, some simulations told the robots more than a real one can know: where they are, which feet touch the ground, or where the next stair is. Now no simulation in MuJoCo does that. A robot gets a gyroscope, an accelerometer, its joints, the currents of its
+motors, and what its eyes see, with noise and late. And no two runs are the same: other stairs, another slope, another load, and parts and motors that are a bit off.
+
+The humanoid fell in 34 of 36 walks at first, on level ground and gentle slopes. Each fall showed something that a real robot would have run into as well:
+
+- **Noise looked like landings.** `Touch` took all joints for equally good. Now it weighs them by their noise, as a textbook does, and a test compares both. That was most of it.
+- **Torques and joints have to be from the same moment.** With one step in between, each jump in a torque looked like a landing.
+- **A load is something that is missing all the time.** So `Touch` learns it, and the robot with four legs does not sink to the ground any more.
+- **A toe that scrapes over an edge has not landed.** If the foot is free again, it goes on.
+- **Its own legs are in the picture.** The robot knows where they are, and leaves them out.
+- One mistake was ours: the first picture was taken before the robot was in its place, so its map began with walls that were not there.
+
+After that, 36 of 36 walks were fine. What did not survive is what we believed about stairs: with robots that know everything, planners looked useful, and [with their own sensors, they are not](FOOTHOLDS.md).
+
+One test began to fail only on another computer. There, sines are rounded in another way, and in snow, that decides who falls. A test about luck has to count several different runs.
 
 ## What to do next
 
 - **Part 4,** slopes from formulas instead of numbers that carry them. It would make plans several times faster. The slopes that there are now make it easy to test.
 - **Plans that decide themselves** when feet touch the ground.
-- **Stairs and stones:** a plan now chooses a stair for each of the next feet ([how, and which of six ways](FOOTHOLDS.md)). With its own eyes, the humanoid walks on stairs of 5 cm more often than not, and rarely on those of 10 cm. The next step
-  there is a plan that knows that legs have mass.
-- **Feeling the ground with two legs.** `Touch` is good enough for four legs, but a humanoid on rough ground falls more often than not with it. It could learn from how fast a foot moves, and not only
-  from forces.
-- **Fewer numbers for a flat foot.** Four corners have 12 numbers, but only 6 of them matter. That would help the most with the time of a humanoid.
+- **Stairs for the humanoid.** With its own eyes, it falls often on 5 cm and nearly always on 10 cm, with and without a [planner](FOOTHOLDS.md). The next step there is a plan that knows that legs have mass.
+- **Going down stairs,** for all robots.
+- **Fewer numbers for a flat foot.** Four corners have 12 numbers, but only 6 of them matter. That would help the most with the time of a humanoid, also in `Touch`, which takes 7 ms for it on a chip with 168 MHz.
 
 If a real arm comes first: friction and the inertia of the motors, from measurements. `skeg-lab-optimal` can already
 [fit](../crates/skeg-lab-optimal/src/identify.rs) such numbers for two links.
