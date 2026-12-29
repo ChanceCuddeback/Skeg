@@ -348,7 +348,7 @@ mod tests {
         }
     }
 
-    fn whole(choices: &Choices<f64>, plan: (Planned<f64>, Option<Region<f64>>)) -> f64 {
+    fn whole(choices: &Choices<f64>, plan: &(Planned<f64>, Option<Region<f64>>)) -> f64 {
         plan.0.cost + choices.price(0, &plan.1.unwrap())
     }
 
@@ -361,10 +361,10 @@ mod tests {
                 let at = [i / 16, i / 4 % 4, i % 4];
                 let chosen = from_fn(|step| choices.regions[step][at[step]].as_ref());
                 let plan = situation.solve_within(chosen).unwrap();
-                least = least.min(whole(choices, (plan, chosen[0].copied())));
+                least = least.min(whole(choices, &(plan, chosen[0].copied())));
             }
             let mut exact = Exact::default();
-            let cost = whole(choices, exact.plan(situation, choices).unwrap());
+            let cost = whole(choices, &exact.plan(situation, choices).unwrap());
             assert!((cost - least).abs() < 1e-6 * (1.0 + least));
             solved += exact.solved;
             // With enough time, the tree has tried all.
@@ -372,7 +372,7 @@ mod tests {
                 tries: 200,
                 solved: 0,
             };
-            let cost = whole(choices, tree.plan(situation, choices).unwrap());
+            let cost = whole(choices, &tree.plan(situation, choices).unwrap());
             assert!((cost - least).abs() < 1e-6 * (1.0 + least));
             assert_eq!(tree.solved, 65);
         });
@@ -385,7 +385,7 @@ mod tests {
         fn lands(mut planner: impl Planner<f64, 2>, [usual, close]: [usize; 2]) {
             let (mut best, mut good) = (0, 0);
             situations(|situation, choices| {
-                let least = whole(choices, Exact::default().plan(situation, choices).unwrap());
+                let least = whole(choices, &Exact::default().plan(situation, choices).unwrap());
                 // The grid may find no place on small pieces.
                 let Some((plan, region)) = planner.plan(situation, choices) else {
                     return;

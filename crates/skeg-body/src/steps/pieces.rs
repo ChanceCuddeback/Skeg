@@ -257,7 +257,10 @@ fn grow<S: Real, const W: usize>(
         metric = spread.try_inverse()?;
         metric /= metric.trace();
     }
-    region.map(|region| Piece { region, middle })
+    // No foot fits on a small one, and they would take the room of others.
+    region
+        .filter(|region| region.beyond(&middle) < map.look().foot * real(-0.5))
+        .map(|region| Piece { region, middle })
 }
 
 /// Edges around a place, so that nothing that is in the way is inside of them. `None` if that takes too many, or if the place itself is in the way.
@@ -391,7 +394,7 @@ mod tests {
             unsure: real(0.05),
         });
         assert!(map.go(&Vector2::zeros(), real(0.0)));
-        let half = WIDE as i32 / 2;
+        let half = i32::try_from(WIDE).unwrap() / 2;
         for (i, j) in (-half..half).flat_map(|i| (-half..half).map(move |j| (i, j))) {
             let place = Vector2::new(f64::from(i) + 0.5, f64::from(j) + 0.5) * CELL;
             if let Some(height) = height(&place) {

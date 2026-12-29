@@ -1124,17 +1124,20 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
     }
 }
 
-/// Keeps those that are closest to a place.
+/// Keeps those that are closest to a place, if there is any place in them.
 fn closest<S: Real>(
     found: &mut [Option<Region<S>>; PIECES],
     region: Region<S>,
     place: &Vector2<S>,
 ) {
+    let far = |region: &Option<Region<S>>| {
+        let its = region.and_then(|region| region.closest(place));
+        its.map_or_else(<S as FloatCore>::infinity, |its| {
+            (its - place).norm_squared()
+        })
+    };
     let mut region = Some(region);
     for its in found {
-        let far = |region: &Option<Region<S>>| {
-            region.map_or_else(<S as FloatCore>::infinity, |region| region.beyond(place))
-        };
         if far(&region) < far(its) {
             core::mem::swap(its, &mut region);
         }

@@ -20,6 +20,8 @@ const FOOT: f32 = 0.01;
 /// How often it looks for flat pieces in its map, in s, and how far around itself, in m.
 const EACH: f32 = 0.1;
 const AROUND: f32 = 1.0;
+/// It believes that the floor is level so far around itself when it begins, in m, and how far off that may be.
+const FLOOR: [f32; 2] = [0.6, 0.04];
 /// Keeps a map of the ground while a robot walks, from its eyes and its feet.
 #[derive(Clone, Debug)]
 pub struct Watch<const N: usize, const F: usize> {
@@ -42,6 +44,8 @@ pub struct Watch<const N: usize, const F: usize> {
     /// The flat pieces of that, and when it looked for them.
     pieces: Pieces<f32, 16>,
     looked: f32,
+    /// Whether it already believed in a floor.
+    guessed: bool,
 }
 
 impl<const N: usize, const F: usize> Watch<N, F> {
@@ -67,6 +71,7 @@ impl<const N: usize, const F: usize> Watch<N, F> {
             map,
             pieces: Pieces::default(),
             looked: f32::NEG_INFINITY,
+            guessed: false,
         }
     }
 
@@ -86,11 +91,6 @@ impl<const N: usize, const F: usize> Watch<N, F> {
             .is_some_and(|(then, _)| now - then > LONGEST)
         {
             self.past.pop_front();
-        }
-        if now - self.looked >= EACH {
-            self.looked = now;
-            let around = state.pose.place.xy();
-            self.pieces.look(&self.map, &around, AROUND);
         }
         let points = self.feet.map(|foot| {
             let point = self.robot.point(state, foot.link, &foot.at);
@@ -126,6 +126,16 @@ impl<const N: usize, const F: usize> Watch<N, F> {
         }
         if count > 0.0 {
             self.stands = sum / count;
+            if !self.guessed {
+                self.guessed = true;
+                let place = state.pose.place.xy().push(self.stands);
+                self.map.guess(&place, FLOOR[0], FLOOR[1]);
+            }
+        }
+        if now - self.looked >= EACH {
+            self.looked = now;
+            let around = state.pose.place.xy();
+            self.pieces.look(&self.map, &around, AROUND);
         }
         is_fine.then_some(())
     }
