@@ -13,6 +13,7 @@ Writes runs to `examples/ua-legs/tests/reference`: it stands (`stand.txt`), it w
 `humanoid` read them. With `--table`, it only
 counts how many shoves it survives. For the robot with four legs, that takes a few minutes, and for the humanoid half an hour. `--table humanoid` counts only those.
 With `--terrain`, nobody pushes, but it walks on slopes, on slippery ground and in snow. `--terrain humanoid --assume 0.2` does that for the humanoid only, and tells its controller that friction.
+With `--feels`, that is only what it believes at first, and it feels with its feet how steep, how slippery and how soft the ground is.
 
 With `--controller path`, all of that uses another program. It gets the same arguments and has to speak like `in_mujoco`, so different kinds of controllers can be compared on the same ground.
 """
@@ -66,7 +67,7 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, n
     that are up to `rough` m high, and that it sees everything so many steps too `late`. The ground can go up by `slope` degrees (down if it is below 0), or give way like
     snow: a pressure of 32 kPa, as below a humanoid on one foot, makes a hole of `sink` m that stays. That is a simple model, and nobody compared it with real snow.
     If it is `alone`, nobody tells it where it is and how it moves. It only has a gyroscope and an accelerometer with noise and with constant errors, its joints, which are not
-    calibrated perfectly, and its feet. If `alone` is "numb", there are no switches in its feet either.
+    calibrated perfectly, and its feet. If `alone` is "numb", there are no switches in its feet either. If it is "feels", its feet feel the ground.
     If it is not `solid`, its limbs go through each other. If it is `careless`, its controller does not know that they are solid.
     """
     rng = np.random.default_rng(3)
@@ -237,11 +238,11 @@ def table(which=""):
 
 def stays_up(job):
     what, believed, seconds, more = job
-    run = simulate(believed, more["friction"], what, [], seconds, alone=True, **{key: x for key, x in more.items() if key != "friction"})
+    run = simulate(believed, more["friction"], what, [], seconds, **dict(dict(alone=True), **{key: x for key, x in more.items() if key != "friction"}))
     return run[-1, 0] > seconds - 0.1 and run[-1, 3] - height(run[-1, 1], more.get("slope", 0)) > 0.8 * run[0, 3]
 
 
-def terrain(which="", believed=0.4, count=8):
+def terrain(which="", believed=0.4, count=8, alone=True):
     """How often they are still up after they walked ahead, to the side and round a curve, with nothing but their own sensors. In snow, they only walk ahead."""
     from multiprocessing import Pool
     grounds = {"level": {}}
@@ -252,7 +253,7 @@ def terrain(which="", believed=0.4, count=8):
     with Pool() as pool:
         for what, name in (("trot", "four legs"), ("walk", "humanoid")):
             for ground, more in grounds.items() if name.startswith(which) else ():
-                jobs = [(what, believed, 7.0 if "sink" in more else 18.0, dict(dict(friction=0.6, seed=seed), **more)) for seed in range(count)]
+                jobs = [(what, believed, 7.0 if "sink" in more else 18.0, dict(dict(friction=0.6, seed=seed, alone=alone), **more)) for seed in range(count)]
                 print(f"{name}, assumes {believed}, {ground}: {sum(pool.map(stays_up, jobs, chunksize=1))} of {count}", flush=True)
 
 
@@ -269,7 +270,7 @@ if __name__ == "__main__":
         sys.exit(table(*sys.argv[2:3]))
     if "--terrain" in sys.argv:
         which = [x for x in sys.argv[2:3] if not x.startswith("-")]
-        sys.exit(terrain(*which, believed=float(sys.argv[sys.argv.index("--assume") + 1]) if "--assume" in sys.argv else 0.4))
+        sys.exit(terrain(*which, believed=float(sys.argv[sys.argv.index("--assume") + 1]) if "--assume" in sys.argv else 0.4, alone="feels" if "--feels" in sys.argv else True))
     answers = Answers("stand", __file__)
     answers.file = ROOT / "examples/ua-legs/tests/reference/stand.txt"
     # It is 0.6. Somebody who is careful, somebody who believes the measurement almost, and somebody who does not care.
