@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use skeg::nalgebra::{SVector, Vector3};
-use skeg_body::{Floating, Foot, State, Whole};
+use skeg::nalgebra::{SVector, Vector2, Vector3};
+use skeg_body::{Floating, Foot, Spot, State, Terrain, Whole};
 
 /// How long a step of the controller is, in s.
 pub const STEP: f64 = 0.002;
@@ -24,6 +24,8 @@ pub struct Ground {
     pub friction: f64,
     /// How deep a foot goes that carries the whole robot, in m. It stays that deep, as in snow or loose sand. 0 if it is firm.
     pub sink: f64,
+    /// Stairs instead of a slope, after the first 0.4 m: how much each goes up, and how deep it is, in m. They go down if the first number is below 0, and there are none if it is 0.
+    pub stairs: [f64; 2],
 }
 
 /// A usual floor.
@@ -31,12 +33,15 @@ pub const FIRM: Ground = Ground {
     slope: 0.0,
     friction: 0.6,
     sink: 0.0,
+    stairs: [0.0, 0.3],
 };
 
 impl Ground {
     /// How high it is there.
     pub fn height(&self, ahead: f64) -> f64 {
-        self.slope.to_radians().tan() * (ahead - EDGE).max(0.0)
+        let [rise, deep] = self.stairs;
+        let count = ((ahead - EDGE) / deep).floor() + 1.0;
+        self.slope.to_radians().tan() * (ahead - EDGE).max(0.0) + rise * count.max(0.0)
     }
 
     /// Which way it pushes there.
@@ -44,6 +49,18 @@ impl Ground {
         let slope = if ahead > EDGE { self.slope } else { 0.0 };
         let (sin, cos) = slope.to_radians().sin_cos();
         Vector3::new(-sin, 0.0, cos)
+    }
+}
+
+/// Somebody who knows the ground exactly, but not that it gives way.
+impl Terrain<f32> for Ground {
+    fn spot(&self, place: &Vector2<f32>) -> Option<Spot<f32>> {
+        let ahead = f64::from(place.x);
+        #[expect(clippy::cast_possible_truncation, reason = "f32 is enough")]
+        Some(Spot {
+            height: self.height(ahead) as f32,
+            up: self.up(ahead).cast(),
+        })
     }
 }
 
@@ -80,6 +97,11 @@ impl<const N: usize, const F: usize> World<N, F> {
             pressed: HashMap::new(),
             state,
         }
+    }
+
+    /// Where its center of mass is.
+    pub fn state_center(&self) -> Vector3<f64> {
+        self.robot.center_of_mass(&self.state)
     }
 
     /// Where the feet are.
@@ -142,6 +164,16 @@ fn floor(
     speed: &Vector3<f64>,
     hold: &mut Option<Vector3<f64>>,
 ) -> Vector3<f64> {
+    let [rise, long] = ground.stairs;
+    let above = ground.height(place.x) - place.z;
+    if rise != 0.0 && above > 0.5 * rise.abs() {
+        // It did not come from above, but against the face of a stair. That pushes it back the way that it came. Stairs that go down have their faces behind the foot.
+        let into = (place.x - EDGE).rem_euclid(long);
+        let away = if rise > 0.0 { -into } else { long - into };
+        *hold = None;
+        let push = away * SPRING - speed.x * DAMPER;
+        return Vector3::x() * if push * away > 0.0 { push } else { 0.0 };
+    }
     let up = ground.up(place.x);
     let deep = (ground.height(place.x) - place.z) * up.z - pressed;
     if deep <= 0.0 {

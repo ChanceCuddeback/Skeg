@@ -1,5 +1,6 @@
 //! Shared pieces for the walking, running and limit cycles examples.
 
+pub mod eye;
 pub mod four_legs;
 pub mod g1;
 #[expect(
@@ -9,6 +10,7 @@ pub mod g1;
 )]
 mod g1_links;
 pub mod jump;
+pub mod sight;
 
 use skeg_body::{Floating, Foot, State};
 use skeg_lab_optimal::{
