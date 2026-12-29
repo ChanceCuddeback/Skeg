@@ -11,6 +11,7 @@ mod elapsed;
 pub mod feedback;
 #[cfg(feature = "nalgebra")]
 pub mod filter;
+mod format;
 #[cfg(feature = "nalgebra")]
 pub mod health;
 mod invalid;

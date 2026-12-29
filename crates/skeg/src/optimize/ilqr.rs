@@ -26,6 +26,7 @@ use super::{
 };
 use crate::{
     Anytime, Controller, Elapsed, Policy,
+    format::Format,
     manifold::{Manifold, Space},
     real::{Real, all_finite, real, symmetric},
 };
@@ -57,6 +58,7 @@ const ROUNDS: u32 = 15;
     ))
 )]
 pub struct IlqrState<S, const N: usize, const M: usize, const H: usize, const C: usize> {
+    format: Format<1>,
     track: Track<S, N, M, H>,
     prices: Prices<S, C, H>,
     /// How much of a step has passed since the plan last moved on.
@@ -330,6 +332,7 @@ where
             step: seconds,
             settings,
             memory: IlqrState {
+                format: Format,
                 track: Track::blank(),
                 prices,
                 passed: S::zero(),
@@ -884,6 +887,7 @@ where
             end,
         } = self.work.path;
         self.memory = IlqrState {
+            format: Format,
             track: Track {
                 inputs,
                 states,

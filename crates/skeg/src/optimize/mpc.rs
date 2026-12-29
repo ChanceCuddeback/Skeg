@@ -13,6 +13,7 @@ use super::{
 };
 use crate::{
     Anytime, Controller, Elapsed, Invalid, Policy,
+    format::Format,
     manifold::Space,
     real::{Real, all_finite, real},
 };
@@ -193,6 +194,7 @@ pub struct Decision<S, const M: usize> {
     ))
 )]
 pub struct MpcState<S, const N: usize, const M: usize, const H: usize, const C: usize> {
+    format: Format<1>,
     track: Track<S, N, M, H>,
     /// How much the other limits count.
     limits: Limits<S, C, H>,
@@ -373,6 +375,7 @@ where
             step: seconds,
             weights: None,
             memory: MpcState {
+                format: Format,
                 track: Track::blank(),
                 limits: Limits::new(search.weight),
                 passed: S::zero(),
@@ -587,6 +590,7 @@ where
                     return ControlFlow::Break(None);
                 }
                 self.memory = MpcState {
+                    format: Format,
                     track,
                     limits: run.limits,
                     passed: run.shift.rest,

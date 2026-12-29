@@ -79,7 +79,7 @@ right.
 | Feature | What it adds |
 |---|---|
 | `nalgebra` (default) | everything but `pid` and a few small types |
-| `serde` | save and restore what filters and controllers remember |
+| `serde` | save and restore what filters and controllers remember. Bytes in [another format](../../CHANGELOG.md) are refused |
 | `defmt` | `defmt::Format` for the data types |
 | `postcard-schema` | describes the data types to a viewer |
 

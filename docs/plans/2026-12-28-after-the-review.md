@@ -134,6 +134,9 @@ a pendulum falls from 0.02 rad as well. The one in the tests does not, and from 
 A `Pid` can follow somebody else who is in charge, and be told a part of its output in advance. That did not need the new
 format of saved states that this plan expected: the command that was applied only changes its integral.
 
+Each saved state begins with the number of its format now, and [`CHANGELOG.md`](../../CHANGELOG.md) lists the changes. A number that
+starts at 1 would not have been enough for `Health` and `Switch`: their old bytes could begin with a 1 as well.
+
 And once more, a finding was a mistake in the experiment: `Sense` seemed to be off by 3 cm, but it had been started while the
 robot moved. Its docs say not to.
 

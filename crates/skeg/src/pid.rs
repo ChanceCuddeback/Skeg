@@ -33,7 +33,7 @@
 
 use num_traits::float::FloatCore;
 
-use crate::{Controller, Elapsed, Invalid};
+use crate::{Controller, Elapsed, Invalid, format::Format};
 
 /// How strongly a [`Pid`] reacts. `U` is the unit of the output, and `E` that of the measurement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +68,7 @@ pub struct Tracking<T> {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PidState<T> {
+    format: Format<1>,
     /// The integral's part of the output.
     integral: T,
     /// The derivative's part of the output.
@@ -117,6 +118,7 @@ impl<T: FloatCore> Pid<T> {
             smoothing: T::zero(),
             feedforward: T::zero(),
             state: PidState {
+                format: Format,
                 integral: T::zero(),
                 derivative: T::zero(),
                 last: None,
@@ -236,6 +238,7 @@ impl<T: FloatCore> Pid<T> {
             return false;
         }
         self.state = PidState {
+            format: Format,
             integral,
             derivative,
             last: Some(input.measured),
@@ -265,6 +268,7 @@ impl<T: FloatCore> Pid<T> {
     /// Forgets everything, as after switching it on.
     pub fn reset(&mut self) {
         self.state = PidState {
+            format: Format,
             integral: T::zero(),
             derivative: T::zero(),
             last: None,
@@ -300,6 +304,7 @@ impl<T: FloatCore> Controller for Pid<T> {
             return None;
         }
         self.state = PidState {
+            format: Format,
             integral,
             derivative,
             last: Some(input.measured),

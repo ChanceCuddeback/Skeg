@@ -75,6 +75,7 @@ use super::{
 use crate::{
     Anytime, Controller, Elapsed,
     design::{DesignError, Sampled, lqr},
+    format::Format,
     real::{Real, all_finite, real, symmetric},
 };
 
@@ -178,6 +179,7 @@ impl<T: Real, const N: usize, const M: usize, U> LinearTask<T, N, M, 0, U> {
     ))
 )]
 pub struct LinearMpcState<S, const M: usize, const H: usize, const C: usize = 0> {
+    format: Format<1>,
     /// The copy of the inputs that keeps the limits, and how much the other copy pushed against them.
     inputs: SMatrix<S, M, H>,
     input_prices: SMatrix<S, M, H>,
@@ -191,6 +193,7 @@ pub struct LinearMpcState<S, const M: usize, const H: usize, const C: usize = 0>
 impl<S: Real, const M: usize, const H: usize, const C: usize> LinearMpcState<S, M, H, C> {
     fn blank() -> Self {
         Self {
+            format: Format,
             inputs: SMatrix::zeros(),
             input_prices: SMatrix::zeros(),
             outputs: SMatrix::zeros(),
@@ -205,6 +208,7 @@ impl<S: Real, const M: usize, const H: usize, const C: usize> LinearMpcState<S, 
             return Self::blank();
         };
         Self {
+            format: Format,
             inputs: moved_on(&self.inputs, gone),
             input_prices: moved_on(&self.input_prices, gone),
             outputs: moved_on(&self.outputs, gone),
