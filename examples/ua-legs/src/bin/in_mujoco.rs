@@ -4,7 +4,7 @@
 //! Then it reads one line for each step: the time, where everything is, how it moves, which feet touch the ground, and what a gyroscope and an accelerometer say. It answers with the torques
 //! of the motors, what it wants the ground to do to each foot, whether that was the best that there is, and where it thinks that it is and how fast it moves.
 //!
-//! The first argument is what to do: `stand`, `trot` or `leap` for the robot with four legs, and `walk`, `reach` or `jump` for the humanoid. The second one is the friction that it believes in. If there is a third one,
+//! The first argument is what to do: `stand`, `trot` or `leap` for the robot with four legs, `walk`, `reach` or `jump` for the humanoid, and `go2` for a Go2 that trots. The second one is the friction that it believes in. If there is a third one,
 //! `alone`, it does not look at where it is and how it moves, but works that out from its gyroscope, its accelerometer, its joints and its feet. With `numb`, it does not even have switches in its
 //! feet, and works out which of them stand from what its motors have to do.
 //!
@@ -24,12 +24,12 @@ use skeg::{
     nalgebra::{Quaternion, SVector, UnitQuaternion, Vector2, Vector3},
 };
 use skeg_body::{
-    Aim, Effort, Feel, Felt, Floating, Foot, Footing, Joints, Pose, Seen, Sense, Spot, State, Step,
-    Strained, Terrain, Touch, Trodden, Walk, Whole, WholeBody, Wish,
+    Aim, Effort, Feel, Felt, Floating, Foot, Footing, Joints, Motor, Pose, Seen, Sense, Spot,
+    State, Step, Strained, Terrain, Touch, Trodden, Walk, Whole, WholeBody, Wish,
 };
 use ua_legs::{
     eye::{Eye, Map},
-    four_legs, g1,
+    four_legs, g1, go2,
     jump::Planned,
     sight::Watch,
 };
@@ -62,6 +62,8 @@ struct Machine<const N: usize, const F: usize> {
     sensor: [f64; 3],
     /// Friction in each joint, in N m. The controller does not know about it.
     sticky: f64,
+    /// What its motors can really do. The controller does not know about that either.
+    motors: [Motor<f64>; N],
     eyes: [Eye<f64>; 2],
 }
 
@@ -105,7 +107,10 @@ impl<const N: usize, const F: usize> Machine<N, F> {
         );
         write(
             "more",
-            [self.radius, self.sticky].into_iter().chain(self.sensor),
+            [self.radius, self.sticky]
+                .into_iter()
+                .chain(self.sensor)
+                .chain(self.motors.iter().flat_map(Motor::numbers)),
         );
     }
 
@@ -405,6 +410,7 @@ fn main() -> anyhow::Result<()> {
             start: g1::standing(),
             sensor: g1::SENSOR,
             sticky: 0.3,
+            motors: g1::motors(),
             eyes: g1::eyes(),
         };
         let (control, limbs) = (g1::control::<f32>(friction), g1::limbs());
@@ -457,6 +463,39 @@ fn main() -> anyhow::Result<()> {
             },
         );
     }
+    if what == "go2" {
+        anyhow::ensure!(
+            !watches && !feels,
+            "nobody has given the Go2 eyes, or feet that feel the ground"
+        );
+        let robot = Machine {
+            robot: go2::robot(),
+            feet: go2::feet(1.0),
+            radius: go2::RADIUS,
+            ends: go2::ends(),
+            start: go2::standing(),
+            sensor: go2::sensor().place.into(),
+            sticky: go2::STICKY,
+            motors: go2::motors(),
+            // It never uses them.
+            eyes: four_legs::eyes(),
+        };
+        let control = go2::control::<f32>(friction);
+        let ground = Ground {
+            told,
+            watch: None,
+            looks: false,
+            feel: None,
+            stands: [None; _],
+        };
+        return robot.run(
+            is_alone.then(go2::sense),
+            is_numb.then(go2::touch),
+            ground,
+            walks(planning(go2::walk(), has("plans")), four_legs::stroll),
+            |_, state, aim, _| control.step(state, aim),
+        );
+    }
     let robot = Machine {
         robot: four_legs::robot(),
         feet: four_legs::feet(1.0),
@@ -465,6 +504,7 @@ fn main() -> anyhow::Result<()> {
         start: four_legs::standing(),
         sensor: [0.02, 0.0, 0.03],
         sticky: 0.0,
+        motors: four_legs::motors(),
         eyes: four_legs::eyes(),
     };
     let control = four_legs::control::<f32>(friction);

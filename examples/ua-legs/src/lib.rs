@@ -9,7 +9,9 @@ pub mod g1;
     reason = "a program wrote them"
 )]
 mod g1_links;
+pub mod go2;
 pub mod jump;
+pub mod motors;
 pub mod sight;
 
 use skeg_body::{Floating, Foot, State};

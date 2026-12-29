@@ -1,4 +1,4 @@
-"""A robot with four legs and a humanoid in MuJoCo, steered by `skeg-body`.
+"""A robot with four legs, a Go2 and a humanoid in MuJoCo, steered by `skeg-body`.
 
 `cargo run --release -p ua-legs --bin in_mujoco` is the controller. It runs in `f32`, 500 times per second. MuJoCo simulates the robot with friction and round feet,
 and somebody pushes it. The controller does not know that. Arms and legs are solid: those of the humanoid have their published shapes (`g1_shapes.txt`, from `g1_links.py`).
@@ -9,12 +9,14 @@ and somebody pushes it. The controller does not know that. Arms and legs are sol
     python py/mujoco_legs.py --table
     python py/mujoco_legs.py --terrain
 
-Writes runs to `examples/ua-legs/tests/reference`: it stands (`stand.txt`), it walks (`trot.txt`), a humanoid does (`walk.txt`), and both jump and reach for something (`whole.txt`). Tests and the examples `four_legs`, `trot`, `alone`,
+Writes runs to `examples/ua-legs/tests/reference`: it stands (`stand.txt`), it walks (`trot.txt`), a Go2 does (`go2.txt`), a humanoid does (`walk.txt`), and both jump and reach for something (`whole.txt`). Tests and the examples `four_legs`, `trot`, `alone`,
 `humanoid`, `jump` and `reach` read them. With `--table`, it only
-counts how many shoves it survives. For the robot with four legs, that takes a few minutes, and for the humanoid half an hour. `--table humanoid` counts only those.
+counts how many shoves it survives. For the robot with four legs, that takes a few minutes, and for the humanoid half an hour. `--table humanoid` counts only those, and `--table go2` only the Go2.
 With `--terrain`, nobody pushes, but it walks on slopes, on slippery ground and in snow. `--terrain humanoid --assume 0.2` does that for the humanoid only, and tells its controller that friction.
 With `--how`, it has more than that, and you can put these together with a `+`: `knows` (somebody tells it the slope), `feels` (its feet feel how steep, how slippery and how soft the ground is, and the friction
 is only what it believes at first), `looks` (it has eyes, and a map of the ground), `plans` (it plans three steps ahead). So a robot with everything that it can find out alone is `--how feels+looks`.
+
+With `--motors real`, the motors get weaker the faster they turn. That is for `--table` and `--terrain`. Of the runs that it writes down, those of the Go2 always have real ones, and the others never.
 
 With `--controller path`, all of that uses another program. It gets the same arguments and has to speak like `in_mujoco`, so different kinds of controllers can be compared on the same ground.
 """
@@ -33,6 +35,8 @@ ROOT = Path(__file__).resolve().parent.parent
 PROGRAM = sys.argv[sys.argv.index("--controller") + 1] if "--controller" in sys.argv else ROOT / "target/release/in_mujoco"
 # What the controller has for `--terrain`, see above.
 HOW = sys.argv[sys.argv.index("--how") + 1] if "--how" in sys.argv else "alone"
+# For `--table` and `--terrain`, see `does`.
+MOTORS = sys.argv[sys.argv.index("--motors") + 1] if "--motors" in sys.argv else "ideal"
 # Where a slope begins, in m ahead.
 EDGE = 0.4
 # How many stairs there are. Behind them, it is level.
@@ -46,7 +50,9 @@ class Controller:
     def __init__(self, friction, what="stand", alone=False, careless=False):
         self.program = subprocess.Popen([PROGRAM, what, str(friction), alone if isinstance(alone, str) else "alone" if alone else "told", "careless" if careless else "careful"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.links, self.base, self.feet, self.ends, self.start = (self.read(name) for name in ("links", "base", "feet", "ends", "start"))
-        self.radius, self.sticky, *self.sensor = self.read("more")
+        self.radius, self.sticky, *more = self.read("more")
+        # For each motor: how hard it pushes and brakes, up to which speed, and the speed where nothing is left. A controller by somebody else may not say that.
+        self.sensor, self.motors = more[:3], np.reshape(more[3:], (-1, 4))
         self.feet = self.feet.reshape(-1, 4)
 
     def read(self, name):
@@ -60,6 +66,14 @@ class Controller:
         return self.read("do")
 
 
+def does(motors, asked, speed):
+    """What the motors do if somebody asks for these torques while the joints turn at these speeds, as `Motor::does` in `skeg-body`. A test in `tests/go2.rs` compares both."""
+    pushing, braking, full, fastest = motors.T
+    left = np.clip((fastest - np.abs(speed)) / np.maximum(fastest - full, 1e-9), 0, 1)
+    most = np.where(asked * speed > 0, pushing, braking) * left
+    return np.clip(asked, -most, most)
+
+
 def height(ahead, slope, stairs=None, edge=EDGE):
     """How high the ground is there, if it goes up by `slope` degrees after the first bit, or by `stairs`: how high and how deep each one is."""
     if stairs:
@@ -67,7 +81,7 @@ def height(ahead, slope, stairs=None, edge=EDGE):
     return np.tan(np.radians(slope)) * max(ahead - edge, 0)
 
 
-def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, noise=0.0, load=0.0, rough=0.0, late=0, alone=False, seed=4, solid=True, careless=False, slope=0.0, sink=0.0, stairs=None, edge=EDGE, sight=None):
+def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, noise=0.0, load=0.0, rough=0.0, late=0, alone=False, seed=4, solid=True, careless=False, slope=0.0, sink=0.0, stairs=None, edge=EDGE, sight=None, motors="ideal"):
     """Returns one row for each step: the time, what the controller saw, what it answered, and the real forces and places of the feet.
 
     The controller knows nothing of these: `noise` in what it sees (1 is like sensors that you can buy), a `load` in kg on its back, plates on the floor
@@ -77,6 +91,7 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, n
     If it is `alone`, nobody tells it where it is and how it moves. It only has a gyroscope and an accelerometer with noise and with constant errors, its joints, which are not
     calibrated perfectly, and its feet. If `alone` is "numb", there are no switches in its feet either. See `in_mujoco.rs` for all that it can be, such as "feels+looks".
     If it "sees" or "looks", it also needs the eyes of `sight`, a `Sight` from `mujoco_sight.py`.
+    With "real" `motors`, they get weaker the faster they turn, as those of the maker do. With "ideal" ones, they do all that the controller asks for.
     If it is not `solid`, its limbs go through each other. If it is `careless`, its controller does not know that they are solid.
     """
     rng = np.random.default_rng(3)
@@ -188,7 +203,8 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, n
             answer = control.ask(saw[max(len(saw) - 1 - late, 0)])
             if sight:
                 sight.check(k, answer, touching > 0, np.array([data.xpos[link] + data.xmat[link].reshape(3, 3) @ spot for link, spot in zip(links, spots)]))
-        data.qfrc_applied[robot.order[6:]] = answer[:n]
+        gives = does(control.motors, answer[:n], data.qvel[robot.order[6:]]) if motors == "real" else answer[:n]
+        data.qfrc_applied[robot.order[6:]] = gives
         data.xfrc_applied[robot.body(-1), :3] = sum(np.array(force) * (start <= time < start + length) for start, length, force in shoves)
         if sink > 0:
             # The deeper, the harder. In N for each column.
@@ -208,7 +224,7 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, n
                     pushes[i_foot] += contact.frame.reshape(3, 3).T @ force[:3] * (1 if contact.geom[1] == feet[i_foot] else -1)
             # Nobody can tell which corner of a sole touches the ground.
             touching = np.array([sum(pushes[i, 2] for i in range(f) if links[i] == link) > 1.0 for link in links])
-            rows.append(np.r_[seen, answer[: n + 3 * f + 1], pushes.ravel(), places.ravel(), answer[n + 3 * f + 1 : n + 3 * f + 11]])
+            rows.append(np.r_[seen, answer[: n + 3 * f + 1], pushes.ravel(), places.ravel(), answer[n + 3 * f + 1 : n + 3 * f + 11], gives])
         if data.qpos[2] - height(data.qpos[0], slope, stairs, edge) < 0.3 * control.start[2]:
             break
     control.program.stdin.close()
@@ -228,9 +244,12 @@ HARD_SHOVES = [(1.0, 0.1, (0, 150, 0)), (5.0, 0.1, (-150, 0, 0)), (9.5, 0.1, (11
 
 
 def survives(job):
+    """Whether it does, and how often a motor could not do what it should, of all steps and all motors."""
     what, moment, force, more = job
-    run = simulate(0.4 if what == "walk" else 0.3, 0.6, what, [(moment, 0.1, force)], moment + 2.5, **more)
-    return run[-1, 0] > moment + 2.4 and run[-1, 3] > 0.8 * run[0, 3]
+    run = simulate(0.4 if what == "walk" else 0.3, 0.6, what, [(moment, 0.1, force)], moment + 2.5, motors=MOTORS, **more)
+    n = 29 if what == "walk" else 12
+    asked, gave = run[:, 14 + 2 * n : 14 + 3 * n], run[:, -n:]
+    return run[-1, 0] > moment + 2.4 and run[-1, 3] > 0.8 * run[0, 3], np.mean(np.abs(asked - gave) > 1e-6)
 
 
 def table(which=""):
@@ -239,12 +258,13 @@ def table(which=""):
     from multiprocessing import Pool
     ways, more_ways = [(1, 0), (-1, 0), (0, 1), (0, -1), (0.7071, 0.7071)], [(np.cos(a), np.sin(a)) for a in 0.3 + np.arange(6) * np.pi / 3]
     alone = dict(alone=True)
-    robots = dict(trot=("four legs", (1.0, 1.1, 1.2), (4.0, 4.05, 4.1), np.linspace(1, 11.5, 10)), walk=("humanoid", (1.0, 1.1, 1.2), (5.0, 5.1, 5.2), np.linspace(1, 14.5, 10)))
+    robots = dict(trot=("four legs", (1.0, 1.1, 1.2), (4.0, 4.05, 4.1), np.linspace(1, 11.5, 10)), go2=("go2", (1.0, 1.1, 1.2), (4.0, 4.05, 4.1), np.linspace(1, 11.5, 10)), walk=("humanoid", (1.0, 1.1, 1.2), (5.0, 5.1, 5.2), np.linspace(1, 14.5, 10)))
     with Pool() as pool:
         def count(name, what, forces, moments, ways, how):
             for force in forces if name.startswith(which) else ():
                 jobs = [(what, moment, (force * x, force * y, 0), dict(how, seed=10 * i + j)) for i, moment in enumerate(moments) for j, (x, y) in enumerate(ways)]
-                print(f"{name}: {force} N: {sum(pool.map(survives, jobs))} of {len(jobs)}", flush=True)
+                fine, weak = np.transpose(pool.map(survives, jobs))
+                print(f"{name}: {force} N: {int(sum(fine))} of {len(jobs)}" + (f", and a motor was too weak {100 * np.mean(weak):.1f} % of the time" if MOTORS == "real" else ""), flush=True)
 
         count("four legs, stands and may not step", "stand", (90, 120, 150), (6.8, 6.9, 7.0), ways, {})
         for what, (name, stands, walks, moments) in robots.items():
@@ -262,7 +282,7 @@ def stays_up(job):
     if "looks" in alone or "sees" in alone:
         from mujoco_sight import Sight
         more["sight"] = Sight(seed=more["seed"], foot=0.1 if what == "walk" else 0.06)
-    run = simulate(believed, more.pop("friction"), what, [], seconds, alone=alone, **more)
+    run = simulate(believed, more.pop("friction"), what, [], seconds, alone=alone, motors=MOTORS, **more)
     return run[-1, 0] > seconds - 0.1 and run[-1, 3] - height(run[-1, 1], more.get("slope", 0), more.get("stairs"), more.get("edge", EDGE)) > 0.8 * run[0, 3]
 
 
@@ -286,7 +306,7 @@ def record(answers, name, run, parts):
     """Every 40 ms. The controller works in `f32`, so more digits would not mean anything."""
     for part in parts:
         # Those of the robot with four legs, or of the humanoid.
-        columns = dict(time=(0, 1), pose=(1, 8), moving=(37, 40), feet=(150, 174), thinks=(174, 184))[part] if name == "walk" else dict(time=(0, 1), seen=(1, 38), torques=(38, 50), wanted=(50, 62), pushes=(63, 75), feet=(75, 87), pose=(1, 8), moving=(20, 23), thinks=(87, 97))[part]
+        columns = dict(time=(0, 1), pose=(1, 8), moving=(37, 40), feet=(150, 174), thinks=(174, 184))[part] if name == "walk" else dict(time=(0, 1), seen=(1, 38), torques=(38, 50), wanted=(50, 62), pushes=(63, 75), feet=(75, 87), pose=(1, 8), moving=(20, 23), thinks=(87, 97), turning=(26, 38), gives=(97, 109))[part]
         answers[f"{name}.{part}"] = [float(f"{x:.7g}") for x in np.ravel(run[::20, slice(*columns)])]
 
 
@@ -315,6 +335,17 @@ if __name__ == "__main__":
     run = simulate(0.3, 0.6, "trot", HARD_SHOVES, 13.5, **ALONE)
     print(f"trot, alone: {'fine' if run[-1, 0] > 13.4 else 'fell'} after {run[-1, 0]:.1f} s")
     record(answers, "alone", run, ("time", "pose", "moving", "thinks"))
+    answers.save(tolerance=1e-3)
+
+    # The Unitree Go2.
+    answers = Answers("go2", __file__)
+    answers.file = ROOT / "examples/ua-legs/tests/reference/go2.txt"
+    run = simulate(0.3, 0.6, "go2", [], 13.5, motors="real")
+    print(f"go2: {'fine' if run[-1, 0] > 13.4 else 'fell'} after {run[-1, 0]:.1f} s")
+    record(answers, "strolls", run, ("time", "seen", "torques"))
+    run = simulate(0.3, 0.6, "go2", HARD_SHOVES, 13.5, motors="real", **ALONE)
+    print(f"go2, alone: {'fine' if run[-1, 0] > 13.4 else 'fell'} after {run[-1, 0]:.1f} s")
+    record(answers, "alone", run, ("time", "pose", "moving", "thinks", "turning", "torques", "gives"))
     answers.save(tolerance=1e-3)
 
     # The Unitree G1.

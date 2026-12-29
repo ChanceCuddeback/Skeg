@@ -10,8 +10,8 @@ use skeg::{
 };
 use skeg_body::{
     Aim, Base, Effort, Feel, Floating, Foot, Found, Gait, Guess, HeightMap, Inertial, Joint, Limb,
-    Limbs, Link, Look, Pose, Posture, Pull, Reach, Sense, Sought, State, Touch, Walk, Weights,
-    Whole, WholeBody, Wish,
+    Limbs, Link, Look, Motor, Pose, Posture, Pull, Reach, Sense, Sought, State, Touch, Walk,
+    Weights, Whole, WholeBody, Wish,
 };
 
 pub use crate::g1_links::PARTS;
@@ -19,6 +19,7 @@ use crate::{
     eye::{Eye, Map},
     g1_links::{LIMBS, PAIRS, PELVIS, ROTOR},
     jump::Jump,
+    motors,
 };
 
 /// 6 for each leg, 3 for the waist and 7 for each arm.
@@ -29,6 +30,27 @@ pub const CORNERS: usize = 8;
 const CIRCLE: f64 = core::f64::consts::TAU / 3.0;
 /// How far the middle of a hand is from the last joint of its arm, in m.
 const HAND: f64 = 0.03;
+/// The motors that it really has. Its controller does not know that they get weaker if they turn fast.
+///
+/// Which joint has which one is from `UNITREE_G1_29DOF_MIMIC_CFG` in `unitree.py`, next to the file in [`motors`](mod@crate::motors). The ankles and the waist, but for its yaw, have two small ones for each joint.
+pub fn motors() -> [Motor<f64>; JOINTS] {
+    PARTS.map(|part| {
+        let name = part.name;
+        let is = |ends: &[&str]| ends.iter().any(|end| name.ends_with(end));
+        if is(&["hip roll", "knee"]) {
+            motors::n7520_22()
+        } else if is(&["hip pitch", "hip yaw", "waist yaw"]) {
+            motors::n7520_14()
+        } else if is(&["wrist pitch", "wrist yaw"]) {
+            motors::w4010()
+        } else if is(&["ankle pitch", "ankle roll", "waist roll", "waist pitch"]) {
+            motors::n5020().together(2.0)
+        } else {
+            motors::n5020()
+        }
+    })
+}
+
 /// Where the gyroscope and the accelerometer are in its pelvis, in m.
 pub const SENSOR: [f64; 3] = [0.04525, 0.0, -0.08339];
 
