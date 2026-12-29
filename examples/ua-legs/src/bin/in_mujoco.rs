@@ -150,6 +150,7 @@ impl<const N: usize, const F: usize> Machine<N, F> {
         if ground.watch.is_some() {
             self.describe_eyes();
         }
+        let robot = self.robot.cast::<f32>();
         let mut last = None;
         let (mut torques, mut planned) = (SVector::zeros(), [true; F]);
         let (mut last_effort, mut pushes) = (None, [Vector3::zeros(); F]);
@@ -232,6 +233,11 @@ impl<const N: usize, const F: usize> Machine<N, F> {
                     .step(x[0], &state, &touching)
                     .context("it is nowhere")?;
             }
+            ground.stands = core::array::from_fn(|f| {
+                let Foot { link, at, .. } = self.feet[f];
+                let point = robot.point(&state, link, &at.cast());
+                touching[f].then(|| point.xy())
+            });
             let aim = aim(x[0], state, touching, &ground, time).context("it makes no sense")?;
             let effort = effort(&state, &aim, friction).context("a state that makes no sense")?;
             last_effort = Some(effort);
@@ -288,17 +294,31 @@ struct Ground<const N: usize, const F: usize> {
     /// Whether it walks by the map of the one who watches.
     looks: bool,
     feel: Option<Feel<f32, N, F>>,
+    /// Where its standing feet are.
+    stands: [Option<Vector2<f32>>; F],
 }
+
+/// What is closer than that to a point of a foot is below that foot, in m.
+const BELOW: f32 = 0.05;
 
 impl<const N: usize, const F: usize> Terrain<f32> for Ground<N, F> {
     fn spot(&self, place: &Vector2<f32>) -> Option<Spot<f32>> {
         if let Some(slope) = &self.told {
             return slope.spot(place);
         }
-        // Eyes see what comes, and feet know what is below them if no eye saw that.
-        let seen = self.watch.as_ref().filter(|_| self.looks);
-        seen.and_then(|watch| watch.spot(place))
-            .or_else(|| self.feel.as_ref()?.spot(place))
+        let seen = || self.watch.as_ref().filter(|_| self.looks)?.spot(place);
+        let felt = || self.feel.as_ref()?.spot(place);
+        // Feet know best what is below them, and eyes what comes.
+        let is_below = self
+            .stands
+            .iter()
+            .flatten()
+            .any(|foot| (foot - place).norm() < BELOW);
+        if is_below {
+            felt().or_else(seen)
+        } else {
+            seen().or_else(felt)
+        }
     }
 
     fn safe(&self, place: &Vector2<f32>, within: f32) -> Option<Vector2<f32>> {
@@ -379,6 +399,7 @@ fn main() -> anyhow::Result<()> {
                 watch: watches.then(|| robot.watch(g1::map(), !has("sees-only"))),
                 looks: has("looks"),
                 feel: feels.then(|| g1::feel(friction)),
+                stands: [None; _],
             },
             walks(planning(g1::walk(), has("plans")), g1::stroll),
             |state, aim, friction| {
@@ -412,6 +433,7 @@ fn main() -> anyhow::Result<()> {
         watch: watches.then(|| robot.watch(four_legs::map(), !has("sees-only"))),
         looks: has("looks"),
         feel: feels.then(|| four_legs::feel(friction)),
+        stands: [None; _],
     };
     if what == "trot" {
         robot.run(
