@@ -278,7 +278,7 @@ def terrain(which="", believed=0.4, count=8):
     with Pool() as pool:
         for what, name in (("trot", "four legs"), ("walk", "humanoid")):
             for ground, more in grounds.items() if name.startswith(which) else ():
-                jobs = [(what, believed, 7.0 if "sink" in more else 18.0, dict(dict(friction=0.6, seed=seed), **more)) for seed in range(count)]
+                jobs = [(what, believed, 7.0 if "sink" in more else 18.0, dict(dict(friction=0.6, seed=seed), **more)) for seed in range(100, 100 + count)]
                 print(f"{name}, assumes {believed}, {ground}: {sum(pool.map(stays_up, jobs, chunksize=1))} of {count}", flush=True)
 
 

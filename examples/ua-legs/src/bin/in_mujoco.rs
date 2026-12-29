@@ -300,6 +300,11 @@ impl<const N: usize, const F: usize> Terrain<f32> for Ground<N, F> {
         seen.and_then(|watch| watch.spot(place))
             .or_else(|| self.feel.as_ref()?.spot(place))
     }
+
+    fn safe(&self, place: &Vector2<f32>, within: f32) -> Option<Vector2<f32>> {
+        let seen = self.watch.as_ref().filter(|_| self.looks);
+        seen?.safe(place, within)
+    }
 }
 
 /// Walks where somebody wants it to go.

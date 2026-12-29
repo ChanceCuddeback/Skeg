@@ -677,7 +677,7 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
         let now = now(&memory, left);
         let support = middle(&places, |f| carries(&memory, f));
         if let (Some(since), Some(Landing { goals, .. })) = (memory.since, landing) {
-            // If somebody knows a better place close to a goal, all points of that foot should move there together, and that belongs here. The heights come after that.
+            // It does not ask for `Terrain::safe` places here. A foot that moves to the next stair at the last moment brings the robot out of balance, so the choice belongs into the plan.
             let off = offset(ground, &places, |f| carries(&memory, f));
             let height = |place: &Vector3<S>| Some(ground.spot(&place.xy())?.height + off);
             let goals = self.laid(&goals, ground, height);
