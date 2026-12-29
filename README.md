@@ -28,6 +28,7 @@ small interface, `Controller`.
 | [`ROADMAP.md`](ROADMAP.md) | what comes next, and how we will know that it works |
 | [`docs/SKEG.md`](docs/SKEG.md) | the decisions so far, with measurements |
 | [`docs/MULTIBODY.md`](docs/MULTIBODY.md) | robots with many joints: what is done and what is planned |
+| [`docs/FOOTHOLDS.md`](docs/FOOTHOLDS.md) | where to step on stairs, gaps and stones: six planners compared |
 
 ## Why Skeg
 
@@ -195,7 +196,7 @@ package. (The package names have a historical prefix. The [roadmap](ROADMAP.md) 
 | Regions of attraction, planning with feedback | `ua-lyapunov`, `ua-feedback-planning` |
 | Robust, adaptive and learned control | `ua-robust`, `ua-policy-search`, `ch10-data-driven-control` |
 | Arms (a UR5e) | `ua-arm` |
-| Legs, and a humanoid | `ua-legs` |
+| Legs: a made-up robot, a Go2, and a humanoid | `ua-legs` |
 | Dynamic programming | `ua-dp`, `sb03-mdp`, `sb04-dp` |
 | Reinforcement learning | `ch11-rl`, `sb01-tic-tac-toe`, `sb02-bandits`, `sb05-monte-carlo`, `sb06-td`, `sb07-n-step`, `sb08-planning`, `sb09-prediction`, `sb10-control`, `sb11-off-policy`, `sb12-traces`, `sb13-policy-gradient`, `sb14-conditioning` |
 | Finding models in data | `ch07-dynamics`, `ch09-balanced` (also makes models smaller) |

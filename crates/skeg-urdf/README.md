@@ -96,7 +96,7 @@ Real ones, to test with. Shapes are left out. The start of each file says where 
 | `solo12` | four legs, small and open, of the Open Dynamic Robot Initiative | 12 | BSD-3-Clause |
 
 In [`tests/legs.rs`](https://github.com/ChanceCuddeback/Skeg/blob/main/crates/skeg-urdf/tests/legs.rs), each one is thrown into the air while its motors push. Its center of mass falls like a stone, and its
-angular momentum stays the same. None of them walks here.
+angular momentum stays the same. None of them walks here, but in `examples/ua-legs`, the Go2 stands and trots.
 
 ## Systems from textbooks
 

@@ -157,14 +157,16 @@ it to keep going. For that, you give it a `Gait`: which feet step together, how 
 groups are. So the same code trots, paces, lifts one leg at a time, and walks on two legs, all with the speed that you ask for. Before it takes the first step, it shifts its weight if it has to.
 If it falls so fast that a step would get too long, it takes it earlier.
 
-In `examples/ua-legs`, it steers two robots in `MuJoCo`: a made-up one with four legs and 12 kg (`trot`), and the G1 of Unitree, a humanoid with 29 joints and 33 kg (`humanoid`). Somebody
-shoves them for 0.1 s. 120 N make the first one 1 m/s faster, and 330 N the second one. How many of 15 shoves they survive, in several directions and at several moments:
+In `examples/ua-legs`, it steers three robots in `MuJoCo`: a made-up one with four legs and 12 kg (`trot`), and two of Unitree, the Go2 with four legs and 16 kg (`tests/go2.rs`), and the G1, a humanoid with 29 joints and 33 kg
+(`humanoid`). Somebody shoves them for 0.1 s. 120 N make the first one 1 m/s faster, 160 N the second one, and 330 N the third one. How many of 15 shoves they survive, in several directions and at several moments:
 
 | | 90 N | 120 N | 150 N | 180 N | 210 N | 240 N | 270 N |
 |---|---|---|---|---|---|---|---|
 | four legs, stands, and may not step | 15 | 6 | 0 | | | | |
 | four legs, stands, and `Walk` may step | | | 15 | 15 | 14 | 15 | 6 |
 | four legs, trots | | | 15 | 15 | 15 | 14 | 7 |
+| Go2, stands | | | 15 | 15 | 15 | 15 | 14 |
+| Go2, trots | | | 15 | 15 | 15 | 14 | 13 |
 | humanoid, stands | | | 15 | 15 | 15 | 15 | 15 |
 | humanoid, walks | | | 15 | 15 | 15 | 15 | 15 |
 
@@ -174,47 +176,53 @@ And of 60, with a delay of 2 ms, 2 kg that they do not know about, and plates of
 |---|---|---|---|---|
 | four legs, somebody tells it its state, with noise | 60 | 60 | 60 | 59 |
 | four legs, only its own sensors | 60 | 60 | 60 | 60 |
+| Go2, somebody tells it its state, with noise | 60 | 60 | 60 | 60 |
+| Go2, only its own sensors | 60 | 60 | 60 | 60 |
 | humanoid, somebody tells it its state, with noise | 60 | 59 | 59 | 60 |
 | humanoid, only its own sensors | 60 | 60 | 58 | 58 |
 | four legs, also without switches in its feet | 59 | 60 | 57 | 54 |
+| Go2, also without switches in its feet | 60 | 60 | 60 | 57 |
 | humanoid, also without switches in its feet | 27 | 28 | 25 | 25 |
 
 Arms and legs are solid there. Those of the humanoid have their published shapes, and `Limbs` keeps them apart.
 
+The Go2 comes from its maker's URDF file, through [`skeg-urdf`](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg-urdf). It trots with the numbers of the made-up robot, and none of them was tuned for it. Its motors get
+weaker the faster they turn, as the real ones do (`Motor`). The others have ideal ones in these tables. With real ones (`--motors real`), the humanoid survives about as many of them, and the made-up robot only fewer of the
+hardest ones, see [what came of it](https://github.com/ChanceCuddeback/Skeg/blob/main/docs/plans/2026-12-28-real-motors.md#what-step-1-came-to).
+
 ### Slopes, ice and snow
 
 Without help, `Walk` expects level and firm ground, and `WholeBody` believes the friction that you tell it. `Feel` and `HeightMap` tell them more. How often robots are still up after they walked ahead, to the side
-and round a curve with their own sensors only, of 8 (`python py/mujoco_legs.py --terrain`, with `--how feels` and `--how feels+looks`). In snow, they walk for 4 s. All of them assume a friction of 0.4 at first:
+and round a curve with their own sensors only, of 8 (`python py/mujoco_legs.py --terrain`, with `--how feels`, `--how feels+looks` and `--how feels+looks+exact`). In snow, they walk for 4 s. All of them assume a friction of 0.4 at first:
 
-| | humanoid | with `Feel` | with `Feel` and eyes | four legs | with `Feel` and eyes |
-|---|---|---|---|---|---|
-| level | 8 | 8 | 8 | 8 | 8 |
-| 5° up | 8 | 8 | 8 | 8 | 8 |
-| 5° down | 8 | 8 | 8 | 8 | 8 |
-| 8° up | 0 | 8 | 7 | 8 | 8 |
-| 8° down | 7 | 8 | 7 | 8 | 8 |
-| 10° up | 0 | 8 | 7 | 8 | 8 |
-| 10° down | 0 | 8 | 7 | 8 | 8 |
-| 15° up | 0 | 5 | 4 | 6 | 8 |
-| 15° down | 0 | 2 | 0 | 0 | 1 |
-| stairs of 5 cm, up | 1 | 4 | 1 | 4 | 2 |
-| stairs of 5 cm, down | 1 | 1 | 5 | 7 | 7 |
-| stairs of 10 cm, up | 0 | 0 | 0 | 6 | 5 |
-| stairs of 10 cm, down | 0 | 0 | 0 | 0 | 0 |
-| friction of 0.3 | 8 | 8 | 7 | 8 | 8 |
-| friction of 0.2 | 0 | 8 | 7 | 6 | 8 |
-| friction of 0.15 | 0 | 8 | 7 | 1 | 8 |
-| friction of 0.1 | 0 | 5 | 6 | 1 | 8 |
-| snow, 1 cm | 7 | 6 | 7 | 8 | 8 |
-| snow, 2 cm | 2 | 1 | 3 | 8 | 8 |
-| snow, 3 cm | 0 | 2 | 0 | 8 | 8 |
-| snow, 4 cm | 0 | 1 | 0 | 8 | 8 |
-| packed snow (friction of 0.2, 1 cm) | 7 | 8 | 7 | 8 | 8 |
-| **all, of 176** | 57 | 115 | 106 | 135 | 151 |
+| | humanoid | with `Feel` | with `Feel` and eyes | and with a planner | four legs | with `Feel` and eyes |
+|---|---|---|---|---|---|---|
+| level | 8 | 8 | 8 | 8 | 8 | 8 |
+| 5° up | 8 | 8 | 8 | 8 | 8 | 8 |
+| 5° down | 8 | 8 | 8 | 8 | 8 | 8 |
+| 8° up | 0 | 8 | 7 | 8 | 8 | 8 |
+| 8° down | 7 | 8 | 7 | 8 | 8 | 8 |
+| 10° up | 0 | 8 | 7 | 8 | 8 | 8 |
+| 10° down | 0 | 8 | 7 | 8 | 8 | 8 |
+| 15° up | 0 | 5 | 4 | 6 | 6 | 8 |
+| 15° down | 0 | 2 | 0 | 7 | 0 | 1 |
+| stairs of 5 cm, up | 1 | 4 | 1 | 3 | 4 | 2 |
+| stairs of 5 cm, down | 1 | 1 | 5 | 5 | 7 | 7 |
+| stairs of 10 cm, up | 0 | 0 | 0 | 0 | 6 | 5 |
+| stairs of 10 cm, down | 0 | 0 | 0 | 0 | 0 | 0 |
+| friction of 0.3 | 8 | 8 | 7 | 8 | 8 | 8 |
+| friction of 0.2 | 0 | 8 | 7 | 8 | 6 | 8 |
+| friction of 0.15 | 0 | 8 | 7 | 8 | 1 | 8 |
+| friction of 0.1 | 0 | 5 | 6 | 7 | 1 | 8 |
+| snow, 1 cm | 7 | 6 | 7 | 6 | 8 | 8 |
+| snow, 2 cm | 2 | 1 | 3 | 0 | 8 | 8 |
+| snow, 3 cm | 0 | 2 | 0 | 0 | 8 | 8 |
+| snow, 4 cm | 0 | 1 | 0 | 0 | 8 | 8 |
+| packed snow (friction of 0.2, 1 cm) | 7 | 8 | 7 | 8 | 8 | 8 |
+| **all, of 176** | 57 | 115 | 106 | 122 | 135 | 151 |
 
-- **Begin with `Feel`.** For the humanoid, it does the most, and eyes on top of that only help on low stairs that go down. On ice and slopes, they make it slightly worse.
-- **Loose snow and stairs are not solved.** The humanoid stumbles in snow of 2 cm and more, and on stairs its feet land on edges. Moving each foot to the closest safe place at the last moment did not help. That has to
-  be part of the plan.
+- **Begin with `Feel`.** For the humanoid, it does the most. Eyes on top of that only help with a planner that [chooses where to step](../../docs/FOOTHOLDS.md): then, it is better on steep slopes and low stairs, but worse in snow.
+- **Loose snow and stairs of 10 cm are not solved.** The humanoid stumbles in snow of 2 cm and more. On stairs of 10 cm, it gets up a few steps with a planner, but falls before it has gone sideways and round the curve.
 - **It costs a bit on rough ground.** With plates of 2 cm, a load that it does not know, a delay, and shoves of 150 and 210 N, the humanoid survives 36 of 36 without, 34 with `Feel`, and 32 with eyes, too.
 
 Snow is a simple model there: columns of 5 cm that go down if something presses on them, and stay there. The number says how deep with 32 kPa, as below a humanoid on one foot. Nobody compared it
@@ -252,6 +260,11 @@ It helps the humanoid a bit after very hard shoves, because later steps make up 
 | four legs, `MuJoCo`, 240 and 270 N, of 30 | 20 | 20 |
 
 Limits for friction in the plan did not help, so there are none.
+
+### Stairs, gaps and stones
+
+`Walk::step_by` asks a `Planner` where to step, so that each foot lands on one flat piece of ground. The planner also chooses how long the step takes, and how to push with flat feet meanwhile. `Pieces` finds those
+pieces in a `HeightMap`. There are six planners to choose from, and `Exact` is the one to begin with. It is for humanoids so far, because four legs do better without a planner on their way down: [how they compare, what works, and what does not](../../docs/FOOTHOLDS.md).
 
 ### Feeling slopes, ice and snow
 
@@ -333,6 +346,8 @@ From the maker, or from a URDF file. [`skeg-urdf`](https://github.com/ChanceCudd
 copy them by hand: if each joint there has the axis `0 0 1`, the numbers mean the same here. `Tree::new` refuses what cannot be, such as an inertia that
 no body has.
 
+How strong a motor is depends on how fast it turns. `Motor` says how much, from four numbers that some makers publish. The controllers do not use it yet, but simulations can.
+
 Look out for `Link::rotor`, the inertia of the motor behind its gears. Makers seldom publish it, and for a light wrist it is most of what there is.
 
 ## How long it takes
@@ -375,7 +390,7 @@ The longer times are for a program with both robots, because the compiler then s
 - **No friction.** It is in the joints of every real robot, and often the largest error.
 - **`Follow` knows no limits** of positions, speeds or torques. For those, there is `skeg::safety`. `WholeBody` knows positions and torques.
 - **It cannot run or climb.** `Walk` always has some feet on the ground, and it expects that this is about level and firm, unless a `Terrain` says something else. Without one,
-  plates of 2 cm and slopes of 5° are fine, but the humanoid falls on 10°. In loose snow, it falls anyway. It does not look for good places to step on, so it falls on stairs of 10 cm.
+  plates of 2 cm and slopes of 5° are fine, but the humanoid falls on 10°. In loose snow, it falls anyway. On stairs, use `Walk::step_by` with a planner.
 - **`Walk` keeps still what does not walk.** Arms help with the balance, but only because `WholeBody` finds that this is best at the moment. Nothing plans ahead with them.
 - **`Feel` does not see ice before it steps on it.** While a robot stands still, its feet do not push sideways, so they feel nothing. It needs to know the pushes to about 2 % of the load. In the simulation,
   `Touch` does. With gears that rub, it may not, and then force sensors in the feet are better.

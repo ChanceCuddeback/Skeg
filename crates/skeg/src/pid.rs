@@ -24,6 +24,10 @@
 //!   kick the actuator.
 //! - **New gains while it runs.** The output does not jump because of the integral, see
 //!   [`Pid::set_gains`].
+//! - **Somebody else in charge.** A person, or another controller, can take over for a while. Say so with [`Pid::follow`], and it goes on
+//!   from their last command without a jump. (This is known as bumpless transfer, or tracking.)
+//! - **What is known in advance,** such as the force that holds a weight. With [`Pid::set_feedforward`], it does not have to
+//!   find that out from errors.
 //! - **Uneven sampling.** It uses the real time between readings.
 //! - **Readings that make no sense.** They give no output, and do no harm later.
 
@@ -81,6 +85,7 @@ pub struct Pid<T> {
     low: T,
     high: T,
     smoothing: T,
+    feedforward: T,
     state: PidState<T>,
 }
 
@@ -111,6 +116,7 @@ impl<T: FloatCore> Pid<T> {
             low,
             high,
             smoothing: T::zero(),
+            feedforward: T::zero(),
             state: PidState {
                 format: Format,
                 integral: T::zero(),
@@ -186,6 +192,79 @@ impl<T: FloatCore> Pid<T> {
         &self.gains
     }
 
+    /// The part of the output that is known in advance, from now on: what it takes to hold the target if nothing disturbs it. The rest
+    /// is up to the controller. 0 unless you change it.
+    ///
+    /// It counts towards the limits. If it is not finite, there is no output. A new one makes the output jump by the difference, which is the
+    /// point of it. It is a setting like the gains, so it is not part of the [state](Controller::state).
+    pub const fn set_feedforward(&mut self, output: T) {
+        self.feedforward = output;
+    }
+
+    /// Follows somebody else who is in charge, such as a person who steers by hand. Call it instead of [`step`](Controller::step) for as long as that
+    /// lasts, with what was really applied. The next `step` goes on from there: with the same reading, it gives the same output, plus
+    /// what the integral adds for the present error.
+    ///
+    /// If something behind the controller changes its output, call it after `step`, with the same reading and 0 seconds. Do that only while the two differ
+    /// by more than noise, because it takes over all of the difference at once.
+    ///
+    /// It remembers a command beyond its limits as if it were at the limit. Without an integral gain, it cannot go on from anywhere else than
+    /// where the error puts it, so its output does jump then.
+    ///
+    /// `false` if something makes no sense, such as NaN. Then nothing is remembered.
+    ///
+    /// ```
+    /// use skeg::{Controller, Elapsed, pid::{Gains, Pid, Tracking}};
+    ///
+    /// let gains = Gains { proportional: 8.0_f32, integral: 0.5, derivative: 0.0 };
+    /// let mut heater = Pid::new(gains, 0.0, 100.0);
+    /// // Somebody has set it to 70 % by hand.
+    /// let reading = Tracking { target: 60.0, measured: 57.5 };
+    /// assert!(heater.follow(&reading, 70.0, Elapsed::START));
+    /// // Now it is in charge again. A second later, it is still too cold.
+    /// assert_eq!(heater.step(&reading, Elapsed::seconds(1.0)), Some(71.25));
+    /// ```
+    #[must_use = "it tells whether the numbers made sense"]
+    pub fn follow(&mut self, input: &Tracking<T>, applied: T, time: Elapsed<T>) -> bool {
+        let Some((others, derivative)) = self.without_integral(input, time) else {
+            return false;
+        };
+        let integral = if self.gains.integral == T::zero() {
+            self.state.integral
+        } else {
+            applied.max(self.low).min(self.high) - others
+        };
+        if !(applied.is_finite() && integral.is_finite()) {
+            return false;
+        }
+        self.state = PidState {
+            format: Format,
+            integral,
+            derivative,
+            last: Some(input.measured),
+        };
+        true
+    }
+
+    /// All parts of the output but the integral, and the derivative's part of them. `None` if something makes no sense.
+    fn without_integral(&self, input: &Tracking<T>, time: Elapsed<T>) -> Option<(T, T)> {
+        let Tracking { target, measured } = *input;
+        if !(target.is_finite() && measured.is_finite() && time.is_valid()) {
+            return None;
+        }
+        let dt = time.since_last;
+        let mut derivative = self.state.derivative;
+        if let Some(last) = self.state.last
+            && dt > T::zero()
+        {
+            // An implicit step, which is stable however long `dt` is.
+            let change = self.gains.derivative * (last - measured);
+            derivative = (derivative * self.smoothing + change) / (self.smoothing + dt);
+        }
+        let others = self.feedforward + self.gains.proportional * (target - measured) + derivative;
+        (others.is_finite() && derivative.is_finite()).then_some((others, derivative))
+    }
+
     /// Forgets everything, as after switching it on.
     pub fn reset(&mut self) {
         self.state = PidState {
@@ -204,24 +283,8 @@ impl<T: FloatCore> Controller for Pid<T> {
     type State = PidState<T>;
 
     fn step(&mut self, input: &Tracking<T>, time: Elapsed<T>) -> Option<T> {
-        let Tracking { target, measured } = *input;
-        if !(target.is_finite() && measured.is_finite() && time.is_valid()) {
-            return None;
-        }
-        let dt = time.since_last;
-        let error = target - measured;
-
-        let mut derivative = self.state.derivative;
-        if let Some(last) = self.state.last
-            && dt > T::zero()
-        {
-            // An implicit step, which is stable however long `dt` is.
-            let change = self.gains.derivative * (last - measured);
-            derivative = (derivative * self.smoothing + change) / (self.smoothing + dt);
-        }
-
-        let growth = self.gains.integral * error * dt;
-        let others = self.gains.proportional * error + derivative;
+        let (others, derivative) = self.without_integral(input, time)?;
+        let growth = self.gains.integral * (input.target - input.measured) * time.since_last;
         let wanted = others + self.state.integral + growth;
         // It may always shrink, but it must not push further into a limit.
         let stuck =
@@ -237,14 +300,14 @@ impl<T: FloatCore> Controller for Pid<T> {
             (last + growth).max(self.low.min(last))
         };
         let output = (others + integral).max(self.low).min(self.high);
-        if !(output.is_finite() && integral.is_finite() && derivative.is_finite()) {
+        if !(output.is_finite() && integral.is_finite()) {
             return None;
         }
         self.state = PidState {
             format: Format,
             integral,
             derivative,
-            last: Some(measured),
+            last: Some(input.measured),
         };
         Some(output)
     }
