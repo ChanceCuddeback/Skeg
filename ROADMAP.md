@@ -28,6 +28,7 @@ Version 0.1.1. Done:
   allocation, tables, regions and funnels, tuning by trial, extremum seeking, and design for sampled systems.
 - **`skeg-body` and `skeg-ur`:** arms, robots with a free base, whole-body control, steps, and an estimate from a
   robot's own sensors. In MuJoCo, a robot with four legs and a humanoid walk with it. A UR5e has its numbers.
+- **`skeg-urdf`:** reads other robots from URDF files, and writes them as Rust code for a chip.
 - **`skeg-lab`:** the toolbox, and a comparison of `skeg` with it in
   [`tests/chip.rs`](crates/skeg-lab/tests/chip.rs).
 - **CI:** tests, lints and docs, and builds for Cortex-M0, Cortex-M4F, Cortex-M33 and RISC-V.

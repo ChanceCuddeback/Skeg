@@ -30,6 +30,7 @@ impl Answers {
 }
 
 /// The largest number, no matter which sign, and infinity if one of them is not a number. `amax` and `f64::max` would pass over that.
+#[allow(dead_code, reason = "not all tests need it")]
 pub trait Largest {
     fn largest(&self) -> f64;
 }

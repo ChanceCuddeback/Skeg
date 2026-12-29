@@ -14,6 +14,7 @@ on a small chip without being written again.
 | `skeg` | runs: controllers, estimators, filters | `nalgebra`, fixed sizes, `f32`, no heap |
 | `skeg-body` | knows how robots with joints move, for the controllers in `skeg` | as `skeg` |
 | `skeg-ur` | turns that into what one maker's arms expect | as `skeg` |
+| `skeg-urdf` | reads robots from URDF files for `skeg-body` | a computer |
 | Surf | moves data: sensors, timestamps, waves, recording, shutdown | Embassy |
 
 Models of real things and code for their sensors belong into none of them. They start in the demo, the board
