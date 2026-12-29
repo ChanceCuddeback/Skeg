@@ -43,8 +43,10 @@ use crate::System;
 /// Why there is no regulator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum LqrError {
-    /// `R` or `Q` cannot be a cost.
-    #[error("Q must be symmetric, and R symmetric and positive")]
+    /// `R` or `Q` cannot be a cost, or the whole cost is negative for some state and input.
+    #[error(
+        "Q must be symmetric, R symmetric and positive, and the whole cost not negative for any state and input"
+    )]
     Cost,
     /// No gain makes the system settle, or the cost does not notice that it does not settle.
     #[error(
@@ -86,7 +88,7 @@ pub fn lqr<const N: usize, const M: usize>(
 /// [`lqr`] with a cost for state and input together: `∫ xᵀQx + uᵀRu + 2 xᵀNu dt`.
 ///
 /// Such a cost comes from a cost on accelerations, or from [`sample`]. The whole cost must not be negative
-/// for any state and input.
+/// for any state and input, or it is refused. It may be 0 for some.
 ///
 /// # Errors
 ///
@@ -727,6 +729,9 @@ fn discrete(
 }
 
 /// The same problem without `N`: for the input `u + R⁻¹Nᵀx`. Also the factor of `R`.
+///
+/// With the best input for this one step, the cost of a state is that of `Q − N R⁻¹ Nᵀ`. So the whole cost is
+/// negative for some state and input exactly if that is negative in some direction.
 fn without_cross(
     a: &DMatrix<f64>,
     b: &DMatrix<f64>,
@@ -742,15 +747,28 @@ fn without_cross(
     }
     let factor = cholesky(r)?;
     let shift = factor.solve(&n.transpose());
-    Ok((
-        factor,
-        a - b * &shift,
-        symmetric(&(symmetric(q) - n * &shift)),
-    ))
+    let left = symmetric(&(symmetric(q) - n * &shift));
+    if is_negative(&left, ROUNDING * q.amax()) {
+        return Err(LqrError::Cost);
+    }
+    Ok((factor, a - b * &shift, left))
+}
+
+/// How far a cost may be from symmetric or below 0, relative to its largest element. Rounding makes some costs
+/// negative that are 0 in some directions, and more so if some inputs cost far less than others.
+const ROUNDING: f64 = 1e-9;
+
+/// Whether a symmetric matrix is below `-slack` in some direction.
+fn is_negative(m: &DMatrix<f64>, slack: f64) -> bool {
+    // A cost of 0 is not negative, but has no Cholesky factor.
+    m.amax() > 0.0
+        && (m + DMatrix::identity(m.nrows(), m.nrows()) * slack)
+            .cholesky()
+            .is_none()
 }
 
 fn is_symmetric(m: &DMatrix<f64>) -> bool {
-    m.iter().all(|v| v.is_finite()) && (m - m.transpose()).amax() <= 1e-9 * m.amax()
+    m.iter().all(|v| v.is_finite()) && (m - m.transpose()).amax() <= ROUNDING * m.amax()
 }
 
 fn cholesky(r: &DMatrix<f64>) -> Result<Cholesky<f64, Dyn>, LqrError> {

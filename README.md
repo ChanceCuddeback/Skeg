@@ -267,3 +267,5 @@ Branches (`main` / `dev` / `feature/*`), CI and the lint policy are described in
 
 MIT or Apache-2.0, as you like. The repository began as a reproduction of a book by Brunton & Kutz, see
 [`docs/ORIGINS.md`](docs/ORIGINS.md).
+
+The robots in [`crates/skeg-urdf/tests/robots`](crates/skeg-urdf/tests/robots) belong to those who described them. Each file has its own license at the top. They are only for tests.

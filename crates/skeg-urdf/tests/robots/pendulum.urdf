@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<!--
+A mass on a stick, with 0 hanging down. The first system of every course: one joint, and gravity that pulls it back or over.
+The numbers are those of Drake, as in `skeg_lab_optimal::systems`.
+-->
+<robot name="pendulum">
+  <link name="ground"/>
+  <link name="arm">
+    <inertial>
+      <origin xyz="0 0 -0.5"/>
+      <mass value="1"/>
+      <inertia ixx="0" ixy="0" ixz="0" iyy="0" iyz="0" izz="0"/>
+    </inertial>
+  </link>
+  <joint name="shoulder" type="continuous">
+    <origin xyz="0 0 0"/>
+    <parent link="ground"/>
+    <child link="arm"/>
+    <axis xyz="0 -1 0"/>
+    <dynamics damping="0.1"/>
+  </joint>
+</robot>
