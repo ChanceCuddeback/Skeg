@@ -258,7 +258,8 @@ def table(which=""):
 def stays_up(job):
     what, believed, seconds, more = job
     more = dict(more)
-    alone = more.pop("alone", HOW).replace("knows", f"knows:{more.get('slope', 0)}")
+    told = "/".join(map(str, (*more["stairs"], more.get("edge", EDGE)))) if "stairs" in more else more.get("slope", 0)
+    alone = more.pop("alone", HOW).replace("knows", f"knows:{told}")
     if "looks" in alone or "sees" in alone:
         from mujoco_sight import Sight
         more["sight"] = Sight(seed=more["seed"], foot=0.1 if what == "walk" else 0.06)

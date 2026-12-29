@@ -2,6 +2,8 @@
 
 use skeg::nalgebra::{Vector2, Vector3};
 
+use crate::steps::Region;
+
 /// What the ground is like at one place.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spot<S> {
@@ -27,6 +29,14 @@ pub trait Terrain<S> {
     {
         let _ = within;
         self.spot(place).map(|_| *place)
+    }
+
+    /// Tells all flat pieces of ground that are at most so many m `within` a place, such as stairs or stones. If it tells none, every place is fine. For [`Walk::step_by`](crate::Walk::step_by).
+    fn regions(&self, place: &Vector2<S>, within: S, tell: &mut dyn FnMut(Region<S>))
+    where
+        S: Copy,
+    {
+        let _ = (place, within, tell);
     }
 }
 
@@ -56,6 +66,20 @@ impl<S, A: Terrain<S>, B: Terrain<S>> Terrain<S> for (A, B) {
             self.1.safe(place, within)
         }
     }
+
+    fn regions(&self, place: &Vector2<S>, within: S, tell: &mut dyn FnMut(Region<S>))
+    where
+        S: Copy,
+    {
+        let mut is_any = false;
+        self.0.regions(place, within, &mut |region| {
+            is_any = true;
+            tell(region);
+        });
+        if !is_any {
+            self.1.regions(place, within, tell);
+        }
+    }
 }
 
 impl<S, T: Terrain<S> + ?Sized> Terrain<S> for &T {
@@ -68,5 +92,12 @@ impl<S, T: Terrain<S> + ?Sized> Terrain<S> for &T {
         S: Copy,
     {
         (**self).safe(place, within)
+    }
+
+    fn regions(&self, place: &Vector2<S>, within: S, tell: &mut dyn FnMut(Region<S>))
+    where
+        S: Copy,
+    {
+        (**self).regions(place, within, tell);
     }
 }
