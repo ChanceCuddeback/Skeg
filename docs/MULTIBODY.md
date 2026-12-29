@@ -68,7 +68,8 @@ The first three parts were built like that.
 - **Forward dynamics from the mass matrix first.** The articulated-body algorithm grows more slowly with the number of joints, but we need the mass matrix
   anyway. If simulations of long chains become important, it can be added.
 - **It knows no robot.** It takes angles and speeds, and says the full torque of each joint, also what it takes against gravity. A robot that expects something else gets a wrapper
-  in a crate of its own, with its numbers. The first one is `skeg-ur`. Reading a URDF file happens on a computer, and writes an array of links.
+  in a crate of its own, with its numbers. The first one is `skeg-ur`. Reading a URDF file happens on a computer, and writes an array of links:
+  [`skeg-urdf`](../crates/skeg-urdf).
 - **Drake is the reference,** as for the rest.
 
 ## The parts

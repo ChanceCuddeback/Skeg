@@ -18,7 +18,7 @@ pub enum Joint {
 /// Its axes are those of the joint: they are at the joint, move with the link, and z is the axis of the joint.
 ///
 /// Take the numbers from the maker, or from a URDF file, where they have the same meaning if each joint has the axis `0 0 1`: `place` and
-/// `turn` are the `origin` of the joint, and `center` is that of the inertia.
+/// `turn` are the `origin` of the joint, and `center` is that of the inertia. The crate `skeg-urdf` does that for any axis.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Link<S: Scalar> {
     /// The link that holds it, by its place in the list. `None` for the base, which does not move.
