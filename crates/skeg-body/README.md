@@ -181,15 +181,16 @@ Snow is a simple model there: columns of 5 cm that go down if something presses 
 with real snow. With `--controller`, the same grounds test any other controller that speaks like `in_mujoco`.
 
 **If it knows the ground, it can do much more.** Give `Walk::step_on` something that knows, a `Terrain`. Then the body goes along the slope instead of level, feet turn with the ground, and they go
-over the edge of a stair and come down behind it. How often robots are still up with their own sensors, of 3, if somebody tells them the slope (`--how knows`):
+over the edge of a stair and come down behind it. How often robots are still up with their own sensors if somebody tells them the slope (`--how knows`), of 3, and of 4 for the humanoid that knows:
 
 | | humanoid | humanoid, and it knows | four legs | four legs, and they know |
 |---|---|---|---|---|
-| 10° up, and down | 0, and 0 | 3, and 3 | | |
-| 15° up, and down | 0, and 0 | 3, and 3 | 0, and 0 | 3, and 3 |
+| 10° up, and down | 0, and 0 | 4, and 4 | | |
+| 15° up, and down | 0, and 0 | 4, and 3 | 0, and 0 | 3, and 3 |
 | 20° up, and down | | 0, and 0 of 2 | | |
 
-All of them assume a friction of 0.55 here, where 0.6 is true. With other noise, the humanoid also falls on 15°: that is as far as its ankles turn.
+All of them assume a friction of 0.55 here, where 0.6 is true. 15° is as far as the ankles of the humanoid turn, so there, a bit less friction or other noise is enough
+to make it fall.
 
 What was wrong before: a robot that walks *across* a slope has one leg above the other. It expected the ground at the height of the foot that stands, so the lower foot came down too late, and
 it had fallen too far to that side until then. Straight up or down, that hardly matters. That is why it fell in curves.
