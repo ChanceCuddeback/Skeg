@@ -177,7 +177,7 @@ struct Pictured {
 }
 
 /// Where a leap began, and where it goes.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
 struct Began<const G: usize> {
     /// Where its center of mass is above usually, how high the ground is there and where it lands, and which way it looks.
     middle: Vector2<f64>,
@@ -655,16 +655,7 @@ impl<
     /// What it should be like at some time of a leap.
     fn pictured(&self, leap: &Leap, phase: f64) -> Pictured {
         let lump = &self.planner.ahead().lump;
-        let began = self.memory.began.unwrap_or(Began {
-            middle: Vector2::zeros(),
-            center: Vector2::zeros(),
-            level: 0.0,
-            lands: 0.0,
-            way: Vector2::zeros(),
-            heading: 0.0,
-            touched: None,
-            comes: [Vector2::zeros(); 3],
-        });
+        let began = self.memory.began.unwrap_or_default();
         Self::picture(leap, &began, phase, lump.gravity, lump.height)
     }
 

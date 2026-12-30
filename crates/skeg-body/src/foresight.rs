@@ -245,7 +245,7 @@ impl<const G: usize, const K: usize, const H: usize> Ahead<G, K, H> {
         let square = |x: T| x.squared();
         let speed = square(rest[0] - beat.moving.x) + square(rest[1] - beat.moving.y);
         let height = square(pose.place.z - beat.height);
-        let away = beat.over.map_or(T::zero(), |over| {
+        let away = beat.over.map_or_else(T::zero, |over| {
             square(pose.place.x - over.x) + square(pose.place.y - over.y)
         });
         // The cosine of half the angle. It is -1 after a full turn, which should not look like none. So it needs a start above 0.

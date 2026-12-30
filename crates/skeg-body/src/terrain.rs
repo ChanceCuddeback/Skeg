@@ -51,14 +51,13 @@ impl<S: Real> Brink<S> {
             match (ends, last, height) {
                 (None, _, Some(height)) => last = Some((away, height)),
                 (None, Some(end), None) => ends = Some(end),
-                (None, None, None) => {}
                 (Some((ends, here)), _, Some(height)) => {
                     return Some(Self {
                         ends,
                         next: Some([away, height - here]),
                     });
                 }
-                (Some(_), ..) => {}
+                (Some(_), ..) | (None, None, None) => {}
             }
         }
         ends.map(|(ends, _)| Self { ends, next: None })
