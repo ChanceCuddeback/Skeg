@@ -556,36 +556,6 @@ fn main() -> anyhow::Result<()> {
         if has("ahead") {
             let whole = g1::robot();
             let mut strides = Box::new(g1::strides(&whole, friction));
-            if let Ok(t) = std::env::var("JOG") {
-                strides.moves[1] = skeg_body::stride::Rhythm {
-                    seconds: x[0],
-                    lands: [0.0, 0.5],
-                    stays: x[1],
-                    lift: x[2],
-                };
-            if let Ok(t) = std::env::var("TASTES") {
-                strides.planner_mut().ahead_mut().tastes = skeg_body::foresight::Tastes {
-                    moving: [x[0], x[1]],
-                    height: x[2],
-                    turn: x[3],
-                    turning: x[4],
-                    feet: x[5],
-                    lean: x[6],
-                    push: x[7],
-                    shift: x[8],
-                    swing: x[9],
-                    end: x[10],
-            let kn: Vec<f32> = std::env::var("KNOBS")
-                .unwrap_or("5,3,.3,10,2,2".into())
-                .split(',')
-                .map(|x| x.parse().unwrap())
-            let control = control
-                .with_center([true; 3])
-                .with_weights(skeg_body::Weights {
-                    moving: Vector3::repeat(kn[0]),
-                    turning: kn[1],
-                    joints: kn[2],
-                    feet: kn[3],
             let control = g1::strider(&control);
             let turning = RefCell::new(Vector3::zeros());
             let goes_out = has("jogs");
@@ -626,7 +596,7 @@ fn main() -> anyhow::Result<()> {
                 },
                 |_, state, aim, friction| {
                     let control = believing(&control, friction);
-                    e
+                    g1::effort_ahead(&control, &limbs, state, aim, &turning.borrow())
                 },
             );
         }
