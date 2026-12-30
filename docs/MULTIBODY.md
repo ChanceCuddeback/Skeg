@@ -239,6 +239,28 @@ After that, 36 of 36 walks were fine. What did not survive is what we believed a
 
 One test began to fail only on another computer. There, sines are rounded in another way, and in snow, that decides who falls. A test about luck has to count several different runs.
 
+## Then: a box between two hands
+
+The humanoid looks for a box on a table, walks to it, lifts it between its hands, and walks away with it. In MuJoCo, it did that in 20 of 20 runs on tables that nobody had tried before, and in 18 of the 20 that we also used while we built it. It never fell. In
+each run, the table is somewhere else, and the box is another one: 0.7 to 3 kg, with a friction of 0.4 to 0.8. (`python py/mujoco_carry.py --count 20`)
+
+It believes little: there is something with a flat top on something flat, and it fits between two hands. Its camera says where and how large that is, to about 1 cm. Its hands have no sensors. What presses them, it feels with its motors, like its feet.
+
+What it took, and what is in `skeg-body` now because other robots need it, too:
+
+- **Other pushes count** (`WholeBody::reckon`). To press with 40 N, it reckons with a box that presses back. That also keeps it on its feet.
+- **What it carries belongs to its balance** (`Walk::carry`). Without that, it ran after the box and fell forward.
+- **Hands or loads, not both** (`Touch::without_loads`). `Touch` learned a weight that was not there, 90 N after some seconds, because fingers do not touch exactly where it expects that. If hands feel what they hold, there is no load to learn.
+- **It has to press along the line between its palms.** Straight to the side sounds right, but if one hand is a bit higher, that turns the box, and then it is even higher.
+- **It walks with its arms down, and raises them in front of the table.** With raised arms, it cannot go sideways as fast.
+
+What it cannot do:
+
+- **It sometimes holds the box at a slant,** and does not notice.
+- **It cannot press with more than about 50 N.** With more, its walk gets restless. So boxes of 3 kg with a friction of 0.4 are close to the end.
+- **If it loses the box, it only looks again on the table,** and not on the floor.
+- It walks by what its feet feel. The map of its eyes takes the table for a stair.
+
 ## What to do next
 
 - **Part 4,** slopes from formulas instead of numbers that carry them. It would make plans several times faster. The slopes that there are now make it easy to test.
