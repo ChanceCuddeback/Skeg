@@ -118,13 +118,15 @@ pub struct Thing {
 }
 
 impl Thing {
-    /// Finds what stands on the most usual height among some points. `None` if there is nothing.
+    /// Finds what stands on the most usual height among some points. `None` if there is nothing, or something that does not fit into a hand.
     pub fn find(points: &[Vector3<f32>]) -> Option<Self> {
         /// How many points have to be on the table, and how many on the thing.
         const MANY: [usize; 2] = [100, 12];
         /// Points at about the same height, and points that are surely above the table, in m.
         const SAME: f32 = 0.012;
         const ABOVE: f32 = 0.035;
+        /// Half of the width of the widest thing that fits into its hand, in m.
+        const WIDE: f32 = 0.045;
         let mut heights: Vec<f32> = points.iter().map(|point| point.z).collect();
         heights.sort_by(f32::total_cmp);
         let close = |z: f32| {
@@ -150,6 +152,10 @@ impl Thing {
         let [x, y] = [0, 1].map(|axis| extent(top_points.iter().map(|p| p[axis]).collect()));
         let middle = |[low, high]: [f32; 2]| f32::midpoint(low, high);
         let half = ((x[1] - x[0]) + (y[1] - y[0])) / 4.0;
+        // What is too wide for a hand is something else too, such as its own arm next to the thing.
+        if half > WIDE {
+            return None;
+        }
         let height = top - table;
         Some(Self {
             place: Vector3::new(middle(x), middle(y), table + height / 2.0),

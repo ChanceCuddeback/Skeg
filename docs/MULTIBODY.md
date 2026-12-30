@@ -262,8 +262,8 @@ What it cannot do:
 
 ## Then: a hand with fingers
 
-The same humanoid picks up a can or a square block with the hand that Unitree sells for it, with three fingers and seven motors. It did that in 17 of 20 runs on tables that nobody had tried before, and in 19 of the 20 that we used while we built it. It never fell.
-The things weigh 100 to 600 g, are 4 to 7 cm wide and 10 to 22 cm high, and have a friction of 0.4 to 0.9. (`python py/mujoco_fingers.py --count 20`, and `--from 300` for the others)
+The same humanoid picks up a can or a square block with the hand that Unitree sells for it, with three fingers and seven motors. It did that in 18 of 20 runs on tables that nobody had tried before, and in 18 of the 20 that we used while we built it. It never fell.
+The things weigh 100 to 600 g, are 4 to 7 cm wide and 10 to 22 cm high, and have a friction of 0.4 to 0.9. (`python py/mujoco_fingers.py --count 20`, and `--from 400` for the others)
 
 Its fingers feel nothing. They only know how far they are bent, and what their motors do. That is enough:
 
@@ -272,7 +272,9 @@ Its fingers feel nothing. They only know how far they are bent, and what their m
 - **If they close all the way, there is nothing in between.** Then the robot steps back and begins again.
 - **The arm learns what pulls it down,** such as the weight of the thing and friction in its joints. Without that, the palm turned down by 30° while it walked.
 
-What it cannot do: in most of the runs that we looked at where it failed, the palm pushed something slim over before the fingers closed. If something lies on the table, it does not know how to take it. In the simulation, its fingers go through each other and through its own body.
+- **What does not fit into a hand is not the thing.** Some looks of its camera also showed its own hand, and one of them was enough to move the thing by 13 cm.
+
+What it cannot do: it does not wait until it stands still. In the misses that we looked at, its body still swayed while its hand reached out. So the hand pushed the thing over, or closed next to it. If something lies on the table, it does not know how to take it. In the simulation, its fingers go through each other and through its own body.
 
 **One thing that looked like a weak grip was the simulation.** Things slid out of the hand by 5 mm each second while the robot walked, however hard it held them, and however slippery they were. MuJoCo stops something that slides within a time that one can choose, and it leaves out
 how contacts speed up in a hand that turns. So the thing slid all the time, and half as long a time made it slide less than half as fast: 21, 10, 3, 0.7 and 0.1 mm in 2 s for 0.04, 0.02, 0.01, 0.005 and 0.0025 s. Now that is 0.004 s for boxes and for things. What is really slippery (0.1) still falls.

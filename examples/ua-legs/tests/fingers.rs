@@ -67,6 +67,13 @@ fn it_finds_a_can_on_a_table() {
     }
     assert_eq!(Thing::find(&sights(0.7, None)), None);
     assert_eq!(Thing::find(&[]), None);
+    // Its own hand next to the can is in the picture, too. So nobody knows what belongs to what.
+    let can = can([0.75, 0.1], 0.7, [0.03, 0.15]);
+    let mut points = sights(0.7, Some(&can));
+    points.extend(
+        (0..40).map(|k| Vector3::new(0.7, -0.05, 0.85) + Vector3::repeat(0.004 * shaky(k))),
+    );
+    assert_eq!(Thing::find(&points), None);
 }
 
 /// Its fingers are heavy for a hand, and the robot has to know that. Numbers from the model of the maker: 324 g for all of them.
