@@ -13,6 +13,20 @@ use skeg::{
 
 use crate::Pose;
 
+/// What works for a humanoid.
+const TASTES: Tastes = Tastes {
+    moving: [0.5, 1.0],
+    height: 200.0,
+    turn: 12.0,
+    turning: 40.0,
+    feet: 2.0,
+    lean: 0.1,
+    push: 0.05,
+    shift: 0.05,
+    swing: 0.002,
+    end: 10.0,
+};
+
 /// How many inputs each sole has in the plan.
 pub const PER_SOLE: usize = 8;
 /// The most that the ground pushes a sole up beyond its share, as a part of that.
@@ -53,6 +67,31 @@ pub struct Beat<const G: usize> {
     pub height: f64,
 }
 
+/// How bad it is to be off by 1 for one step. Twice as much counts four times.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tastes {
+    /// For how fast the center of mass moves over the ground, in m/s, and for how fast it moves up.
+    pub moving: [f64; 2],
+    /// For its height, in m.
+    pub height: f64,
+    /// For how it is turned, in rad.
+    pub turn: f64,
+    /// For how much it turns about its center of mass, in m²/s.
+    pub turning: f64,
+    /// For how far soles are from where they belong, in m.
+    pub feet: f64,
+    /// For pushes that do not point at the center of mass, as a part of the friction.
+    pub lean: f64,
+    /// For pushing harder or less than usual, as a part of that.
+    pub push: f64,
+    /// For pushes that are not below the middle of a sole, as a part of how far they can be, and for twisting it.
+    pub shift: f64,
+    /// For how fast a foot moves in the air, in m/s.
+    pub swing: f64,
+    /// How much more the end of the plan counts than any other step.
+    pub end: f64,
+}
+
 /// Where the robot is in the plan.
 ///
 /// The first part is its center of mass, and how it is turned. The second is how fast that center moves, in m/s, how much it turns about it, in m²/s (the angular momentum for each kg), and
@@ -72,6 +111,8 @@ pub struct Ahead<const G: usize, const K: usize, const H: usize> {
     pub seconds: f64,
     /// What should happen when.
     pub beats: [Beat<G>; H],
+    /// What matters how much.
+    pub tastes: Tastes,
     /// The inverse of the inertia for each kg.
     lazy: Matrix3<f64>,
 }
@@ -165,12 +206,22 @@ impl<const G: usize, const K: usize, const H: usize> Ahead<G, K, H> {
                 feet += square(rest[6 + 2 * g + i] - pose.place[i] - there[i]);
             }
         }
-        speed * (0.5 + end)
-            + height * (20.0 + 20.0 * end)
-            + square(rest[2]) * (0.1 + end)
-            + (T::one() - alike) * (100.0 + 100.0 * end)
-            + spins * (40.0 + 40.0 * end)
-            + feet * (2.0 + 4.0 * end)
+        let Tastes {
+            moving,
+            height: high,
+            turn,
+            turning,
+            feet: far,
+            ..
+        } = self.tastes;
+        (speed * moving[0]
+            + square(rest[2]) * moving[1]
+            + height * high
+            // For small angles, this is the square of the angle.
+            + (T::one() - alike) * (8.0 * turn)
+            + spins * turning
+            + feet * far)
+            * end
     }
 }
 
@@ -258,19 +309,19 @@ impl<const G: usize, const K: usize, const H: usize, const D: usize, const M: us
         input: &SVector<T, M>,
     ) -> T {
         let beat = &self.beats[step.min(H - 1)];
-        let mut sum = self.off(beat, state, 0.0);
+        let mut sum = self.off(beat, state, 1.0);
         for g in 0..G {
             let u = |i: usize| input[PER_SOLE * g + i];
-            sum += u(2).squared() * 0.02
-                + (u(0).squared() + u(1).squared()) * 0.02
-                + (u(3).squared() + u(4).squared() + u(5).squared()) * 0.02
-                + (u(6).squared() + u(7).squared()) * 0.002;
+            sum += u(2).squared() * self.tastes.push
+                + (u(0).squared() + u(1).squared()) * self.tastes.lean
+                + (u(3).squared() + u(4).squared() + u(5).squared()) * self.tastes.shift
+                + (u(6).squared() + u(7).squared()) * self.tastes.swing;
         }
         sum
     }
 
     fn final_cost<T: Number<f64>>(&self, state: &Pair<Pose<T>, 6, SVector<T, K>, K>) -> T {
-        self.off(&self.beats[H - 1], state, 1.0) * 5.0
+        self.off(&self.beats[H - 1], state, self.tastes.end)
     }
 
     fn allowed(&self) -> impl Set<f64, M> {
@@ -325,6 +376,7 @@ impl<const G: usize, const K: usize, const D: usize, const M: usize, const H: us
             ground: 0.0,
             seconds,
             beats: [beat; H],
+            tastes: TASTES,
             lazy,
         };
         Self {
@@ -452,6 +504,8 @@ mod tests {
             let mut planner = Two::new(lump(), SECONDS, 60);
             walking(&mut planner, 5, Vector2::zeros());
             let mut start = standing();
+            // Like a robot, it has a plan when the shove comes.
+            planner.step(&start, Elapsed::seconds(0.0)).unwrap();
             start.1[0] = push.x;
             start.1[1] = push.y;
             let decision = planner.step(&start, Elapsed::seconds(0.0)).unwrap();

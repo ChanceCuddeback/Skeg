@@ -25,6 +25,8 @@ const EARLY: f64 = 0.4;
 const TIDY: f64 = 0.05;
 /// How slow it has to be for that, in m/s.
 const SLOW: f64 = 0.15;
+/// A foot in the air never speeds up more than this, in m/s².
+const HASTY: f64 = 60.0;
 /// It shifts its weight for so long before it lifts the first foot, in s.
 const LEANS: f64 = 0.12;
 
@@ -205,7 +207,7 @@ impl<
         let half = |axis: usize| corners.iter().map(|x| x[axis]).fold(0.0, f64::max);
         let lump = Lump {
             mass: robot.total_mass(),
-            inertia: inertia(&robot, standing),
+            inertia: inertia(&robot, standing).0,
             sole: [half(0), half(1)],
             homes: middles.map(|x| x.xy()),
             height: -middles.iter().map(|x| x.z).sum::<f64>() / G as f64,
@@ -297,8 +299,14 @@ impl<
             rest[6 + 2 * g] = soles[g].x;
             rest[7 + 2 * g] = soles[g].y;
         }
+        // Its trunk and its arms may be turned while its base is not. What counts is how it is turned on average, compared to how it stands. (A whole-body orientation, from the centroidal momentum
+        // matrix.) Otherwise, it would correct its base by bending its waist more and more.
+        let (inertia, turns) = inertia(&self.robot, state);
+        let off = state.positions - self.joints;
+        let bent = Vector3::from_iterator(turns.iter().map(|x| x.joints.dot(&off)));
+        let bent = inertia.try_inverse()? * (state.pose.turn.inverse() * bent);
         // The planner needs a turn whose first number is not below 0, seen from where it should look.
-        let own = state.pose.turn;
+        let own = state.pose.turn * UnitQuaternion::from_scaled_axis(bent);
         let own = if (about_z(goal).inverse() * own).w < 0.0 {
             UnitQuaternion::new_unchecked(-own.into_inner())
         } else {
@@ -317,14 +325,7 @@ impl<
 
         let age = self.memory.age.map(|age| age + dt);
         if age.is_none_or(|age| age >= self.fresh) {
-            self.look_ahead(
-                &wants,
-                &touching,
-                &stands,
-                level,
-                goal,
-                inertia(&self.robot, state),
-            );
+            self.look_ahead(&wants, &touching, &stands, level, goal, inertia);
             self.planner
                 .step(&from, Elapsed::seconds(age.unwrap_or(0.0)))?;
             self.memory.age = Some(0.0);
@@ -569,7 +570,7 @@ impl<
         let turning = self.memory.heading.unwrap_or(looks);
         let goal = self.memory.goals[g] + (about_z(turning) * self.corners[f].push(0.0)).xy();
         let height = ground.spot(&goal).map_or(level, |spot| spot.height);
-        Step::Swings(swing(
+        let way = swing(
             foot,
             &goal.push(height),
             false,
@@ -577,16 +578,21 @@ impl<
             rhythm.lift,
             None,
             [since, seconds],
-        ))
+        );
+        // Late changes of mind would throw the leg around.
+        Step::Swings(way * (HASTY / way.norm().max(HASTY)))
     }
 }
 
-/// How hard it is to turn a robot about its center of mass, along the axes of its base, if no joint moves.
-fn inertia<const N: usize>(robot: &Floating<f64, N>, state: &State<f64, N>) -> Matrix3<f64> {
+/// How hard it is to turn a robot about its center of mass, along the axes of its base, if no joint moves. And how much it turns in the room for each way in which it can move.
+fn inertia<const N: usize>(
+    robot: &Floating<f64, N>,
+    state: &State<f64, N>,
+) -> (Matrix3<f64>, [Whole<f64, N>; 3]) {
     let (turns, _) = robot.center_turns(state);
-    let room = Matrix3::from_rows(&turns.map(|x| x.turning.transpose()));
+    let room = Matrix3::from_rows(&turns.each_ref().map(|x| x.turning.transpose()));
     let own = state.pose.turn.to_rotation_matrix().inverse() * room;
-    (own + own.transpose()) * 0.5
+    ((own + own.transpose()) * 0.5, turns)
 }
 
 fn middles<const F: usize, const G: usize>(

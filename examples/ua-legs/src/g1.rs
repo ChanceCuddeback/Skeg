@@ -473,6 +473,19 @@ pub fn strides(robot: &Floating<f64, JOINTS>, friction: f64) -> Strides {
     strides
 }
 
+/// How much the plan for how it turns as a whole counts, for each axis of the room.
+const TURNS: [f64; 3] = [2.0, 2.0, 0.0];
+
+/// Its controller if it follows such a plan. Its joints matter more then: in a jog, it would throw its arms around otherwise, and fall because of that.
+pub fn strider(control: &Control<f32>) -> Control<f32> {
+    control.with_center([true; 3]).with_weights(Weights {
+        moving: Vector3::repeat(5.0),
+        turning: 3.0,
+        joints: 0.3,
+        feet: 10.0,
+    })
+}
+
 /// What its motors have to do for that. The same as [`effort_calm`], but the plan says how it should turn as a whole.
 pub fn effort_ahead(
     control: &Control<f32>,
@@ -484,10 +497,10 @@ pub fn effort_ahead(
     let bounds = limbs.bounds::<JOINTS, NEAR>(control.robot(), state);
     let (turns, anyway) = control.robot().center_turns(state);
     let pulls = core::array::from_fn::<_, 3, _>(|axis| {
-        (CALM[axis] > 0.0).then(|| Pull {
+        (TURNS[axis] > 0.0).then(|| Pull {
             along: turns[axis],
             by: turning[axis] - anyway[axis],
-            weight: real::<f32>(CALM[axis]) / control.robot().total_mass(),
+            weight: real::<f32>(TURNS[axis]) / control.robot().total_mass(),
         })
     });
     control.step_towards::<3, 33, NEAR, { 98 + NEAR }>(state, aim, &pulls, &bounds)
