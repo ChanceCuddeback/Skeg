@@ -14,6 +14,7 @@ use crate::{
     approach::{Approach, At},
     g1::{self, CORNERS, Control, JOINTS, NEAR, PARTS, Part, standing},
     g1_links::{LIMBS, PAIRS},
+    smooth::Smooth,
 };
 
 /// How many joints its right hand has: three in the thumb, two in the lower and two in the upper finger.
@@ -56,6 +57,8 @@ const PLACE: [f32; 2] = [0.4, 0.17];
 const PASSES: f32 = 0.08;
 /// How close its palm goes to the thing, in m. If that is much more, its fingers do not get around it. If it is less, the palm may push something slim over, because the camera is off by some mm.
 const CLOSE: f32 = 0.01;
+/// It stands still if its body has been slower than that, in m/s, for so long, in s. While it still steps, it is about ten times as fast.
+const STILL: (f32, f32) = (0.05, 0.5);
 /// How long its fingers close before it lifts, in s.
 const GRIPS: f32 = 1.2;
 /// How high it lifts the thing, in m, and how fast, in m/s.
@@ -178,6 +181,11 @@ pub enum Doing {
     },
     /// It walks there.
     Goes,
+    /// It waits until its body stands still, with its hand next to the table.
+    Waits {
+        /// Since when its body stands still.
+        since: f32,
+    },
     /// Its hand goes past the right side of the thing.
     Passes {
         /// Since when.
@@ -220,7 +228,9 @@ pub struct Picker {
     pub seen: Option<Thing>,
     looked: f32,
     approach: Approach,
-    /// Where its hand should be, in the axes of its pelvis from above, and up from where the pelvis is if it stands.
+    /// Its pelvis without its swaying, since it raised its hand.
+    smooth: Option<Smooth>,
+    /// Where its hand should be, in the axes of that, and up from where the pelvis is if it stands.
     goal: Option<Pose<f32>>,
     sought: Option<Sought<f32>>,
     /// How far it aims beyond its goal: along the axes of the room, and about those of its hand.
@@ -254,6 +264,7 @@ impl Picker {
             seen: None,
             looked: 0.0,
             approach: Approach::new(),
+            smooth: None,
             goal: None,
             sought: None,
             beyond: [Vector3::zeros(); 2],
@@ -284,8 +295,9 @@ impl Picker {
     ) -> Wish<f32> {
         let ahead = state.pose.turn * Vector3::x();
         let heading = ahead.y.atan2(ahead.x);
-        let own = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), heading);
-        let base = state.pose.place.xy().push(self.height);
+        let place = state.pose.place.xy();
+        let smooth = self.smooth.unwrap_or_else(|| Smooth::new(place, heading));
+        let (own, base) = (smooth.turn(), smooth.place.push(self.height));
         if matches!(self.doing, Doing::Looks { .. } | Doing::Goes) && now - self.looked > 0.1 {
             self.looked = now;
             let feet = state.pose.place.z - self.height;
@@ -311,7 +323,7 @@ impl Picker {
         // Its fingers go around the thing at the middle of its height, but they need some room above the table.
         let half = seen.size.y / 2.0;
         let up = (0.06 - half).max(0.0);
-        // Where its pocket should be if the thing is so far to the left of its palm. In the axes of the pelvis.
+        // Where its pocket should be if the thing is so far to the left of its palm.
         let beside = |away: f32| {
             let thing = own.inverse() * (seen.place - base);
             thing + Vector3::new(0.0, -(seen.size.x + away), up)
@@ -323,6 +335,7 @@ impl Picker {
         let wanted = if closes { 1.0 } else { 0.0 };
         gently(&mut self.pulls, wanted, 3.0 * seconds);
         let (mut goal, mut fast) = (None, REACHES);
+        let before = self.goal;
         match &mut self.doing {
             Doing::Looks { since } => {
                 if now - *since > 1.5 {
@@ -348,6 +361,14 @@ impl Picker {
                     self.goal = None;
                 }
                 if at == At::There {
+                    self.doing = Doing::Waits { since: now };
+                }
+            }
+            Doing::Waits { since } => {
+                if state.speeds.moving.norm() > STILL.0 {
+                    *since = now;
+                }
+                if now - *since > STILL.1 {
                     self.doing = Doing::Passes { since: now };
                 }
             }
@@ -430,25 +451,35 @@ impl Picker {
             let part = (TURNS * seconds / now.turn.angle().max(1e-6)).min(1.0);
             now.turn *= now.turn.inverse().powf(part);
         }
+        // As long as the thing is on the table, its hand stays where it is in the room, however its body sways. Then it goes along with its body, but not with each step.
+        self.smooth = self.goal.map(|_| {
+            let mut smooth = smooth;
+            match self.doing {
+                Doing::Waits { .. }
+                | Doing::Passes { .. }
+                | Doing::Meets { .. }
+                | Doing::Grips { .. }
+                | Doing::Lifts { .. } => smooth.stay(),
+                _ => smooth.follow(seconds, place, heading, &wish),
+            }
+            smooth
+        });
         let here = pocket().pose(&self.robot, state);
-        self.sought = self.goal.map(|goal| {
-            let pose = Pose {
-                place: base + own * goal.place,
-                turn: own * goal.turn,
-            };
-            let missing = pose.minus(&here);
+        let goal = self.smooth.zip(self.goal);
+        self.sought = goal.map(|(smooth, goal)| {
+            let mut sought = smooth.carries(&goal, self.height);
+            // How its goal moves counts, too. Otherwise, the hand stays behind, learns to aim beyond the goal, and goes too far when the goal stops.
+            if let Some(before) = before.filter(|_| seconds > 0.0) {
+                sought.moving += smooth.turn() * (goal.place - before.place) / seconds;
+            }
+            let missing = sought.pose.minus(&here);
             for (i, (beyond, most)) in self.beyond.iter_mut().zip(BEYOND).enumerate() {
                 *beyond += missing.fixed_rows::<3>(3 * i) * (seconds / LEARNS);
                 *beyond = beyond.cap_magnitude(most);
             }
-            Sought {
-                pose: Pose {
-                    place: pose.place + self.beyond[0],
-                    turn: pose.turn * UnitQuaternion::from_scaled_axis(self.beyond[1]),
-                },
-                moving: state.speeds.moving.xy().push(0.0),
-                turning: Vector3::zeros(),
-            }
+            sought.pose.place += self.beyond[0];
+            sought.pose.turn *= UnitQuaternion::from_scaled_axis(self.beyond[1]);
+            sought
         });
         if self.sought.is_none() {
             self.beyond = [Vector3::zeros(); 2];

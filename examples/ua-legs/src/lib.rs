@@ -17,6 +17,7 @@ pub mod go2;
 pub mod jump;
 pub mod motors;
 pub mod sight;
+pub mod smooth;
 
 use skeg_body::{Floating, Foot, State};
 use skeg_lab_optimal::{
