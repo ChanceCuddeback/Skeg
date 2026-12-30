@@ -18,7 +18,7 @@ from mujoco_carry import draw
 from mujoco_legs import ROOT, simulate
 from mujoco_sight import Sight
 
-SECONDS = 62
+SECONDS = 68
 # Where each part of the course begins, along the y axis of the room, in m, and what it is like.
 BEGINS = 0.9
 PLATES, HIGHEST = (0.9, 2.6), 0.02
