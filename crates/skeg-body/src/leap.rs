@@ -65,7 +65,7 @@ impl Leap {
 
     /// `up` is how much higher the ground is where it lands.
     pub(crate) fn path(&self, time: f64, up: f64, gravity: f64) -> Path {
-        let (gathers, flies, settles) = (self.gathers, self.flies, self.settles);
+        let (gathers, flies) = (self.gathers, self.flies);
         let [dips, low] = self.low;
         let rises = up - low + dips;
         // How fast it has to leave to come down there.
@@ -172,6 +172,7 @@ mod tests {
         flies: 0.4,
         settles: 0.6,
         over: Vector2::new(0.4, 0.0),
+        within: 0.1,
         turns: Vector3::new(0.0, 0.0, 1.0),
         low: [0.03, 0.05],
         tucks: 0.3,
@@ -202,5 +203,33 @@ mod tests {
         assert!((lands.above - 0.25).abs() < 1e-9);
         assert!((rests.above - 0.3).abs() < 1e-9 && rests.rising.abs() < 1e-9);
         assert!((rests.part - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn it_comes_to_rest_from_where_it_is() {
+        let touch = Touch {
+            time: 0.95,
+            above: 0.12,
+            rising: -1.4,
+        };
+        let at = |time: f64| LEAP.rests(time, 0.3, &touch);
+        let (above, rising, _) = at(0.95);
+        assert!((above - 0.12).abs() < 1e-9 && (rising + 1.4).abs() < 1e-9);
+        let (above, rising, _) = at(1.5);
+        assert!((above - 0.3).abs() < 1e-9 && rising.abs() < 1e-9);
+        let h = 1e-5;
+        for time in [1.0, 1.2, 1.4] {
+            let [before, now, after] = [at(time - h), at(time), at(time + h)];
+            assert!(((after.0 - before.0) / (2.0 * h) - now.1).abs() < 1e-3);
+            assert!(((after.1 - before.1) / (2.0 * h) - now.2).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn it_leans_before_it_goes_down() {
+        let leap = Leap { leans: 0.2, ..LEAP };
+        let (first, later) = (leap.path(0.1, 0.3, 9.81), LEAP.path(0.3, 0.3, 9.81));
+        assert!(first.above.abs() + first.rising.abs() + first.speeding.abs() < 1e-12);
+        assert!((leap.path(0.5, 0.3, 9.81).above - later.above).abs() < 1e-12);
     }
 }
