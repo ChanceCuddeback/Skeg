@@ -16,7 +16,7 @@
 //! - `plans`: it plans three steps ahead instead of one.
 //! - `exact`, `nearest`, `sparse`, `grid`, `route`, `tree`: that [`Planner`](skeg_body::steps::Planner) chooses where to step, so that no foot lands on an edge.
 //! - `motors`: it knows how strong its motors are at each speed, and does not ask them for more, see [`WholeBody::with_motors`].
-//! - `ahead`: another controller, which looks 0.8 s ahead with the momentum of the whole robot, see [`Stride`](skeg_body::stride::Stride). With `jogs`, it goes for an outing in which it walks and jogs. With `jumps`, `turns` or `climbs`, it stands and leaps once: ahead, with a quarter turn, or onto what is in front of it.
+//! - `ahead`: another controller, which looks 0.8 s ahead with the momentum of the whole robot, see [`Stride`](skeg_body::stride::Stride). With `jogs`, it goes for an outing in which it walks and jogs. With `jumps`, `turns`, `climbs`, `hops-back` or `hops-up`, it stands and leaps once: ahead, with a quarter turn, onto what is in front of it, back, or as high as it can.
 //! - `plan:NAME`: for `go2-leap`, which of the plans in `tests/reference/go2_jump.txt` a Go2 follows.
 
 use std::{
@@ -576,7 +576,9 @@ fn main() -> anyhow::Result<()> {
             let control = g1::strider(&control);
             let turning = RefCell::new((Vector3::zeros(), false));
             let goes_out = has("jogs");
-            let leaps = ["jumps", "turns", "climbs"].iter().position(|x| has(x));
+            let leaps = ["jumps", "turns", "climbs", "hops-back", "hops-up"]
+                .iter()
+                .position(|x| has(x));
             let leaps = leaps.map(|number| number + 2);
             return robot.run(
                 g1::sense(),

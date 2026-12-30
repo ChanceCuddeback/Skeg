@@ -441,10 +441,10 @@ pub fn walk_of<S: Real>(robot: &Floating<f64, JOINTS>) -> Walk<S, JOINTS, CORNER
 }
 
 /// It walks or jogs, and looks 0.8 s ahead. For a computer: it takes 500 KB and some ms for each plan.
-pub type Strides = Stride<JOINTS, CORNERS, 2, 10, 16, 17, 20, 5>;
+pub type Strides = Stride<JOINTS, CORNERS, 2, 10, 16, 17, 20, 7>;
 
-/// Its moves: 0 is a walk, and 1 is a jog, in which both feet are off the ground for a moment after each step. The others happen once: 2 is a jump ahead, 3 one with a quarter turn to the left, and 4 one onto a box, if it sees one there.
-pub const MOVES: [Move<2>; 5] = [
+/// Its moves: 0 is a walk, and 1 is a jog, in which both feet are off the ground for a moment after each step. The others happen once: 2 is a jump ahead, 3 one with a quarter turn to the left, 4 one onto a box, if it sees one there, 5 one back, and 6 one that is as high as it can.
+pub const MOVES: [Move<2>; 7] = [
     Move::Goes(Rhythm {
         seconds: 0.7,
         lands: [0.0, 0.5],
@@ -468,22 +468,31 @@ pub const MOVES: [Move<2>; 5] = [
     Move::Leaps(Leap {
         flies: 0.4,
         over: Vector2::new(0.45, 0.0),
-        low: [0.07, 0.12],
+        low: [0.08, 0.12],
         tucks: 0.35,
+        ..JUMP
+    }),
+    Move::Leaps(Leap {
+        over: Vector2::new(-0.3, 0.0),
+        ..JUMP
+    }),
+    Move::Leaps(Leap {
+        flies: 0.5,
+        settles: 0.7,
         ..JUMP
     }),
 ];
 
 /// It jumps up on the spot.
 const JUMP: Leap = Leap {
-    gathers: 0.5,
+    gathers: 0.4,
     flies: 0.32,
     settles: 0.6,
     over: Vector2::new(0.0, 0.0),
     turns: Vector3::new(0.0, 0.0, 0.0),
-    low: [0.07, 0.07],
-    tucks: 0.15,
-    eases: 0.15,
+    low: [0.08, 0.07],
+    tucks: 0.05,
+    eases: 0.25,
 };
 
 /// The one that moves it with a look ahead.
@@ -503,7 +512,7 @@ pub fn strides(robot: &Floating<f64, JOINTS>, friction: f64) -> Strides {
 /// How much the plan for how it turns as a whole counts, for each axis of the room.
 const TURNS: [f64; 3] = [2.0, 2.0, 0.0];
 /// The same for a leap. In the air, nothing can turn it any more.
-const LEAPS: [f64; 3] = [4.0, 4.0, 4.0];
+const LEAPS: [f64; 3] = [50.0, 50.0, 50.0];
 
 /// Its controller if it follows such a plan. Its joints matter more then: in a jog, it would throw its arms around otherwise, and fall because of that.
 pub fn strider(control: &Control<f32>) -> Control<f32> {

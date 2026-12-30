@@ -37,6 +37,8 @@ const LEARN: f64 = 1.0;
 const TRIM: f64 = 0.3;
 /// An error of the speed that is larger than this counts only like this, in m/s. It is from a start or a shove.
 const UNUSUAL: f64 = 0.1;
+/// How many rounds it thinks about each plan while it goes, and while it leaps. Everything changes so fast then that one is not enough.
+const ROUNDS: [u32; 2] = [1, 5];
 /// It shifts its weight for so long before it lifts the first foot, in s.
 const LEANS: f64 = 0.12;
 
@@ -372,15 +374,6 @@ impl<
         }
     }
 
-    /// It thinks about each plan for so many rounds. One is enough to walk, but a leap needs more, because everything changes so fast there.
-    #[must_use]
-    pub fn thinking(self, rounds: u32) -> Self {
-        Self {
-            planner: self.planner.thinking(rounds),
-            ..self
-        }
-    }
-
     /// The planner, such as to tell it how slippery the ground is.
     pub const fn planner_mut(&mut self) -> &mut Foresight<G, K, D, M, H> {
         &mut self.planner
@@ -508,6 +501,7 @@ impl<
                 (goal, upright),
                 inertia,
             );
+            self.planner.think(ROUNDS[usize::from(pictured.is_some())]);
             self.planner
                 .step(&from, Elapsed::seconds(age.unwrap_or(0.0)))?;
             self.memory.age = Some(0.0);

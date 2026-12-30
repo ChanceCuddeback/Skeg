@@ -438,13 +438,9 @@ impl<const G: usize, const K: usize, const D: usize, const M: usize, const H: us
         }
     }
 
-    /// It thinks about each plan for so many rounds.
-    #[must_use]
-    pub fn thinking(self, rounds: u32) -> Self {
-        Self {
-            planner: self.planner.with_iterations(rounds),
-            last: self.last,
-        }
+    /// From now on, it thinks about each plan for so many rounds.
+    pub const fn think(&mut self, rounds: u32) {
+        self.planner.set_iterations(rounds);
     }
 
     /// What it plans with, to change what should happen.
