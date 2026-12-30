@@ -332,7 +332,7 @@ The hydraulic Atlas of Boston Dynamics had three layers: a list of moves, a cont
 
 - **The plan** takes the robot as one stiff body on soles without mass (centroidal dynamics). It decides how hard and where the ground pushes each sole, where the feet land, how the body turns, and how much longer or shorter each part of a step takes. It looks 0.8 s ahead in 20 steps. An [`Ilqr`](../crates/skeg/src/optimize/ilqr.rs)
   makes one round 100 times per second, always from the last plan. (Model predictive control with real-time iteration.)
-- **A move** only says when which sole is on the ground (`Rhythm`). There are a walk and a jog. The plan already sees the next move before it begins.
+- **A move** that goes on and on only says when which sole is on the ground (`Rhythm`). There are a walk and a jog. A move that happens once is a sketch of a jump: how long it goes down, flies and comes to rest, where it lands and how far it turns ([`Leap`](../crates/skeg-body/src/leap.rs)). The plan already sees the next move before it begins.
 - **The whole-body controller** follows how the center of mass should speed up and how the whole robot should turn.
 
 The same code makes a robot with four legs trot. (`tests/ahead.rs`)
@@ -360,12 +360,38 @@ In an earlier count from other starts (9000), the usual walk got up 12° in 7 of
 - **Trunk and arms count, too.** If the plan only looks at the pelvis, the robot bends its waist more and more to keep that upright. So the plan gets how the whole robot is turned on average.
 - **A plan that corrects how the robot turns too hard gets in its own way.** The jerks looked like a slip to `Feel`, which then believed in ice. With much less of that, it stayed up in 16 of 16 walks on slopes instead of 9.
 
-**What it cannot do yet:** deep snow, stairs (it knows slopes, but no edges), and a jog with longer flights: with soles on the ground for 36 % of the time instead of 40 %, it fell in 2 of 3 tries while we built it. The friction in the plan is fixed, even if the robot feels ice. And a plan takes 2.8 ms on a computer, so it is too much for a small chip.
+**What it cannot do yet:** deep snow, stairs (it walks as if there were no edges), and a jog with longer flights: with soles on the ground for 36 % of the time instead of 40 %, it fell in 2 of 3 tries while we built it. The friction in the plan is fixed, even if the robot feels ice. And a plan takes 2.8 ms on a computer, so it is too much for a small chip.
+
+### It leaps
+
+`g1::MOVES` has six of them: ahead, back, up, a quarter turn, onto a box and down from one. The same runs as above, with new starts (`python py/mujoco_ahead.py --leaps --count 16 --from 9700`):
+
+| | stays up | on average |
+|---|---|---|
+| 40 cm ahead | 16 of 16 | 43 cm |
+| A quarter turn | 16 of 16 | 92° |
+| 30 cm back | 16 of 16 | 31 cm |
+| As high as it can | 13 of 16 | 0.47 s in the air |
+| Onto a box of 20 cm, and of 30 cm | 14 and 11 of 16 | |
+| Down from 10, 20 and 30 cm | 13, 13 and 6 of 16 | |
+| A course: onto a box of 15 cm, down, onto one of 20 cm, down | 5 of 16 | passes all four edges in 7 |
+
+On the course, nobody tells it when to jump ([`explore`](../examples/ua-legs/src/explore.rs)). It walks until its own eyes find an edge (`Brink`), stands at the right distance, and jumps up or down. In every run, the boxes are somewhere else and have another height.
+
+**What we learned:**
+
+- **Never leap without knowing the ground there.** Its eyes need a moment to see that the floor behind an edge is lower. At first, it jumped after exactly 1 s, still believed in level ground in 5 of 6 runs, and came down 20 cm too late. Now it waits.
+- **Come to rest from where you are.** The ground stops a part of the body at once when it lands. A controller that sticks to its sketch then pushes *less*, because the robot falls less than it should, and it collapses. So the sketch begins again from what is true 30 ms after it landed.
+- **A light foot is still there.** When it goes down before a jump, its feet carry little. It took one of them for lost, stopped pushing with it, so never felt it again, and jumped with one leg.
+- **The right distance to a box is narrow.** At 10 cm to the last good place for a foot, its knees hit the box while it goes down. At 20 cm, its heels land on the edge. At 15 cm, it works.
+- **How much it counts that it does not turn depends on the leap** (`Leap::calm`). Up or with a turn, it must not spin when it leaves the ground. Down, its legs have to stop the fall above all, and it may lean over. With the same number for both, one of them always failed.
+
+**What limits it:** it lands with its trunk 30° to 50° ahead, because its legs swing forward in the air. The motor of its waist (50 N m) cannot stop that, and when the trunk gets up again, the rest goes back. That is why it falls off boxes backwards. A plan that only knows one stiff body cannot see that. Atlas took such leaps from plans of the whole body that were made before.
 
 ## What to do next
 
 - **Part 4,** slopes from formulas instead of numbers that carry them. It would make plans several times faster. The slopes that there are now make it easy to test.
-- **More moves for the look ahead:** a jump, a step onto a box, and turns in the air, each from a plan of the whole body that somebody made before. And places to step on from a [planner](FOOTHOLDS.md), for stairs.
+- **Leaps from plans of the whole body,** made before, with legs and arms that have mass and with the real limits of the motors. That is what high boxes, half turns and a somersault need. And places to step on from a [planner](FOOTHOLDS.md), for stairs.
 - **Stairs for the humanoid.** With its own eyes, it falls often on 5 cm and nearly always on 10 cm, with and without a [planner](FOOTHOLDS.md). The next step there is a plan that knows that legs have mass.
 - **Going down stairs,** for all robots.
 - **Fewer numbers for a flat foot.** Four corners have 12 numbers, but only 6 of them matter. That would help the most with the time of a humanoid, also in `Touch`, which takes 7 ms for it on a chip with 168 MHz.
