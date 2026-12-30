@@ -585,14 +585,9 @@ fn main() -> anyhow::Result<()> {
                     };
                     let time = Elapsed::seconds(f64::from(time.since_last));
                     let go = strides.step(&seen, wants, &Finer(ground), time)?;
-                    *turning.borrow_mut() = go.turning.cast::<f32>();
-                    Some(Aim {
-                        accelerations: go.aim.accelerations.cast(),
-                        feet: go.aim.feet.map(|step| match step {
-                            Step::Stands(up) => Step::Stands(up.cast()),
-                            Step::Swings(way) => Step::Swings(way.cast()),
-                        }),
-                    })
+                    let (aim, turns) = go.cast();
+                    *turning.borrow_mut() = turns;
+                    Some(aim)
                 },
                 |_, state, aim, friction| {
                     let control = believing(&control, friction);

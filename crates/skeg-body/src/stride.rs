@@ -4,7 +4,7 @@ use skeg::{
     Elapsed,
     manifold::Pair,
     nalgebra::{ComplexField, Matrix3, SVector, UnitQuaternion, Vector2, Vector3},
-    real::all_finite,
+    real::{Real, all_finite, real},
 };
 
 use crate::{
@@ -30,6 +30,11 @@ const TIDY: f64 = 0.05;
 const SLOW: f64 = 0.15;
 /// A foot in the air never speeds up more than this, in m/s².
 const HASTY: f64 = 60.0;
+/// How quickly it learns that it is always too fast or too slow, in 1/s, and the most that it corrects that by, in m/s. The model of the plan is never quite right.
+const LEARN: f64 = 1.0;
+const TRIM: f64 = 0.3;
+/// An error of the speed that is larger than this counts only like this, in m/s. It is from a start or a shove.
+const UNUSUAL: f64 = 0.1;
 /// It shifts its weight for so long before it lifts the first foot, in s.
 const LEANS: f64 = 0.12;
 
@@ -107,6 +112,8 @@ struct Memory<const G: usize> {
     stood: [bool; G],
     /// Where it should look, in rad.
     heading: Option<f64>,
+    /// How much faster it has to aim to be as fast as it should, in m/s, with x ahead.
+    trim: Vector2<f64>,
     /// How old the plan is, in s. `None` if there is none.
     age: Option<f64>,
     /// Where the plan wants each sole to land.
@@ -125,6 +132,19 @@ pub struct Go<const N: usize, const F: usize> {
 }
 
 impl<const N: usize, const F: usize> Go<N, F> {
+    /// Both goals in another precision, such as for a controller in `f32`.
+    pub fn cast<T: Real>(&self) -> (Aim<T, N, F>, Vector3<T>) {
+        let to = |x: &Vector3<f64>| x.map(real::<T>);
+        let aim = Aim {
+            accelerations: self.aim.accelerations.cast(),
+            feet: self.aim.feet.map(|step| match step {
+                Step::Stands(up) => Step::Stands(to(&up)),
+                Step::Swings(way) => Step::Swings(to(&way)),
+            }),
+        };
+        (aim, to(&self.turning))
+    }
+
     /// The same goal for how the whole robot turns, to give to [`WholeBody::step_towards`](crate::WholeBody::step_towards). `weights` says how much that counts for each axis.
     pub fn pulls(
         &self,
@@ -239,6 +259,7 @@ impl<
                 lost: [0.0; G],
                 stood: [true; G],
                 heading: None,
+                trim: Vector2::zeros(),
                 age: None,
                 goals: [Vector2::zeros(); G],
             },
@@ -283,6 +304,13 @@ impl<
         // If something turned it a lot, that is where it looks now.
         goal = looks + turned_by(goal - looks).clamp(-0.4, 0.4);
         self.memory.heading = Some(goal);
+        self.memory.trim = if self.memory.what.is_some() {
+            let slow = now.wish.moving - (about_z(-goal) * moving).xy();
+            let slow = slow.map(|x| x.clamp(-UNUSUAL, UNUSUAL));
+            (self.memory.trim + slow * (LEARN * dt)).map(|x| x.clamp(-TRIM, TRIM))
+        } else {
+            Vector2::zeros()
+        };
 
         self.choose(&now, &center, &moving, &soles, looks);
         let speeds = middles(&self.groups, &feet.map(|(_, speed)| speed));
@@ -573,7 +601,7 @@ impl<
                     now = Some(want.what);
                 }
             }
-            beat.moving = (about_z(heading) * want.wish.moving.push(0.0)).xy();
+            beat.moving = (about_z(heading) * (want.wish.moving + self.memory.trim).push(0.0)).xy();
             // Its center of mass goes along the ground.
             place += beat.moving * seconds;
             beat.height = height(&place) + above;
