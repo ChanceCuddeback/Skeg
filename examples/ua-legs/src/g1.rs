@@ -441,7 +441,7 @@ pub fn walk_of<S: Real>(robot: &Floating<f64, JOINTS>) -> Walk<S, JOINTS, CORNER
 }
 
 /// It walks or jogs, and looks 0.8 s ahead. For a computer: it takes 500 KB and some ms for each plan.
-pub type Strides = Stride<JOINTS, CORNERS, 2, 10, 16, 16, 20, 2>;
+pub type Strides = Stride<JOINTS, CORNERS, 2, 10, 16, 17, 20, 2>;
 
 /// Its moves: 0 is a walk, and 1 is a jog, in which both feet are off the ground for a moment after each step.
 pub const MOVES: [Rhythm<2>; 2] = [

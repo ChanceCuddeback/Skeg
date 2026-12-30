@@ -24,6 +24,7 @@ const TASTES: Tastes = Tastes {
     push: 0.05,
     shift: 0.05,
     swing: 0.002,
+    haste: 0.5,
     end: 10.0,
 };
 
@@ -31,6 +32,8 @@ const TASTES: Tastes = Tastes {
 pub const PER_SOLE: usize = 8;
 /// The most that the ground pushes a sole up beyond its share, as a part of that.
 const HARDER: f64 = 1.5;
+/// By which part it can make a step of the plan shorter, and by which longer.
+const HASTE: [f64; 2] = [0.45, 0.3];
 /// The fastest that a foot moves over the ground, in m/s.
 const FASTEST: f64 = 4.0;
 
@@ -65,6 +68,8 @@ pub struct Beat<const G: usize> {
     pub heading: f64,
     /// How high its center of mass should be, in m, along the axes of the room.
     pub height: f64,
+    /// Whether the planner may make this step shorter or longer, so that feet land earlier or later.
+    pub bends: bool,
 }
 
 /// How bad it is to be off by 1 for one step. Twice as much counts four times.
@@ -88,6 +93,8 @@ pub struct Tastes {
     pub shift: f64,
     /// For how fast a foot moves in the air, in m/s.
     pub swing: f64,
+    /// For steps of the plan that take longer or shorter, as a part of their time.
+    pub haste: f64,
     /// How much more the end of the plan counts than any other step.
     pub end: f64,
 }
@@ -245,7 +252,7 @@ fn rotated<T: Number<f64>>(turn: &UnitQuaternion<T>, x: &[T; 3], back: bool) -> 
     core::array::from_fn(|i| x[i] + (once[i] * turn.coords.w + twice[i]) * 2.0)
 }
 
-/// `D` is `K + 6`, and `M` is `8 * G`.
+/// `D` is `K + 6`, and `M` is `8 * G + 1`.
 impl<const G: usize, const K: usize, const H: usize, const D: usize, const M: usize>
     AnyTask<f64, D, M> for Ahead<G, K, H>
 {
@@ -257,21 +264,23 @@ impl<const G: usize, const K: usize, const H: usize, const D: usize, const M: us
         state: &Pair<Pose<T>, 6, SVector<T, K>, K>,
         input: &SVector<T, M>,
     ) -> Pair<Pose<T>, 6, SVector<T, K>, K> {
-        const { assert!(D == K + 6 && K == 2 * G + 6 && M == PER_SOLE * G) };
+        const { assert!(D == K + 6 && K == 2 * G + 6 && M == PER_SOLE * G + 1) };
         let beat = &self.beats[step.min(H - 1)];
-        let h = self.seconds;
+        // The last input says how much longer this step takes.
+        let bends = if beat.bends { 1.0 } else { 0.0 };
+        let h = (input[PER_SOLE * G] * bends + 1.0) * self.seconds;
         let Pair(pose, rest) = state;
         let pushes = self.pushes(beat, state, input.as_slice());
         let mut next = *rest;
         let mut place = pose.place;
         for i in 0..3 {
-            place[i] += (rest[i] + pushes.moving[i] * (0.5 * h)) * h;
+            place[i] += (rest[i] + pushes.moving[i] * h * 0.5) * h;
             next[i] += pushes.moving[i] * h;
             next[3 + i] += pushes.turning[i] * h;
         }
         for g in 0..G {
             for i in 0..2 {
-                next[6 + 2 * g + i] += input[PER_SOLE * g + 6 + i] * (h * (1.0 - beat.stands[g]));
+                next[6 + 2 * g + i] += input[PER_SOLE * g + 6 + i] * h * (1.0 - beat.stands[g]);
             }
         }
         // On average, it turns as in the middle of the step.
@@ -309,7 +318,8 @@ impl<const G: usize, const K: usize, const H: usize, const D: usize, const M: us
         input: &SVector<T, M>,
     ) -> T {
         let beat = &self.beats[step.min(H - 1)];
-        let mut sum = self.off(beat, state, 1.0);
+        let mut sum =
+            self.off(beat, state, 1.0) + input[PER_SOLE * G].squared() * self.tastes.haste;
         for g in 0..G {
             let u = |i: usize| input[PER_SOLE * g + i];
             sum += u(2).squared() * self.tastes.push
@@ -326,6 +336,7 @@ impl<const G: usize, const K: usize, const H: usize, const D: usize, const M: us
 
     fn allowed(&self) -> impl Set<f64, M> {
         let ends = |i: usize| match i % PER_SOLE {
+            _ if i == PER_SOLE * G => [-HASTE[0], HASTE[1]],
             0 | 1 => [-3.0, 3.0],
             2 => [-1.0, HARDER],
             6 | 7 => [-FASTEST, FASTEST],
@@ -343,7 +354,7 @@ impl<const G: usize, const K: usize, const H: usize, const D: usize, const M: us
 /// That is the middle one of three layers, as in the hydraulic Atlas by Boston Dynamics: somebody says which feet should be on the ground when, such as from a list of moves. This decides how hard
 /// and where the ground pushes, where the feet land, and how the body turns. And a [`WholeBody`](crate::WholeBody) finds the torques for that.
 ///
-/// `G` is the number of soles, `H` the number of steps, and the others follow: `K = 2 * G + 6`, `D = K + 6` and `M = 8 * G`.
+/// `G` is the number of soles, `H` the number of steps, and the others follow: `K = 2 * G + 6`, `D = K + 6` and `M = 8 * G + 1`.
 #[derive(Clone, Debug)]
 pub struct Foresight<const G: usize, const K: usize, const D: usize, const M: usize, const H: usize>
 {
@@ -369,6 +380,7 @@ impl<const G: usize, const K: usize, const D: usize, const M: usize, const H: us
             moving: Vector2::zeros(),
             heading: 0.0,
             height: lump.height,
+            bends: false,
         };
         let ahead = Ahead {
             lump,
@@ -427,7 +439,7 @@ mod tests {
 
     const STEPS: usize = 20;
     const SECONDS: f64 = 0.04;
-    type Two = Foresight<2, 10, 16, 16, STEPS>;
+    type Two = Foresight<2, 10, 16, 17, STEPS>;
 
     fn lump() -> Lump<2> {
         Lump {
@@ -460,6 +472,7 @@ mod tests {
             beat.stands = if left { [1.0, 0.0] } else { [0.0, 1.0] };
             beat.shares = beat.stands;
             beat.moving = moving;
+            beat.bends = true;
         }
     }
 
@@ -513,10 +526,11 @@ mod tests {
             println!("{:?} {}", decision.status, decision.passes);
             for (k, Pair(pose, rest)) in outlook.iter().enumerate() {
                 println!(
-                    "{k:3} com {:.2} {:.2} {:.2} roll {:.2} v {:.2} {:.2} L {:.3} feet {:.2} {:.2} / {:.2} {:.2}",
+                    "{k:3} com {:.2} {:.2} {:.2} t {:.2} roll {:.2} v {:.2} {:.2} L {:.3} feet {:.2} {:.2} / {:.2} {:.2}",
                     pose.place.x,
                     pose.place.y,
                     pose.place.z,
+                    planner.planner.plan().inputs()[(16, k)],
                     pose.turn.i * 2.0,
                     rest[0],
                     rest[1],

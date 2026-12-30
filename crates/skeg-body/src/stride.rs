@@ -94,6 +94,8 @@ struct Memory<const G: usize> {
     /// Which move it does. `None` if it stands.
     what: Option<usize>,
     phase: f64,
+    /// How fast it goes through that now, as a part of the usual. The planner decides.
+    rate: f64,
     /// Which soles are back on the ground earlier than they should.
     early: [bool; G],
     /// How long each one has not touched the ground.
@@ -139,7 +141,7 @@ impl<const N: usize, const F: usize> Go<N, F> {
 /// Moves a robot with a list of moves and a look ahead.
 ///
 /// `N` is the number of joints, `F` that of the points of its feet, `G` that of the soles, `H` how many steps it plans ahead, and `W` the number of moves. The others follow: `K = 2 * G + 6`,
-/// `D = K + 6` and `M = 8 * G`.
+/// `D = K + 6` and `M = 8 * G + 1`.
 #[derive(Clone, Debug)]
 pub struct Stride<
     const N: usize,
@@ -227,6 +229,7 @@ impl<
             memory: Memory {
                 what: None,
                 phase: 0.0,
+                rate: 1.0,
                 early: [false; G],
                 lost: [0.0; G],
                 heading: None,
@@ -323,7 +326,8 @@ impl<
             return None;
         }
 
-        let age = self.memory.age.map(|age| age + dt);
+        // The time of the plan, which is slower or faster than the real one.
+        let age = self.memory.age.map(|age| age + dt * self.memory.rate);
         if age.is_none_or(|age| age >= self.fresh) {
             self.look_ahead(&wants, &touching, &stands, level, goal, inertia);
             self.planner
@@ -345,6 +349,11 @@ impl<
         let input = self
             .planner
             .command(&from, self.memory.age.unwrap_or(0.0))?;
+        self.memory.rate = if self.memory.what.is_some() {
+            1.0 / (1.0 + input[M - 1])
+        } else {
+            1.0
+        };
         let count = stands.iter().filter(|x| **x).count();
         let share = self.push() / count.max(1) as f64;
         let beat = Beat {
@@ -457,7 +466,7 @@ impl<
     /// The time goes on.
     fn go_on(&mut self, touching: &[bool; G], dt: f64) {
         let rhythm = self.rhythm();
-        let next = fraction(self.memory.phase + dt / rhythm.seconds);
+        let next = fraction(self.memory.phase + dt * self.memory.rate / rhythm.seconds);
         // Somebody has to stand. If a foot is late, the others wait for it, but only if there is always one on the ground.
         let stays_down = rhythm.stays * G as f64 >= 1.0;
         let waits = stays_down
@@ -510,6 +519,7 @@ impl<
                 moving: Vector2::zeros(),
                 heading: 0.0,
                 height: level + height,
+                bends: now.is_some(),
             };
             for i in 0..PARTS {
                 let rhythm = now.map_or(Rhythm::STANDS, |what| self.moves[what]);
@@ -577,7 +587,7 @@ impl<
             None,
             rhythm.lift,
             None,
-            [since, seconds],
+            [since, seconds].map(|x| x / self.memory.rate),
         );
         // Late changes of mind would throw the leg around.
         Step::Swings(way * (HASTY / way.norm().max(HASTY)))
