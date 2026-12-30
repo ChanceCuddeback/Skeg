@@ -486,6 +486,7 @@ pub const MOVES: [Move<2>; 8] = [
         over: Vector2::new(0.42, 0.0),
         low: [0.08, 0.1],
         tucks: 0.1,
+        calm: [20.0, 20.0],
         ..JUMP
     }),
 ];
@@ -501,6 +502,7 @@ const JUMP: Leap = Leap {
     low: [0.08, 0.07],
     tucks: 0.05,
     eases: [0.3, 0.1],
+    calm: [50.0, 20.0],
 };
 
 /// The one that moves it with a look ahead.
@@ -519,8 +521,6 @@ pub fn strides(robot: &Floating<f64, JOINTS>, friction: f64) -> Strides {
 
 /// How much the plan for how it turns as a whole counts, for each axis of the room.
 const TURNS: [f64; 3] = [2.0, 2.0, 0.0];
-/// The same for a leap. In the air, nothing can turn it any more.
-const LEAPS: [f64; 3] = [20.0, 20.0, 20.0];
 
 /// Its controller if it follows such a plan. Its joints matter more then: in a jog, it would throw its arms around otherwise, and fall because of that.
 pub fn strider(control: &Control<f32>) -> Control<f32> {
@@ -539,12 +539,12 @@ pub fn effort_ahead(
     state: &State<f32, JOINTS>,
     aim: &Aim<f32, JOINTS, CORNERS>,
     turning: &Vector3<f32>,
-    leaps: bool,
+    leaps: Option<f64>,
 ) -> Option<Effort<f32, JOINTS, CORNERS>> {
     let bounds = limbs.bounds::<JOINTS, NEAR>(control.robot(), state);
     let (turns, anyway) = control.robot().center_turns(state);
-    let weights = if leaps { LEAPS } else { TURNS };
-    let control = &if leaps {
+    let weights = leaps.map_or(TURNS, |calm| [calm; 3]);
+    let control = &if leaps.is_some() {
         // Its legs stretch as fast as they have to, whatever they look like while it stands.
         control.with_joints(SVector::from_fn(|i, _| if i < 12 { 1e-3 } else { 0.3 }))
     } else {

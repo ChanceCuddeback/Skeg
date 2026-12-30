@@ -38,7 +38,7 @@ pub use pose::Pose;
 pub use posture::{Found, Posture};
 pub use reach::{Reach, Sought};
 pub use sense::{Felt, Inertial, Moving, Sense, SenseState, Sight};
-pub use terrain::{Spot, Terrain, Unknown};
+pub use terrain::{Brink, Spot, Terrain, Unknown};
 pub use touch::{Noise, Strained, Touch, TouchState, Touched};
 pub use tree::{Joints, Tree};
 pub use walk::{Gait, Load, Seen, Stance, Walk, WalkState, Wish};

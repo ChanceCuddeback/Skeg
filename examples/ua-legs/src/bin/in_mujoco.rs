@@ -37,6 +37,7 @@ use skeg_body::{
 use ua_legs::{
     carry::{self, Carrier},
     choose::Chooser,
+    explore::Explorer,
     eye::{Eye, Map},
     fingers::{self, FINGERS, Picker},
     four_legs, g1, go2,
@@ -578,13 +579,15 @@ fn main() -> anyhow::Result<()> {
             let whole = g1::robot();
             let mut strides = Box::new(g1::strides(&whole, friction));
             let control = g1::strider(&control);
-            let turning = RefCell::new((Vector3::zeros(), false));
+            let turning = RefCell::new((Vector3::zeros(), None));
             let goes_out = has("jogs");
             let leaps = ["jumps", "turns", "climbs", "hops-back", "hops-up", "drops"]
                 .iter()
                 .position(|x| has(x));
             let leaps = leaps.map(|number| number + 2);
             let mut has_leapt = false;
+            let mut explorer = has("explores").then(Explorer::default);
+            let mut is_leaping = false;
             return robot.run(
                 g1::sense(),
                 g1::touch(),
@@ -598,9 +601,15 @@ fn main() -> anyhow::Result<()> {
                             turning: 0.0,
                         },
                     };
+                    let explores = explorer.as_mut().filter(|_| now > 1.0).map(|explorer| {
+                        let time = f64::from(now);
+                        explorer.wants(time, &seen.state.pose, &Finer(ground), is_leaping)
+                    });
                     let wants = |later: f64| {
                         let then = f64::from(now) + later;
-                        if let Some(what) = leaps {
+                        if let Some(explores) = explores {
+                            explores
+                        } else if let Some(what) = leaps {
                             g1::once(what, then, has_leapt)
                         } else if goes_out {
                             g1::outing(then)
@@ -613,7 +622,8 @@ fn main() -> anyhow::Result<()> {
                     };
                     let time = Elapsed::seconds(f64::from(time.since_last));
                     let go = strides.step(&seen, wants, &Finer(ground), time)?;
-                    has_leapt |= go.leaps;
+                    has_leapt |= go.leaps.is_some();
+                    is_leaping = go.leaps.is_some();
                     let (aim, turns) = go.cast();
                     *turning.borrow_mut() = (turns, go.leaps);
                     Some(aim)

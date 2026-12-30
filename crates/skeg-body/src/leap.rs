@@ -25,6 +25,8 @@ pub struct Leap {
     pub tucks: f64,
     /// For how long it gets faster in that direction and turns before it leaves the ground, and for how long it goes on after it lands, in s. When it lands, the ground stops it at once, so the second one should be short.
     pub eases: [f64; 2],
+    /// How much it counts that it turns as planned, until it lands and then, compared to how it moves. In the air, nothing can change how it turns. But whoever lands has to stop the fall above all, and may lean over for that.
+    pub calm: [f64; 2],
 }
 
 /// Where it should be at some time.
@@ -150,6 +152,7 @@ mod tests {
         low: [0.03, 0.05],
         tucks: 0.3,
         eases: [0.15, 0.1],
+        calm: [1.0, 1.0],
     };
 
     #[test]

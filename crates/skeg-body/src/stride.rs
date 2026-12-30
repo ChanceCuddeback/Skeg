@@ -238,8 +238,8 @@ pub struct Go<const N: usize, const F: usize> {
     pub turning: Vector3<f64>,
     /// Whether no foot should be on the ground.
     pub flies: bool,
-    /// Whether it leaps. Then it matters more how it turns, also about the vertical axis.
-    pub leaps: bool,
+    /// If it is in the middle of a leap: how much it counts now that it turns as planned, from [`Leap::calm`].
+    pub leaps: Option<f64>,
 }
 
 impl<const N: usize, const F: usize> Go<N, F> {
@@ -582,7 +582,9 @@ impl<
             aim,
             turning: pushes.turning * mass,
             flies: count == 0,
-            leaps: pictured.is_some(),
+            leaps: self.leaps().map(|(leap, _)| {
+                leap.calm[usize::from(self.memory.phase * leap.seconds() >= leap.air()[1])]
+            }),
         })
     }
 
@@ -803,7 +805,9 @@ impl<
                 }
             }
             self.memory.stood[g] = self.stands(g) && (touching[g] || self.memory.stood[g]);
-            self.memory.lost[g] = if touching[g] || !self.stands(g) {
+            // While it gathers for a leap, its feet are light for a moment, but they are still there.
+            let gathers = matches!(does, Move::Leaps(leap) if self.memory.phase * leap.seconds() < leap.gathers);
+            self.memory.lost[g] = if touching[g] || !self.stands(g) || gathers {
                 0.0
             } else {
                 self.memory.lost[g] + dt

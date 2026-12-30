@@ -3,6 +3,7 @@
 use skeg::nalgebra::{Vector2, Vector3};
 
 use crate::steps::Region;
+use skeg::real::{Real, real};
 
 /// What the ground is like at one place.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -11,6 +12,57 @@ pub struct Spot<S> {
     pub height: S,
     /// Which way it pushes, in the axes of the room, with a length of 1. Straight up if it is level.
     pub up: Vector3<S>,
+}
+
+/// Ground where no foot can stand, such as the edge of a box, and what comes behind it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Brink<S> {
+    /// How far the good ground goes, in m.
+    pub ends: S,
+    /// Where the next good ground begins, in m, and how much higher that is. `None` if nobody knows.
+    pub next: Option<[S; 2]>,
+}
+
+impl<S: Real> Brink<S> {
+    /// Looks along the ground from a place, in that direction and at most so far, in m. `None` if it is good all along, or if there is nothing to stand on at the place itself.
+    ///
+    /// It asks [`Terrain::safe`] every 2 cm. For something that knows no edges, every place that it knows is good.
+    pub fn ahead(
+        ground: &impl Terrain<S>,
+        from: &Vector2<S>,
+        way: &Vector2<S>,
+        far: S,
+    ) -> Option<Self> {
+        let good = |k: usize| {
+            let away = real::<S>(k as f64 * 0.02);
+            let place = from + way * away;
+            let is_good = ground.safe(&place, S::zero()).is_some();
+            (
+                away,
+                ground
+                    .spot(&place)
+                    .filter(|_| is_good)
+                    .map(|spot| spot.height),
+            )
+        };
+        let mut last = None;
+        let mut ends: Option<(S, S)> = None;
+        for (away, height) in (0..).map(good).take_while(|(away, _)| *away <= far) {
+            match (ends, last, height) {
+                (None, _, Some(height)) => last = Some((away, height)),
+                (None, Some(end), None) => ends = Some(end),
+                (None, None, None) => {}
+                (Some((ends, here)), _, Some(height)) => {
+                    return Some(Self {
+                        ends,
+                        next: Some([away, height - here]),
+                    });
+                }
+                (Some(_), ..) => {}
+            }
+        }
+        ends.map(|(ends, _)| Self { ends, next: None })
+    }
 }
 
 /// Something that knows the ground, such as a map from a camera, or what the feet have felt so far.
