@@ -10,6 +10,7 @@ use skeg::{
 use crate::{
     Aim, Floating, Foot, Leap, Pose, Pull, Seen, State, Step, Terrain, Whole, Wish,
     foresight::{Beat, Foresight, Lump, Outlook},
+    leap::Touch,
     walk::{heading, swing},
 };
 
@@ -32,6 +33,8 @@ const SLOW: f64 = 0.15;
 const HASTY: f64 = 60.0;
 /// The same for a leap, where all feet are in the air at the same time and do not push the robot around.
 const QUICK: f64 = 200.0;
+/// So long after it lands, the shock is over, in s.
+const SHOCK: f64 = 0.03;
 /// How quickly it learns that it is always too fast or too slow, in 1/s, and the most that it corrects that by, in m/s. The model of the plan is never quite right.
 const LEARN: f64 = 1.0;
 const TRIM: f64 = 0.3;
@@ -182,7 +185,11 @@ struct Began<const G: usize> {
     center: Vector2<f64>,
     level: f64,
     lands: f64,
+    /// How far it goes over the ground, in the axes of the room.
+    way: Vector2<f64>,
     heading: f64,
+    /// When it felt the ground again, and what it was like shortly after that.
+    touched: Option<(f64, Touch)>,
 }
 
 /// What somebody wants the robot to do at some time.
@@ -430,6 +437,7 @@ impl<
         self.choose(&now, &center, &moving, &soles, looks, ground);
         let speeds = middles(&self.groups, &feet.map(|(_, speed)| speed));
         self.go_on(&touching, &speeds, dt);
+        self.touch(&touching, &soles, &center, &moving);
         let stands: [bool; G] = core::array::from_fn(|g| self.stands(g));
         let pictured = self
             .leaps()
@@ -605,29 +613,38 @@ impl<
         }
     }
 
-    /// Where a leap goes if it begins now.
+    /// Where a leap goes if it begins now. `None` as long as it does not know the ground there, or if that is no place for its feet.
     fn begin(
-        &self,
         leap: &Leap,
         soles: &[Vector3<f64>; G],
         center: Vector2<f64>,
         heading: f64,
         ground: &impl Terrain<f64>,
-    ) -> Began<G> {
+    ) -> Option<Began<G>> {
         let middle = soles.iter().sum::<Vector3<f64>>() / G as f64;
         let to = middle.xy() + (about_z(heading) * leap.over.push(0.0)).xy();
-        // Its feet know how high the ground is here, and its eyes how much higher it is there.
         let spot = |place: &Vector2<f64>| Some(ground.spot(place)?.height);
-        let higher = spot(&to)
-            .zip(spot(&middle.xy()))
-            .map_or(0.0, |(there, here)| there - here);
-        Began {
+        // Its feet know how high the ground is here, and its eyes how much higher it is there.
+        let off: Vector2<f64> = soles
+            .iter()
+            .filter_map(|sole| Some(sole.z - spot(&sole.xy())?))
+            .fold(Vector2::zeros(), |sum, off| sum + Vector2::new(off, 1.0));
+        let (to, lands) = if off.y > 0.0 {
+            let to = ground.safe(&to, leap.within)?;
+            (to, spot(&to)? + off.x / off.y)
+        } else {
+            // Whoever sees nothing believes that it goes on like below the feet.
+            (to, middle.z)
+        };
+        Some(Began {
             middle: middle.xy(),
             center,
             level: middle.z,
-            lands: middle.z + higher,
+            lands,
+            way: to - middle.xy(),
             heading,
-        }
+            touched: None,
+        })
     }
 
     /// What it should be like at some time of a leap.
@@ -638,22 +655,20 @@ impl<
             center: Vector2::zeros(),
             level: 0.0,
             lands: 0.0,
+            way: Vector2::zeros(),
             heading: 0.0,
+            touched: None,
         });
-        self.picture(leap, &began, phase, lump.gravity, lump.height)
+        Self::picture(leap, &began, phase, lump.gravity, lump.height)
     }
 
-    #[allow(clippy::unused_self, reason = "it belongs to the others")]
-    fn picture(
-        &self,
-        leap: &Leap,
-        began: &Began<G>,
-        phase: f64,
-        gravity: f64,
-        height: f64,
-    ) -> Pictured {
-        let path = leap.path(phase * leap.seconds(), began.lands - began.level, gravity);
-        let way = (about_z(began.heading) * leap.over.push(0.0)).xy();
+    fn picture(leap: &Leap, began: &Began<G>, phase: f64, gravity: f64, height: f64) -> Pictured {
+        let (time, up) = (phase * leap.seconds(), began.lands - began.level);
+        let mut path = leap.path(time, up, gravity);
+        if let Some((_, touch)) = began.touched {
+            (path.above, path.rising, path.speeding) = leap.rests(time, up, &touch);
+        }
+        let way = began.way;
         Pictured {
             height: began.level + height + path.above,
             rising: path.rising,
@@ -703,8 +718,10 @@ impl<
         let Some(what) = self.memory.what else {
             let is_calm = rest.x.abs() < lump.sole[0].max(0.03) && rest.y.abs() < 0.05;
             if is_still && is_calm {
-                if let Some(leap) = leap.filter(|_| moving.norm() < SLOW) {
-                    self.memory.began = Some(self.begin(&leap, soles, center.xy(), looks, ground));
+                if let Some(leap) = leap.filter(|_| moving.norm() < SLOW)
+                    && let Some(began) = Self::begin(&leap, soles, center.xy(), looks, ground)
+                {
+                    self.memory.began = Some(began);
                     (self.memory.what, self.memory.phase) = (Some(now.what), 0.0);
                 }
                 return;
@@ -792,6 +809,41 @@ impl<
                 self.memory.lost[g] + dt
             };
         }
+        // Whoever lands early in a leap has to push at once, so the time jumps there.
+        if let Move::Leaps(leap) = does
+            && self.memory.early.contains(&true)
+        {
+            self.memory.phase = leap.air()[1] / leap.seconds();
+            self.memory.early = [false; G];
+        }
+    }
+
+    /// When it lands, the ground stops a part of its body at once. So it comes to rest from there, and not from where the sketch would be. Whoever sticks to that would push less because it falls less.
+    fn touch(
+        &mut self,
+        touching: &[bool; G],
+        soles: &[Vector3<f64>; G],
+        center: &Vector3<f64>,
+        moving: &Vector3<f64>,
+    ) {
+        let Some((leap, mut began)) = self.leaps() else {
+            return;
+        };
+        let time = self.memory.phase * leap.seconds();
+        let first = began.touched.map_or(time, |(first, _)| first);
+        if time < leap.air()[1] || !touching.contains(&true) || time - first > SHOCK {
+            return;
+        }
+        let count = touching.iter().filter(|x| **x).count() as f64;
+        let sum: f64 = (0..G).filter(|g| touching[*g]).map(|g| soles[g].z).sum();
+        began.lands = sum / count;
+        let touch = Touch {
+            time,
+            above: center.z - began.level - self.planner.ahead().lump.height,
+            rising: moving.z,
+        };
+        began.touched = Some((first, touch));
+        self.memory.began = Some(began);
     }
 
     /// Tells the planner what should happen from now on.
@@ -827,7 +879,7 @@ impl<
             // What it should be like when this step begins.
             let leap = match does(now) {
                 Move::Leaps(leap) => began.map(|began| {
-                    let pictured = self.picture(&leap, &began, phase, lump.gravity, lump.height);
+                    let pictured = Self::picture(&leap, &began, phase, lump.gravity, lump.height);
                     (leap, began, pictured)
                 }),
                 Move::Goes(_) => None,
@@ -836,8 +888,7 @@ impl<
                 let doing = does(now);
                 let push = match (doing, began) {
                     (Move::Leaps(leap), Some(began)) => {
-                        self.picture(&leap, &began, phase, lump.gravity, lump.height)
-                            .push
+                        Self::picture(&leap, &began, phase, lump.gravity, lump.height).push
                     }
                     _ => now.map_or(1.0, |what| self.pushes[what]),
                 };
@@ -880,14 +931,14 @@ impl<
                 landed |= now.is_none() || phase * leap.seconds() >= leap.air()[1];
                 beat.grounds = [if landed { began.lands } else { began.level }; G];
                 if landed {
-                    let to = began.middle + (about_z(began.heading) * leap.over.push(0.0)).xy();
+                    let to = began.middle + began.way;
                     let mean = lump.homes.iter().sum::<Vector2<f64>>() / G as f64;
                     let faces = about_z(began.heading + leap.turns.z);
                     beat.places = lump
                         .homes
                         .map(|home| Some(to + (faces * (home - mean).push(0.0)).xy()));
                 }
-                place = began.middle + (about_z(began.heading) * leap.over.push(0.0)).xy();
+                place = began.middle + began.way;
             } else {
                 upright = near(about_z(heading), &upright);
                 beat.moving =

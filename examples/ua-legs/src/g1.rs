@@ -441,10 +441,10 @@ pub fn walk_of<S: Real>(robot: &Floating<f64, JOINTS>) -> Walk<S, JOINTS, CORNER
 }
 
 /// It walks or jogs, and looks 0.8 s ahead. For a computer: it takes 500 KB and some ms for each plan.
-pub type Strides = Stride<JOINTS, CORNERS, 2, 10, 16, 17, 20, 7>;
+pub type Strides = Stride<JOINTS, CORNERS, 2, 10, 16, 17, 20, 8>;
 
-/// Its moves: 0 is a walk, and 1 is a jog, in which both feet are off the ground for a moment after each step. The others happen once: 2 is a jump ahead, 3 one with a quarter turn to the left, 4 one onto a box, if it sees one there, 5 one back, and 6 one that is as high as it can.
-pub const MOVES: [Move<2>; 7] = [
+/// Its moves: 0 is a walk, and 1 is a jog, in which both feet are off the ground for a moment after each step. The others happen once: 2 is a jump ahead, 3 one with a quarter turn to the left, 4 one onto a box, if it sees one there, 5 one back, 6 one that is as high as it can, and 7 one down from a box.
+pub const MOVES: [Move<2>; 8] = [
     Move::Goes(Rhythm {
         seconds: 0.7,
         lands: [0.0, 0.5],
@@ -481,6 +481,13 @@ pub const MOVES: [Move<2>; 7] = [
         settles: 0.7,
         ..JUMP
     }),
+    Move::Leaps(Leap {
+        flies: 0.36,
+        over: Vector2::new(0.42, 0.0),
+        low: [0.08, 0.1],
+        tucks: 0.1,
+        ..JUMP
+    }),
 ];
 
 /// It jumps up on the spot.
@@ -489,6 +496,7 @@ const JUMP: Leap = Leap {
     flies: 0.32,
     settles: 0.6,
     over: Vector2::new(0.0, 0.0),
+    within: 0.15,
     turns: Vector3::new(0.0, 0.0, 0.0),
     low: [0.08, 0.07],
     tucks: 0.05,
@@ -512,7 +520,7 @@ pub fn strides(robot: &Floating<f64, JOINTS>, friction: f64) -> Strides {
 /// How much the plan for how it turns as a whole counts, for each axis of the room.
 const TURNS: [f64; 3] = [2.0, 2.0, 0.0];
 /// The same for a leap. In the air, nothing can turn it any more.
-const LEAPS: [f64; 3] = [50.0, 50.0, 50.0];
+const LEAPS: [f64; 3] = [20.0, 20.0, 20.0];
 
 /// Its controller if it follows such a plan. Its joints matter more then: in a jog, it would throw its arms around otherwise, and fall because of that.
 pub fn strider(control: &Control<f32>) -> Control<f32> {
@@ -570,10 +578,10 @@ pub fn outing(time: f64) -> Want {
     }
 }
 
-/// It does this move from 1 s on, and then stands. For a leap, that is once.
-pub fn once(what: usize, time: f64) -> Want {
+/// It does this leap as soon as it can from 1 s on, until it `has` done it, and then stands.
+pub fn once(what: usize, time: f64, has: bool) -> Want {
     Want {
-        what: if (1.0..1.2).contains(&time) { what } else { 0 },
+        what: if time >= 1.0 && !has { what } else { 0 },
         wish: Wish {
             moving: Vector2::zeros(),
             turning: 0.0,

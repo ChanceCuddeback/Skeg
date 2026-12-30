@@ -15,6 +15,8 @@ pub struct Leap {
     pub settles: f64,
     /// Where it lands, ahead and to the left, in m.
     pub over: Vector2<f64>,
+    /// How far from there it may land instead if the ground is no good there, in m.
+    pub within: f64,
     /// How much it turns, about the axis along this vector, in rad. The axes are its own when it begins: a somersault ahead is 2π about y, and half a turn to the left is π about z.
     pub turns: Vector3<f64>,
     /// How much lower its center of mass is than usual when it leaves the ground and when it lands, in m. So its legs are not straight then. The straighter a leg is, the faster its knee has to turn to push on.
@@ -35,6 +37,14 @@ pub(crate) struct Path {
     /// Which part of the way and of the turn is over, and how much more per second.
     pub part: f64,
     pub pace: f64,
+}
+
+/// When it was where after it landed, and how fast it rose then.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Touch {
+    pub time: f64,
+    pub above: f64,
+    pub rising: f64,
 }
 
 impl Leap {
@@ -73,15 +83,12 @@ impl Leap {
                 -gravity,
             )
         } else {
-            let x = f64::min((time - on) / settles, 1.0);
-            let (lands, y) = (leaves - gravity * flies, 1.0 - x);
-            // From `low` below where it ends, and with that speed.
-            (
-                up - low * y * y * (1.0 + 2.0 * x) + lands * settles * x * y * y,
-                low * 6.0 * x * y / settles + lands * y * (1.0 - 3.0 * x),
-                low * 6.0 * (1.0 - 2.0 * x) / (settles * settles)
-                    + lands * (6.0 * x - 4.0) / settles,
-            )
+            let lands = Touch {
+                time: on,
+                above: up - low,
+                rising: leaves - gravity * flies,
+            };
+            self.rests(time, up, &lands)
         };
         // It gets as fast as it should while it still pushes, and slows down after it lands.
         let [before, after] = self.eases;
@@ -107,6 +114,18 @@ impl Leap {
             part,
             pace,
         }
+    }
+
+    /// Comes to rest from where it really is after it landed: how much higher than usual its center of mass is, how fast it rises, and how that changes.
+    pub(crate) fn rests(&self, time: f64, up: f64, from: &Touch) -> (f64, f64, f64) {
+        let settles = f64::max(self.seconds() - from.time, 0.1);
+        let x = ((time - from.time) / settles).clamp(0.0, 1.0);
+        let (low, lands, y) = (up - from.above, from.rising, 1.0 - x);
+        (
+            up - low * y * y * (1.0 + 2.0 * x) + lands * settles * x * y * y,
+            low * 6.0 * x * y / settles + lands * y * (1.0 - 3.0 * x),
+            low * 6.0 * (1.0 - 2.0 * x) / (settles * settles) + lands * (6.0 * x - 4.0) / settles,
+        )
     }
 
     /// How long its legs are, as a part of how long they are if it stands, for some part of the flight.

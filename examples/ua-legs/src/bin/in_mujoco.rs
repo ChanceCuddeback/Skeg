@@ -16,7 +16,7 @@
 //! - `plans`: it plans three steps ahead instead of one.
 //! - `exact`, `nearest`, `sparse`, `grid`, `route`, `tree`: that [`Planner`](skeg_body::steps::Planner) chooses where to step, so that no foot lands on an edge.
 //! - `motors`: it knows how strong its motors are at each speed, and does not ask them for more, see [`WholeBody::with_motors`].
-//! - `ahead`: another controller, which looks 0.8 s ahead with the momentum of the whole robot, see [`Stride`](skeg_body::stride::Stride). With `jogs`, it goes for an outing in which it walks and jogs. With `jumps`, `turns`, `climbs`, `hops-back` or `hops-up`, it stands and leaps once: ahead, with a quarter turn, onto what is in front of it, back, or as high as it can.
+//! - `ahead`: another controller, which looks 0.8 s ahead with the momentum of the whole robot, see [`Stride`](skeg_body::stride::Stride). With `jogs`, it goes for an outing in which it walks and jogs. With `jumps`, `turns`, `climbs`, `hops-back`, `hops-up` or `drops`, it stands and leaps once: ahead, with a quarter turn, onto what is in front of it, back, as high as it can, or down from where it is.
 //! - `plan:NAME`: for `go2-leap`, which of the plans in `tests/reference/go2_jump.txt` a Go2 follows.
 
 use std::{
@@ -335,6 +335,10 @@ impl<T: Terrain<f32>> Terrain<f64> for Finer<'_, T> {
             up: spot.up.cast(),
         })
     }
+
+    fn safe(&self, place: &Vector2<f64>, within: f64) -> Option<Vector2<f64>> {
+        Some(self.0.safe(&place.cast(), within as f32)?.cast())
+    }
 }
 
 /// What is closer than that to a point of a foot is below that foot, in m.
@@ -576,10 +580,11 @@ fn main() -> anyhow::Result<()> {
             let control = g1::strider(&control);
             let turning = RefCell::new((Vector3::zeros(), false));
             let goes_out = has("jogs");
-            let leaps = ["jumps", "turns", "climbs", "hops-back", "hops-up"]
+            let leaps = ["jumps", "turns", "climbs", "hops-back", "hops-up", "drops"]
                 .iter()
                 .position(|x| has(x));
             let leaps = leaps.map(|number| number + 2);
+            let mut has_leapt = false;
             return robot.run(
                 g1::sense(),
                 g1::touch(),
@@ -596,7 +601,7 @@ fn main() -> anyhow::Result<()> {
                     let wants = |later: f64| {
                         let then = f64::from(now) + later;
                         if let Some(what) = leaps {
-                            g1::once(what, then)
+                            g1::once(what, then, has_leapt)
                         } else if goes_out {
                             g1::outing(then)
                         } else {
@@ -608,6 +613,7 @@ fn main() -> anyhow::Result<()> {
                     };
                     let time = Elapsed::seconds(f64::from(time.since_last));
                     let go = strides.step(&seen, wants, &Finer(ground), time)?;
+                    has_leapt |= go.leaps;
                     let (aim, turns) = go.cast();
                     *turning.borrow_mut() = (turns, go.leaps);
                     Some(aim)
