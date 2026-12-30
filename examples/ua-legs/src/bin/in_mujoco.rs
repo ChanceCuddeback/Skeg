@@ -534,6 +534,8 @@ fn main() -> anyhow::Result<()> {
                 },
             );
         }
+        // Whoever chooses where to step may have to get up high stairs. That takes its whole body.
+        let is_calm = chooser.is_none();
         return robot.run(
             g1::sense(),
             g1::touch(),
@@ -543,6 +545,8 @@ fn main() -> anyhow::Result<()> {
                 let control = believing(&control, friction);
                 if is_careless {
                     control.step(state, aim)
+                } else if is_calm {
+                    g1::effort_calm(&control, &limbs, state, aim)
                 } else {
                     g1::effort(&control, &limbs, state, aim)
                 }

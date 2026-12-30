@@ -167,6 +167,30 @@ pub fn limbs<S: Real>() -> Limbs<S, { LIMBS.len() }, { PAIRS.len() }> {
     Limbs::new(LIMBS.map(limb), PAIRS, real(0.005), real(20.0))
 }
 
+/// How quickly it stops turning as a whole, in 1/s, and how much that counts, for each axis of the room: roll, pitch and yaw.
+///
+/// About z, it may turn: its arms and legs swing anyway, and it also walks curves.
+const CALMS: f64 = 5.0;
+const CALM: [f64; 3] = [10.0, 10.0, 0.0];
+
+/// It should not turn about its center of mass, whichever parts of it move. (Regulation of the centroidal angular momentum.)
+///
+/// [`Walk`] plans its steps as if all of its mass were in one point, which cannot turn. Without this, the controller is free to throw its trunk and its arms around to push its center of mass to where that plan wants it.
+pub fn calm<S: Real>(
+    robot: &Floating<S, JOINTS>,
+    state: &State<S, JOINTS>,
+) -> [Option<Pull<S, JOINTS>>; 3] {
+    let (turns, anyway) = robot.center_turns(state);
+    let [_, now] = robot.momentum(state);
+    core::array::from_fn(|axis| {
+        (CALM[axis] > 0.0).then(|| Pull {
+            along: turns[axis],
+            by: -now[axis] * real::<S>(CALMS) - anyway[axis],
+            weight: real::<S>(CALM[axis]) / robot.total_mass(),
+        })
+    })
+}
+
 /// What its motors have to do, without hitting itself.
 pub fn effort<S: Real>(
     control: &Control<S>,
@@ -176,6 +200,20 @@ pub fn effort<S: Real>(
 ) -> Option<Effort<S, JOINTS, CORNERS>> {
     let bounds = limbs.bounds::<JOINTS, NEAR>(control.robot(), state);
     control.step_within::<NEAR, { 98 + NEAR }>(state, aim, &bounds)
+}
+
+/// The same, and it does not turn as a whole, as [`calm`] says. For walking on ground without high steps.
+///
+/// Its trunk and its arms are quieter then, and it survives more shoves. But it needs them to get up stairs of 10 cm: with this, it fell on all of them, and without it, on none.
+pub fn effort_calm<S: Real>(
+    control: &Control<S>,
+    limbs: &Limbs<S, { LIMBS.len() }, { PAIRS.len() }>,
+    state: &State<S, JOINTS>,
+    aim: &Aim<S, JOINTS, CORNERS>,
+) -> Option<Effort<S, JOINTS, CORNERS>> {
+    let bounds = limbs.bounds::<JOINTS, NEAR>(control.robot(), state);
+    let calm = calm(control.robot(), state);
+    control.step_towards::<3, 33, NEAR, { 98 + NEAR }>(state, aim, &calm, &bounds)
 }
 
 /// The same, and it also moves as somebody else wants, such as with a hand.

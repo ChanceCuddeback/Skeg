@@ -791,6 +791,35 @@ impl<S: Real, const N: usize> Floating<S, N> {
         })
     }
 
+    /// How the robot turns about its center of mass, along each axis of the room, for each way in which it can move, in kg m²/s. (The angular part of the centroidal momentum matrix.) And how that changes if nothing speeds up, in N m.
+    ///
+    /// Multiplied with the speeds, that is the second part of the [`momentum`](Self::momentum). Multiplied with accelerations, and with the second answer added, it is how fast that changes.
+    pub fn center_turns(&self, state: &State<S, N>) -> ([Whole<S, N>; 3], Vector3<S>) {
+        let mass = self.mass(state);
+        let turn = state.pose.matrix::<S>();
+        let away = self.center_of_mass(state) - state.pose.place;
+        let turns = core::array::from_fn(|axis| {
+            // What turns it about its center turns it about its base, without what only moves the center.
+            let about = turn.row(axis);
+            let aside = Vector3::ith(axis, S::one()).cross(&away);
+            let of = |base: &dyn Fn(usize) -> S| {
+                let turned = about[0] * base(3) + about[1] * base(4) + about[2] * base(5);
+                turned - (aside[0] * base(0) + aside[1] * base(1) + aside[2] * base(2))
+            };
+            Whole {
+                moving: Vector3::from_fn(|i, _| of(&|row| mass.base[(row, i)])),
+                turning: Vector3::from_fn(|i, _| of(&|row| mass.base[(row, 3 + i)])),
+                joints: SVector::from_fn(|i, _| of(&|row| mass.coupling[(row, i)])),
+            }
+        });
+        // Gravity does not turn anything about its center, so it cancels.
+        let anyway = self.forces(state, &Whole::zeros());
+        (
+            turns,
+            state.pose.turn * anyway.turning - away.cross(&anyway.moving),
+        )
+    }
+
     /// Keeps a [`Posture`](crate::Posture) from falling over: its center of mass stays above the area between some places on the ground, and away from the edge of that by `margin`, in m.
     ///
     /// The places are in the axes of the room, in any order, such as where the corners of its feet stand. z is up. There is one bound for each edge, and `None` for those that are inside.

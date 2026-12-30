@@ -279,6 +279,26 @@ What it cannot do: it does not wait until it stands still. In the misses that we
 **One thing that looked like a weak grip was the simulation.** Things slid out of the hand by 5 mm each second while the robot walked, however hard it held them, and however slippery they were. MuJoCo stops something that slides within a time that one can choose, and it leaves out
 how contacts speed up in a hand that turns. So the thing slid all the time, and half as long a time made it slide less than half as fast: 21, 10, 3, 0.7 and 0.1 mm in 2 s for 0.04, 0.02, 0.01, 0.005 and 0.0025 s. Now that is 0.004 s for boxes and for things. What is really slippery (0.1) still falls.
 
+## Then: a humanoid that does not throw its arms around
+
+While it walked, its trunk and its arms moved fast. No term was missing in the dynamics of its joints: `Floating::forces` has all of them, compared to Drake. What was missing was a wish. `Walk` plans as if all of the mass were in one point, and one point cannot turn. So nobody told the whole-body controller
+that the robot should not turn about its center of mass either, and it swung its trunk to push that center to where the plan wanted it.
+
+Now it can have that wish (`Floating::center_turns` and `effort_calm`): the turning as a whole should stop, with 5/s, about both level axes. About the vertical axis, it may turn, because legs and arms swing against each other there. In MuJoCo, with its own sensors:
+
+| | before | with it |
+|---|---|---|
+| Turning as a whole, roll and pitch, two walks | 0.55 and 0.82 kg m²/s | 0.20 and 0.17 |
+| Shoves of 300 N, everything is hard | 17 of 24 | 20 of 24 |
+| Shoves of 360 N, everything is hard | 15 of 24 | 22 of 24 |
+| Slopes of 8°, up and down | 23 of 24 | 24 of 24 |
+| Stairs of 5 cm, no planner | 2 of 12 | 9 of 12 |
+| **Stairs of 10 cm with a planner that knows everything** | **8 of 8** | **0 of 8** |
+
+So it is only on if nobody chooses the steps: up high stairs, the robot needs its trunk. It is also off when its hands have something to do. There, it changed little (18 of 20 boxes and 18 of 20 things), and if it counted more, the arms fought against it.
+
+What is left: a plan that says how much the robot should turn, instead of always 0.
+
 ## What to do next
 
 - **Part 4,** slopes from formulas instead of numbers that carry them. It would make plans several times faster. The slopes that there are now make it easy to test.
