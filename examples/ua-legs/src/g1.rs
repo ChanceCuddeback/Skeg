@@ -479,7 +479,7 @@ const TURNS: [f64; 3] = [2.0, 2.0, 0.0];
 /// Its controller if it follows such a plan. Its joints matter more then: in a jog, it would throw its arms around otherwise, and fall because of that.
 pub fn strider(control: &Control<f32>) -> Control<f32> {
     control.with_center([true; 3]).with_weights(Weights {
-        moving: Vector3::repeat(5.0),
+        moving: Vector3::repeat(10.0),
         turning: 3.0,
         joints: 0.3,
         feet: 10.0,
