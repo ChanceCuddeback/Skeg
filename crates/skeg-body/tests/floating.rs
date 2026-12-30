@@ -203,6 +203,52 @@ fn nothing_in_free_fall_changes_the_momentum() {
     });
 }
 
+/// How a robot turns about its center of mass follows from its speeds, and how that changes from its accelerations.
+#[test]
+fn it_knows_how_it_turns_as_a_whole() {
+    each::<3>(|case, _| {
+        let (robot, state) = (&case.robot, &case.state);
+        let (turns, anyway) = robot.center_turns(state);
+        let along = |motion: &Whole<f64, 3>| {
+            let sum = |row: &Whole<f64, 3>| {
+                row.moving.dot(&motion.moving)
+                    + row.turning.dot(&motion.turning)
+                    + row.joints.dot(&motion.joints)
+            };
+            Vector3::from_fn(|axis, _| sum(&turns[axis]))
+        };
+        let [_, now] = robot.momentum(state);
+        let size = now.norm().max(1.0);
+        assert!((along(&state.speeds) - now).largest() < 1e-10 * size);
+        // The slope between a moment before and one after, with accelerations that nobody else has to know.
+        let speeding = Whole {
+            moving: Vector3::new(0.7, -1.1, 0.4),
+            turning: Vector3::new(-0.9, 0.3, 1.3),
+            joints: Vector3::new(2.0, -3.0, 1.0),
+        };
+        let [before, after] = [-1e-5, 1e-5].map(|time| {
+            let mean = state.speeds + speeding.map(|x| x * time / 2.0);
+            let there = state.plus(&{
+                let mut step = SVector::<f64, 18>::zeros();
+                step.fixed_rows_mut::<3>(0).copy_from(&(mean.moving * time));
+                step.fixed_rows_mut::<3>(3)
+                    .copy_from(&(mean.turning * time));
+                step.fixed_rows_mut::<3>(6).copy_from(&(mean.joints * time));
+                step
+            });
+            let speeds = state.speeds + speeding.map(|x| x * time);
+            robot.momentum(&State { speeds, ..there })[1]
+        });
+        let slope = (after - before) / 2e-5;
+        let expected = along(&speeding) + anyway;
+        let size = slope.norm().max(1.0);
+        assert!(
+            (slope - expected).largest() < 1e-6 * size,
+            "{slope} {expected}"
+        );
+    });
+}
+
 /// Without anybody at the joints, a robot in free fall keeps its energy.
 #[test]
 fn a_robot_that_falls_keeps_its_energy() {
