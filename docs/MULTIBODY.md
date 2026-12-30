@@ -241,8 +241,7 @@ One test began to fail only on another computer. There, sines are rounded in ano
 
 ## Then: a box between two hands
 
-The humanoid looks for a box on a table, walks to it, lifts it between its hands, and walks away with it. In MuJoCo, it did that in 20 of 20 runs on tables that nobody had tried before, and in 18 of the 20 that we also used while we built it. It never fell. In
-each run, the table is somewhere else, and the box is another one: 0.7 to 3 kg, with a friction of 0.4 to 0.8. (`python py/mujoco_carry.py --count 20`)
+The humanoid looks for a box on a table, walks to it, lifts it between its hands, and walks away with it. In MuJoCo, it did that in 38 of 40 runs, half of them on tables that we also used while we built it. It never fell. In each run, the table is somewhere else, and the box is another one: 0.7 to 3 kg, with a friction of 0.4 to 0.8. (`python py/mujoco_carry.py --count 20`)
 
 It believes little: there is something with a flat top on something flat, and it fits between two hands. Its camera says where and how large that is, to about 1 cm. Its hands have no sensors. What presses them, it feels with its motors, like its feet.
 
@@ -260,6 +259,23 @@ What it cannot do:
 - **It cannot press with more than about 50 N.** With more, its walk gets restless. So boxes of 3 kg with a friction of 0.4 are close to the end.
 - **If it loses the box, it only looks again on the table,** and not on the floor.
 - It walks by what its feet feel. The map of its eyes takes the table for a stair.
+
+## Then: a hand with fingers
+
+The same humanoid picks up a can or a square block with the hand that Unitree sells for it, with three fingers and seven motors. It did that in 17 of 20 runs on tables that nobody had tried before, and in 19 of the 20 that we used while we built it. It never fell.
+The things weigh 100 to 600 g, are 4 to 7 cm wide and 10 to 22 cm high, and have a friction of 0.4 to 0.9. (`python py/mujoco_fingers.py --count 20`, and `--from 300` for the others)
+
+Its fingers feel nothing. They only know how far they are bent, and what their motors do. That is enough:
+
+- **They pull a bit all the time, and go around whatever is there.** Nobody plans where they touch it.
+- **Then they stay like that.** If they only pulled, the thumb would give way to the two fingers.
+- **If they close all the way, there is nothing in between.** Then the robot steps back and begins again.
+- **The arm learns what pulls it down,** such as the weight of the thing and friction in its joints. Without that, the palm turned down by 30° while it walked.
+
+What it cannot do: in most of the runs that we looked at where it failed, the palm pushed something slim over before the fingers closed. If something lies on the table, it does not know how to take it. In the simulation, its fingers go through each other and through its own body.
+
+**One thing that looked like a weak grip was the simulation.** Things slid out of the hand by 5 mm each second while the robot walked, however hard it held them, and however slippery they were. MuJoCo stops something that slides within a time that one can choose, and it leaves out
+how contacts speed up in a hand that turns. So the thing slid all the time, and half as long a time made it slide less than half as fast: 21, 10, 3, 0.7 and 0.1 mm in 2 s for 0.04, 0.02, 0.01, 0.005 and 0.0025 s. Now that is 0.004 s for boxes and for things. What is really slippery (0.1) still falls.
 
 ## What to do next
 

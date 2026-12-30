@@ -146,7 +146,7 @@ if __name__ == "__main__":
     if "--film" in sys.argv:
         sys.exit(print(film(given("--seed", 100), given("--film", ""))))
     with Pool() as pool:
-        results = pool.map(judge, range(100, 100 + given("--count", 20)), chunksize=1)
+        results = pool.map(judge, range(given("--from", 100), given("--from", 100) + given("--count", 20)), chunksize=1)
     for seed, up, held, rose, until, stage in results:
         print(f"{seed}: {'carries it' if held else 'does not' if up else f'FELL after {until:.1f} s'}, it rose by {100 * rose:.0f} cm; {stage.mass:.1f} kg, {' x '.join(f'{100 * x:.0f}' for x in stage.size)} cm, friction {stage.friction:.2f}, table {100 * stage.high:.0f} cm")
     print(f"carried: {sum(held for _, _, held, *_ in results)} of {len(results)}, and up at the end: {sum(up for _, up, *_ in results)}")
