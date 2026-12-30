@@ -6,9 +6,7 @@ use skeg::{
     manifold::Manifold,
     nalgebra::{SVector, UnitQuaternion, Vector2, Vector3},
 };
-use skeg_body::{
-    Aim, Effort, Floating, Joints, Limb, Limbs, Pose, Pull, Reach, Sought, State, Wish,
-};
+use skeg_body::{Aim, Effort, Floating, Joints, Limb, Limbs, Pose, Reach, Sought, State, Wish};
 
 use crate::{
     approach::{Approach, At},
@@ -65,8 +63,6 @@ const GRIPS: f32 = 1.2;
 const LIFTS: [f32; 2] = [0.12, 0.08];
 /// How long it takes its hand to follow if its body goes up or down, in s.
 const RISES: f32 = 0.7;
-/// How much it counts that it does not turn as a whole on the way, compared to [`g1::calm`].
-const CALM: f32 = 0.5;
 /// How fast it changes its pace, in m/s² and rad/s².
 const SPEEDS_UP: f32 = 0.25;
 
@@ -520,13 +516,8 @@ impl Picker {
         if !matches!(self.doing, Doing::Leaves { .. }) {
             return control.step_towards::<6, 36, NEAR, { 98 + NEAR }>(state, aim, &pulls, &bounds);
         }
-        // On the way, it should not turn as a whole. That counts half as much as without anything in its hand. Otherwise, its arms fight against that.
-        let calm = g1::calm(&self.robot, state).map(|pull| {
-            pull.map(|pull| Pull {
-                weight: pull.weight * CALM,
-                ..pull
-            })
-        });
+        // On the way, it should not turn as a whole.
+        let calm = g1::calm(&self.robot, state);
         let all = core::array::from_fn(|i| if i < 6 { pulls[i] } else { calm[i - 6] });
         control.step_towards::<9, 39, NEAR, { 98 + NEAR }>(state, aim, &all, &bounds)
     }
