@@ -1230,7 +1230,7 @@ fn closest<S: Real>(
 /// the goal may move. If something is in its way, `edge` says how high that is, and how long it takes to come down behind it.
 /// If it `waits`, it only goes up.
 /// If there is a `pace`, it never goes 1 m faster than in so many s, and shorter ways as much slower as if it always sped up in the same way. So it may land late.
-fn swing<S: Real>(
+pub(crate) fn swing<S: Real>(
     (place, speed): &(Vector3<S>, Vector3<S>),
     goal: &Vector3<S>,
     waits: bool,
@@ -1427,7 +1427,7 @@ fn level<S: Real>(x: &Vector3<S>) -> Vector3<S> {
 }
 
 /// Where its x axis points, seen from above.
-fn heading<S: Real>(pose: &Pose<S>) -> S {
+pub(crate) fn heading<S: Real>(pose: &Pose<S>) -> S {
     let ahead = pose.turn * Vector3::x();
     RealField::atan2(ahead.y, ahead.x)
 }
