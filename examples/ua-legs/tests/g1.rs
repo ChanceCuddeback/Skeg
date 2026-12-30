@@ -4,8 +4,10 @@ use skeg::{
     Controller, Elapsed,
     nalgebra::{Quaternion, SVector, UnitQuaternion, Vector2, Vector3},
 };
-use skeg_body::{Aim, Pose, Seen, State, Walk, WalkState, Whole, Wish};
-use ua_legs::g1::{CORNERS, JOINTS, feet, limbs, robot, standing, walk};
+use skeg_body::{Aim, Effort, Pose, Seen, State, Walk, WalkState, Whole, Wish};
+use ua_legs::g1::{
+    CORNERS, JOINTS, control, effort, effort_calm, feet, limbs, robot, standing, walk,
+};
 
 fn numbers(text: &str, name: &str) -> Vec<f64> {
     let line = text
@@ -212,4 +214,40 @@ fn it_does_not_touch_itself() {
     let gap = near[0].unwrap().gap;
     println!("the closest parts are {:.1} mm apart", gap * 1000.0);
     assert!(gap > 0.005);
+}
+
+/// If its trunk and its arms turn fast, it slows down as a whole, and nearly as quickly as it should. Without [`effort_calm`], it does not care.
+#[test]
+fn it_stops_turning_as_a_whole() {
+    let (control, limbs) = (control::<f64>(0.6), limbs::<f64>());
+    let mut state = standing::<f64>();
+    // The trunk bends to the side and ahead, and both arms swing.
+    for (joint, speed) in [(13, 1.0), (14, 1.5), (15, 3.0), (22, 3.0)] {
+        state.speeds.joints[joint] = speed;
+    }
+    let mut walk = walk::<f64>();
+    let seen = Seen {
+        state,
+        touching: [true; 8],
+        wish: Wish {
+            moving: Vector2::zeros(),
+            turning: 0.0,
+        },
+    };
+    let aim = walk.step(&seen, Elapsed::seconds(0.002)).unwrap();
+    let robot = control.robot();
+    let ([_, now], (turns, anyway)) = (robot.momentum(&state), robot.center_turns(&state));
+    let changes = |effort: Effort<f64, 29, 8>| {
+        let by = effort.accelerations;
+        Vector2::from_fn(|axis, _| {
+            let row = &turns[axis];
+            row.moving.dot(&by.moving) + row.turning.dot(&by.turning) + row.joints.dot(&by.joints)
+        }) + anyway.xy()
+    };
+    let wanted = -now.xy() * 5.0;
+    let off = |effort: Option<_>| (changes(effort.unwrap()) - wanted).norm() / wanted.norm();
+    let calm = off(effort_calm(&control, &limbs, &state, &aim));
+    let usual = off(effort(&control, &limbs, &state, &aim));
+    println!("{now}, off by {calm:.2} of what it should do, and without that by {usual:.2}");
+    assert!(calm < 0.3 && usual > 2.0 * calm, "{calm} {usual}");
 }
