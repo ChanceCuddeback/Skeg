@@ -18,14 +18,17 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
-from mujoco_legs import ROOT, simulate
+from mujoco_legs import ROOT, Stage, simulate
 from mujoco_sight import Sight
 
 HANDS = Path(__file__).parent / "g1_hands.txt"
 SECONDS = 32
+# How fast MuJoCo stops something that slides although it should not, in s. It leaves out how contacts speed up in a hand that turns, so there, things always slide a bit, however hard somebody holds them.
+# With the usual 0.02, that was 1 cm in 2 s while the robot walked, with 0.01 3 mm, and with 0.005 less than 1 mm.
+HARD = 0.004
 
 
-class Table:
+class Table(Stage):
     """A table with a box on it, another one for each seed."""
 
     def __init__(self, seed):
@@ -43,14 +46,14 @@ class Table:
         self.world = f'<geom name="table" type="box" size="0.3 0.6 0.02" pos="{self.far + 0.3} 0 {self.high - 0.02}" friction="0.6"/>' + legs
         # The friction of the box counts, whatever touches it.
         self.things = (f'<body name="box" pos="{" ".join(map(str, place))}" quat="{np.cos(self.turn / 2)} 0 0 {np.sin(self.turn / 2)}"><freejoint name="box"/>'
-                       f'<geom name="box" type="box" size="{half}" mass="{self.mass}" friction="{self.friction} 0.005 0.0001" priority="1" condim="4" rgba="0.8 0.5 0.2 1"/></body>')
+                       f'<geom name="box" type="box" size="{half}" mass="{self.mass}" friction="{self.friction} 0.005 0.0001" priority="1" condim="4" solref="{HARD} 1" rgba="0.8 0.5 0.2 1"/></body>')
         self.start, self.rows = place, []
 
     def begin(self, robot):
         self.robot = robot
         self.box = robot.model.joint("box").qposadr[0]
 
-    def look(self, time):
+    def look(self, time, answer):
         self.rows.append(np.r_[time, self.robot.data.qpos[self.box :][:7], self.robot.data.qpos[:7], self.robot.data.qpos[self.robot.positions]])
 
     def held(self):
@@ -92,9 +95,14 @@ def shapes(folder):
     HANDS.write_text("# py/mujoco_carry.py wrote this from the Unitree G1 in MuJoCo Menagerie. For each hand: its link, and x, y, z of points around it, in m.\n" + "\n".join(rows) + "\n")
 
 
-def film(seed, looks, out=ROOT / "output/carry.mp4", speed=2.0):
+def film(seed, looks):
     """The run as it was, with the robot as it looks in MuJoCo Menagerie."""
     stage, _ = run(seed)
+    return draw(stage, looks, ROOT / "output/carry.mp4", (mujoco.mjtGeom.mjGEOM_BOX, stage.size / 2))
+
+
+def draw(stage, looks, out, thing_shape, joints=None, speed=2.0, close=2.6):
+    """Writes a video of what a stage remembers: in each row the time, the place of the thing, and the state of the robot. `joints` says which joints of the model these are, if not all of them in order."""
     rows = np.array(stage.rows)
     spec = mujoco.MjSpec.from_file(looks)
     spec.visual.global_.offwidth, spec.visual.global_.offheight = 960, 720
@@ -112,16 +120,18 @@ def film(seed, looks, out=ROOT / "output/carry.mp4", speed=2.0):
             world.add_geom(type=box, size=[0.02, 0.02, stage.high / 2 - 0.02], pos=[stage.far + x, y, stage.high / 2 - 0.02], rgba=[0.3, 0.3, 0.32, 1])
     thing = world.add_body(name="thing")
     thing.add_freejoint()
-    thing.add_geom(type=box, size=stage.size / 2, rgba=[0.85, 0.55, 0.2, 1])
+    thing.add_geom(type=thing_shape[0], size=thing_shape[1], rgba=[0.85, 0.55, 0.2, 1])
     model = spec.compile()
     data, pen, eye = mujoco.MjData(model), mujoco.Renderer(model, 720, 960), mujoco.MjvCamera()
+    names = joints or [model.joint(i).name for i in range(1, model.njnt - 1)]
+    order = [model.joint(name).qposadr[0] for name in names]
     out.parent.mkdir(exist_ok=True)
     pipe = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "960x720", "-r", "30", "-i", "-", "-pix_fmt", "yuv420p", "-crf", "22", str(out)], stdin=subprocess.PIPE)
     for time in np.arange(0, rows[-1, 0], speed / 30):
         row = rows[min(np.searchsorted(rows[:, 0], time), len(rows) - 1)]
-        data.qpos[:36], data.qpos[36:43] = row[8:44], row[1:8]
+        data.qpos[:7], data.qpos[order], data.qpos[-7:] = row[8:15], row[15:], row[1:8]
         mujoco.mj_forward(model, data)
-        eye.lookat[:], eye.distance, eye.azimuth, eye.elevation = [row[8] * 0.5 + stage.far * 0.4, row[9] * 0.7, 0.75], 2.6, 125, -14
+        eye.lookat[:], eye.distance, eye.azimuth, eye.elevation = [row[8] * 0.5 + stage.far * 0.4, row[9] * 0.7, 0.75], close, 125, -14
         pen.update_scene(data, eye)
         pipe.stdin.write(pen.render().tobytes())
     pipe.stdin.close()

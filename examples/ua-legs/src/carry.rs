@@ -13,6 +13,7 @@ use skeg_body::{
 };
 
 use crate::{
+    approach::{Approach, At, around},
     g1::{CORNERS, Control, JOINTS, NEAR, feet, inertial, robot, standing},
     g1_links::{LIMBS, PAIRS},
 };
@@ -23,10 +24,6 @@ pub const FELT: usize = CORNERS + 2;
 const PALM: [f64; 3] = [0.11, 0.045, 0.01];
 /// How far the front of the box should be from the middle between its feet, in m. (Its pelvis goes back if its arms reach out, but its feet stay where they are.)
 const AHEAD: f32 = 0.19;
-/// It first stops so much further back, and only goes closer if it stands straight in front of the box.
-const BEFORE: f32 = 0.28;
-/// How long it takes to raise its hands, in s.
-const RAISES: f32 = 2.5;
 /// How far its hands stay away from the box before they close, in m.
 const APART: f32 = 0.07;
 /// How fast its hands go, and how fast they close, in m/s.
@@ -191,11 +188,8 @@ pub enum Doing {
         /// Since when.
         since: f32,
     },
-    /// It walks to the box. `since` is when it got there.
-    Goes {
-        /// Since when it is there.
-        since: Option<f32>,
-    },
+    /// It walks to the box.
+    Goes,
     /// Its hands go to both sides of the box, and it stands.
     Reaches {
         /// Since when.
@@ -234,7 +228,6 @@ struct Task {
 #[derive(Clone, Debug)]
 pub struct Carrier {
     robot: skeg_body::Floating<f32, JOINTS>,
-    soles: [Foot<f32>; CORNERS],
     /// What it does.
     pub doing: Doing,
     /// The box as it saw it last.
@@ -255,12 +248,7 @@ pub struct Carrier {
     /// How hard it presses, in N.
     pub presses: f32,
     tasks: [Option<Task>; 2],
-    /// How much further than its goal it has to walk, so that it stands there after that, in m.
-    lead: Vector2<f32>,
-    /// How far its goal is away on average, in m.
-    still: Vector2<f32>,
-    /// Since when it raises its hands and goes closer, because it stood straight in front of the box.
-    near: Option<f32>,
+    approach: Approach,
     /// For how long nothing has pressed back, in s.
     empty: f32,
     /// How fast it walks ahead and turns with the box.
@@ -280,7 +268,6 @@ impl Carrier {
     pub fn new() -> Self {
         Self {
             robot: robot().cast(),
-            soles: feet(1.0),
             doing: Doing::Looks { since: 0.0 },
             seen: None,
             looked: 0.0,
@@ -292,9 +279,7 @@ impl Carrier {
             wide: None,
             presses: 0.0,
             tasks: [None; 2],
-            lead: Vector2::zeros(),
-            still: Vector2::zeros(),
-            near: None,
+            approach: Approach::new(),
             empty: 0.0,
             pace: [0.0; 2],
             height: standing::<f32>().pose.place.z,
@@ -321,8 +306,7 @@ impl Carrier {
         // Each hand carries half. If each made up for what it feels itself, the one that feels more would push more, and turn the box.
         let half = f32::midpoint(self.felt[0].z, self.felt[1].z);
         self.weigh += (half - self.weigh) * (seconds / (CALM + seconds));
-        if matches!(self.doing, Doing::Looks { .. } | Doing::Goes { .. }) && now - self.looked > 0.1
-        {
+        if matches!(self.doing, Doing::Looks { .. } | Doing::Goes) && now - self.looked > 0.1 {
             self.looked = now;
             let feet = state.pose.place.z - self.height;
             let points: Vec<_> = points
@@ -364,65 +348,33 @@ impl Carrier {
         match &mut self.doing {
             Doing::Looks { since } => {
                 if now - *since > 1.5 {
-                    self.doing = Doing::Goes { since: None };
+                    self.doing = Doing::Goes;
                 }
             }
-            Doing::Goes { since } => {
-                let far =
-                    AHEAD + seen.size.x / 2.0 + if self.near.is_some() { 0.0 } else { BEFORE };
-                let goal = seen.place - seen.turn() * Vector3::x() * far;
-                let middle = self
-                    .soles
-                    .iter()
-                    .map(|sole| self.robot.point(state, sole.link, &sole.at))
-                    .sum::<Vector3<f32>>()
-                    / CORNERS as f32;
-                let missing = (own.inverse() * (goal - middle)).xy();
-                // It sways while it stands.
-                self.still += (missing - self.still) * (seconds / (CALM + seconds));
-                let still = self.still;
-                let missing = missing + self.lead;
-                let turning = around(seen.heading - heading);
-                let raises = self.near.is_some_and(|then| now - then < RAISES);
-                if since.is_none() && !raises {
-                    // With raised hands, it cannot go sideways as fast.
-                    let most = if self.near.is_some() {
-                        [0.12, 0.08]
-                    } else {
-                        [0.25, 0.15]
-                    };
-                    wish.moving = Vector2::from_fn(|i, _| missing[i].clamp(-most[i], most[i]));
-                    wish.turning = (turning * 1.2).clamp(-0.4, 0.4);
-                    if missing.norm() < 0.04 && turning.abs() < 0.07 {
-                        *since = Some(now);
-                    }
-                }
+            Doing::Goes => {
+                let far = AHEAD + seen.size.x / 2.0;
+                let goal = Pose {
+                    place: seen.place - seen.turn() * Vector3::x() * far,
+                    turn: seen.turn(),
+                };
+                let at;
+                (wish, at) = self.approach.step(now, seconds, &self.robot, state, &goal);
                 // Its hands are above the table before it gets there, and wide enough.
                 let side = seen.size.y / 2.0 + 0.14;
                 let up = seen.place.z - base.z + 0.03;
-                let ahead = if raises { 0.2 } else { 0.3 };
-                goals = self
-                    .near
-                    .map(|_| [1.0, -1.0].map(|left| Vector3::new(ahead, left * side, up)));
+                let raised =
+                    |ahead| Some([1.0, -1.0].map(|left| Vector3::new(ahead, left * side, up)));
+                goals = match at {
+                    At::Far => None,
+                    At::Raises => raised(0.2),
+                    At::Near | At::There => raised(0.3),
+                };
                 if goals.is_none() {
                     self.goals = None;
                 }
                 self.turn = 0.0;
-                // Where it stands is not where it was while it walked. If that is too far off, it goes that much further.
-                if since.is_some_and(|then| now - then > 1.2) {
-                    if still.x.abs() < 0.05 && still.y.abs() < 0.08 && turning.abs() < 0.1 {
-                        if self.near.is_some() {
-                            self.doing = Doing::Reaches { since: now };
-                        } else {
-                            (self.near, self.lead, *since) = (Some(now), Vector2::zeros(), None);
-                        }
-                    } else {
-                        self.lead = (self.lead + still).map(|x| x.clamp(-0.15, 0.15));
-                        if still.y.abs() > 0.1 || turning.abs() > 0.15 {
-                            self.near = None;
-                        }
-                        *since = None;
-                    }
+                if at == At::There {
+                    self.doing = Doing::Reaches { since: now };
                 }
             }
             Doing::Reaches { since } => {
@@ -485,7 +437,7 @@ impl Carrier {
                 if now - *since < 2.0 {
                     wish.moving.x = -0.15;
                 } else if now - *since > 3.0 {
-                    (self.seen, self.near, self.lead) = (None, None, Vector2::zeros());
+                    (self.seen, self.approach) = (None, Approach::new());
                     self.doing = Doing::Looks { since: now };
                 }
             }
@@ -620,9 +572,4 @@ impl Carrier {
         let bounds = limbs.bounds::<JOINTS, NEAR>(&self.robot, state);
         control.step_towards::<12, 42, NEAR, { 98 + NEAR }>(state, aim, &pulls, &bounds)
     }
-}
-
-/// The same angle between −π and π.
-fn around(angle: f32) -> f32 {
-    angle.sin().atan2(angle.cos())
 }
