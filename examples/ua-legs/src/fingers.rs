@@ -63,6 +63,8 @@ const STILL: (f32, f32) = (0.05, 0.5);
 const GRIPS: f32 = 1.2;
 /// How high it lifts the thing, in m, and how fast, in m/s.
 const LIFTS: [f32; 2] = [0.12, 0.08];
+/// How long it takes its hand to follow if its body goes up or down, in s.
+const RISES: f32 = 0.7;
 /// How much it counts that it does not turn as a whole on the way, compared to [`g1::calm`].
 const CALM: f32 = 0.5;
 /// How fast it changes its pace, in m/s² and rad/s².
@@ -400,6 +402,8 @@ impl Picker {
                 }
             }
             Doing::Leaves { since } => {
+                // Up a ramp, its hand goes up, too.
+                self.height += (state.pose.place.z - self.height) * (seconds / RISES).min(1.0);
                 let (ahead, turning) = match now - *since {
                     t if t < 0.5 => (0.0, 0.0),
                     t if t < 4.0 => (-0.2, 0.0),
@@ -423,6 +427,7 @@ impl Picker {
                 }
                 if now - *since > 3.0 {
                     (self.seen, self.approach) = (None, Approach::new());
+                    self.height = standing::<f32>().pose.place.z;
                     self.doing = Doing::Looks { since: now };
                 }
             }
