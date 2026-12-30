@@ -300,6 +300,17 @@ impl<
             self.planner.ahead().ground
         };
 
+        // Whoever knows the ground may be off as a whole. The feet that stand know better.
+        let mut off = (0.0, 0.0);
+        for g in (0..G).filter(|g| stands[*g] && touching[*g]) {
+            if let Some(spot) = ground.spot(&soles[g].xy()) {
+                off = (off.0 + soles[g].z - spot.height, off.1 + 1.0);
+            }
+        }
+        let off = off.0 / f64::max(off.1, 1.0);
+        let height =
+            |place: &Vector2<f64>| ground.spot(place).map_or(level, |spot| spot.height + off);
+
         let mut rest = SVector::<f64, K>::zeros();
         for i in 0..3 {
             rest[i] = moving[i];
@@ -338,7 +349,7 @@ impl<
         if age.is_none_or(|age| age >= self.fresh) {
             let missing =
                 core::array::from_fn(|g| stands[g] && !touching[g] && !self.memory.stood[g]);
-            self.look_ahead(&wants, &missing, level, goal, inertia);
+            self.look_ahead(&wants, &missing, (level, &height), &center, goal, inertia);
             self.planner
                 .step(&from, Elapsed::seconds(age.unwrap_or(0.0)))?;
             self.memory.age = Some(0.0);
@@ -372,7 +383,8 @@ impl<
         };
         let pushes = self.planner.ahead().pushes(&beat, &from, input.as_slice());
 
-        let steps = core::array::from_fn(|f| self.foot(f, &feet[f], &stands, level, looks, ground));
+        let steps =
+            core::array::from_fn(|f| self.foot(f, &feet[f], &stands, height, looks, ground));
         let speeds = &state.speeds;
         let (spring, damper) = (self.stiffness, 2.0 * ComplexField::sqrt(self.stiffness));
         let upright = Pose {
@@ -514,7 +526,8 @@ impl<
         &mut self,
         wants: &impl Fn(f64) -> Want,
         missing: &[bool; G],
-        level: f64,
+        (level, height): (f64, impl Fn(&Vector2<f64>) -> f64),
+        center: &Vector3<f64>,
         heading: f64,
         inertia: Matrix3<f64>,
     ) {
@@ -523,7 +536,8 @@ impl<
         let mut heading = heading;
         let seconds = self.planner.ahead().seconds;
         let part = seconds / PARTS as f64;
-        let height = self.planner.ahead().lump.height;
+        let above = self.planner.ahead().lump.height;
+        let mut place = center.xy();
         let mut now = what;
         for k in 0..H {
             let want = wants(k as f64 * seconds);
@@ -532,7 +546,7 @@ impl<
                 shares: [0.0; G],
                 moving: Vector2::zeros(),
                 heading: 0.0,
-                height: level + height,
+                height: 0.0,
                 bends: now.is_some(),
             };
             for i in 0..PARTS {
@@ -560,6 +574,9 @@ impl<
                 }
             }
             beat.moving = (about_z(heading) * want.wish.moving.push(0.0)).xy();
+            // Its center of mass goes along the ground.
+            place += beat.moving * seconds;
+            beat.height = height(&place) + above;
             beat.heading = heading;
             self.planner.ahead_mut().beats[k] = beat;
         }
@@ -573,7 +590,7 @@ impl<
         f: usize,
         foot: &(Vector3<f64>, Vector3<f64>),
         stands: &[bool; G],
-        level: f64,
+        height: impl Fn(&Vector2<f64>) -> f64,
         looks: f64,
         ground: &impl Terrain<f64>,
     ) -> Step<f64> {
@@ -593,7 +610,7 @@ impl<
         // It turns with the robot until it lands.
         let turning = self.memory.heading.unwrap_or(looks);
         let goal = self.memory.goals[g] + (about_z(turning) * self.corners[f].push(0.0)).xy();
-        let height = ground.spot(&goal).map_or(level, |spot| spot.height);
+        let height = height(&goal);
         let way = swing(
             foot,
             &goal.push(height),

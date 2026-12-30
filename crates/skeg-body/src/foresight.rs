@@ -17,14 +17,14 @@ use crate::Pose;
 const TASTES: Tastes = Tastes {
     moving: [0.5, 1.0],
     height: 200.0,
-    turn: 12.0,
-    turning: 40.0,
+    turn: 4.0,
+    turning: 8.0,
     feet: 2.0,
     lean: 0.1,
     push: 0.05,
     shift: 0.05,
     swing: 0.002,
-    haste: 0.5,
+    haste: 2.0,
     end: 10.0,
 };
 
