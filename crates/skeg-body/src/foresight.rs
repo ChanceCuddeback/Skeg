@@ -418,6 +418,16 @@ impl<const G: usize, const K: usize, const D: usize, const M: usize, const H: us
         self.planner.plan().command(state, part)
     }
 
+    /// Starts the next plan from these inputs, one column for each step.
+    pub fn suggest(&mut self, inputs: skeg::nalgebra::SMatrix<f64, M, H>) {
+        self.planner.suggest(inputs);
+    }
+
+    /// All inputs of the last plan, one column for each step.
+    pub fn inputs(&self) -> skeg::nalgebra::SMatrix<f64, M, H> {
+        *self.planner.plan().inputs()
+    }
+
     /// Where it will be after each step.
     pub fn outlook(&self, from: &Outlook<K>) -> [Outlook<K>; H] {
         let plan = self.planner.plan();
