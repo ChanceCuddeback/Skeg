@@ -7,6 +7,8 @@ use skeg::nalgebra::{Vector2, Vector3};
 /// That is only a sketch. The planner in [`Stride`](crate::stride::Stride) knows what pushes a robot, and changes it as it needs to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Leap {
+    /// How long it only leans over before it goes down, in s. While it goes down, its feet are light and cannot push it far.
+    pub leans: f64,
     /// How long it goes down and pushes off, in s.
     pub gathers: f64,
     /// How long it flies, in s.
@@ -52,12 +54,13 @@ pub(crate) struct Touch {
 impl Leap {
     /// All of it, in s.
     pub(crate) fn seconds(&self) -> f64 {
-        self.gathers + self.flies + self.settles
+        self.leans + self.gathers + self.flies + self.settles
     }
 
     /// When it leaves the ground, and when it is back, in s.
     pub(crate) fn air(&self) -> [f64; 2] {
-        [self.gathers, self.gathers + self.flies]
+        let off = self.leans + self.gathers;
+        [off, off + self.flies]
     }
 
     /// `up` is how much higher the ground is where it lands.
@@ -68,9 +71,11 @@ impl Leap {
         // How fast it has to leave to come down there.
         let leaves = rises / flies + gravity * flies / 2.0;
         let [off, on] = self.air();
-        let (above, rising, speeding) = if time < off {
+        let (above, rising, speeding) = if time < self.leans {
+            (0.0, 0.0, 0.0)
+        } else if time < off {
             // Cubic curves that start or end at rest.
-            let x = f64::max(time, 0.0) / gathers;
+            let x = (time - self.leans) / gathers;
             (
                 leaves * gathers * (x * x * x - x * x) - dips * x * x * (3.0 - 2.0 * x),
                 leaves * (3.0 * x * x - 2.0 * x) - dips * 6.0 * x * (1.0 - x) / gathers,
@@ -120,9 +125,27 @@ impl Leap {
 
     /// Comes to rest from where it really is after it landed: how much higher than usual its center of mass is, how fast it rises, and how that changes.
     pub(crate) fn rests(&self, time: f64, up: f64, from: &Touch) -> (f64, f64, f64) {
-        let settles = f64::max(self.seconds() - from.time, 0.1);
-        let x = ((time - from.time) / settles).clamp(0.0, 1.0);
-        let (low, lands, y) = (up - from.above, from.rising, 1.0 - x);
+        self.slows(
+            time - from.time,
+            from.time,
+            up - from.above,
+            from.rising,
+            up,
+        )
+    }
+
+    /// The same along any axis, if it has `low` to go to `up` and goes there with that speed, some time `since` it was `then`.
+    pub(crate) fn slows(
+        &self,
+        since: f64,
+        then: f64,
+        low: f64,
+        lands: f64,
+        up: f64,
+    ) -> (f64, f64, f64) {
+        let settles = f64::max(self.seconds() - then, 0.1);
+        let x = (since / settles).clamp(0.0, 1.0);
+        let y = 1.0 - x;
         (
             up - low * y * y * (1.0 + 2.0 * x) + lands * settles * x * y * y,
             low * 6.0 * x * y / settles + lands * y * (1.0 - 3.0 * x),
@@ -144,6 +167,7 @@ mod tests {
     use super::*;
 
     const LEAP: Leap = Leap {
+        leans: 0.0,
         gathers: 0.5,
         flies: 0.4,
         settles: 0.6,

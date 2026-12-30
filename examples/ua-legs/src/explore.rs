@@ -9,12 +9,20 @@ const EACH: f64 = 0.1;
 /// How fast it goes, and how fast close to an edge, in m/s.
 const FAST: f64 = 0.4;
 const SLOW: f64 = 0.2;
-/// It slows down so far from the end of the good ground, and jumps from there, in m.
+/// It slows down so far from the end of the good ground, in m.
 const NEAR: f64 = 0.7;
-const THERE: f64 = 0.2;
+/// It jumps up and down from there, in m. If it is closer to a box, its knees hit it when it goes down. From further away, its heels land on the edge.
+const THERE: [f64; 2] = [0.15, 0.18];
+/// It may be off by that, and by more if it stands already.
+const OFF: [f64; 2] = [0.02, 0.045];
+/// How fast it goes for each m that it is off, in 1/s, and at most back, in m/s.
+const QUICK: f64 = 1.0;
+const BACK: f64 = 0.12;
 /// What is lower than that is no edge, and what is higher than that is too high for it, in m.
 const LOW: f64 = 0.05;
 const HIGH: f64 = 0.33;
+/// It stands still for so long before a jump, in s.
+const CALM: f64 = 0.8;
 /// If it cannot begin to jump for so long, it thinks again, in s.
 const PATIENCE: f64 = 3.0;
 /// Its moves for that, by their number in [`MOVES`](crate::g1::MOVES).
@@ -26,6 +34,8 @@ const DOWN: usize = 7;
 pub struct Explorer {
     /// The jump that it wants, since when, and whether it began.
     leap: Option<(usize, f64, bool)>,
+    /// Since when it stands in front of an edge.
+    stands: Option<f64>,
     speed: f64,
     looked: Option<f64>,
 }
@@ -64,25 +74,39 @@ impl Explorer {
         let ahead = (pose.turn * Vector3::x()).xy();
         let way = ahead / ahead.norm().max(1e-6);
         let brink = Brink::ahead(ground, &pose.place.xy(), &way, FAR);
-        self.speed = match brink {
+        // Once it stands there, it does not go on because it swayed a bit.
+        let off = OFF[usize::from(self.stands.is_some())];
+        let there = THERE[usize::from(
+            matches!(brink, Some(Brink { next: Some([_, rises]), .. }) if rises < 0.0),
+        )];
+        let speed = match brink {
             None => FAST,
-            Some(Brink { ends, next: None }) if ends > THERE => SLOW,
             Some(Brink {
                 next: Some([_, rises]),
                 ..
             }) if rises.abs() < LOW => FAST,
-            Some(Brink { ends, .. }) if ends > NEAR => FAST,
-            Some(Brink { ends, .. }) if ends > THERE => SLOW,
-            Some(Brink {
-                next: Some([_, rises]),
-                ..
-            }) if rises.abs() < HIGH => {
-                let what = if rises > 0.0 { UP } else { DOWN };
-                self.leap = Some((what, now, false));
-                0.0
+            Some(Brink { ends, next }) if ends > NEAR && next.is_some() => FAST,
+            Some(Brink { ends, .. }) if (ends - there).abs() > off => {
+                (QUICK * (ends - there)).clamp(-BACK, SLOW)
             }
-            // It cannot get there, or it does not know.
             Some(_) => 0.0,
         };
+        self.speed = speed;
+        if speed != 0.0 {
+            self.stands = None;
+            return;
+        }
+        let since = *self.stands.get_or_insert(now);
+        // If it does not know what comes, or if that is too high or too deep, it stays where it is.
+        if let Some(Brink {
+            next: Some([_, rises]),
+            ..
+        }) = brink
+            && rises.abs() < HIGH
+            && now - since > CALM
+        {
+            self.stands = None;
+            self.leap = Some((if rises > 0.0 { UP } else { DOWN }, now, false));
+        }
     }
 }

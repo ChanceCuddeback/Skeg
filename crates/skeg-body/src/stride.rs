@@ -130,7 +130,7 @@ impl<const G: usize> Move<G> {
                 (rhythm.since(sole, phase) - rhythm.stays) * rhythm.seconds,
                 (1.0 - rhythm.stays) * rhythm.seconds,
             ],
-            Self::Leaps(leap) => [phase * leap.seconds() - leap.gathers, leap.flies],
+            Self::Leaps(leap) => [phase * leap.seconds() - leap.air()[0], leap.flies],
         }
     }
 
@@ -190,6 +190,8 @@ struct Began<const G: usize> {
     heading: f64,
     /// When it felt the ground again, and what it was like shortly after that.
     touched: Option<(f64, Touch)>,
+    /// Where its center of mass was then, how fast it went over the ground, and where it has to be to stand on its feet.
+    comes: [Vector2<f64>; 3],
 }
 
 /// What somebody wants the robot to do at some time.
@@ -646,6 +648,7 @@ impl<
             way: to - middle.xy(),
             heading,
             touched: None,
+            comes: [Vector2::zeros(); 3],
         })
     }
 
@@ -660,6 +663,7 @@ impl<
             way: Vector2::zeros(),
             heading: 0.0,
             touched: None,
+            comes: [Vector2::zeros(); 3],
         });
         Self::picture(leap, &began, phase, lump.gravity, lump.height)
     }
@@ -671,12 +675,25 @@ impl<
             (path.above, path.rising, path.speeding) = leap.rests(time, up, &touch);
         }
         let way = began.way;
+        let (mut over, mut moving) = (began.center + way * path.part, way * path.pace);
+        if let Some((_, touch)) = began.touched {
+            let [from, speed, to] = began.comes;
+            for i in 0..2 {
+                (over[i], moving[i], _) = leap.slows(
+                    time - touch.time,
+                    touch.time,
+                    to[i] - from[i],
+                    speed[i],
+                    to[i],
+                );
+            }
+        }
         Pictured {
             height: began.level + height + path.above,
             rising: path.rising,
             push: f64::max(1.0 + path.speeding / gravity, 0.1),
-            over: began.center + way * path.part,
-            moving: way * path.pace,
+            over,
+            moving,
             heading: began.heading + leap.turns.z * path.part,
             turn: about_z(began.heading) * UnitQuaternion::from_scaled_axis(leap.turns * path.part),
             spins: leap.turns * path.pace,
@@ -806,7 +823,7 @@ impl<
             }
             self.memory.stood[g] = self.stands(g) && (touching[g] || self.memory.stood[g]);
             // While it gathers for a leap, its feet are light for a moment, but they are still there.
-            let gathers = matches!(does, Move::Leaps(leap) if self.memory.phase * leap.seconds() < leap.gathers);
+            let gathers = matches!(does, Move::Leaps(leap) if self.memory.phase * leap.seconds() < leap.air()[0]);
             self.memory.lost[g] = if touching[g] || !self.stands(g) || gathers {
                 0.0
             } else {
@@ -847,6 +864,13 @@ impl<
             rising: moving.z,
         };
         began.touched = Some((first, touch));
+        let homes = self.planner.ahead().lump.homes;
+        let faces = about_z(began.heading + leap.turns.z);
+        let above: Vector2<f64> = (0..G)
+            .filter(|g| touching[*g])
+            .map(|g| soles[g].xy() - (faces * homes[g].push(0.0)).xy())
+            .sum();
+        began.comes = [center.xy(), moving.xy(), above / count];
         self.memory.began = Some(began);
     }
 
@@ -980,7 +1004,7 @@ impl<
         let g = self.groups[f];
         let lump = &self.planner.ahead().lump;
         let (since, all) = (
-            self.memory.phase * leap.seconds() - leap.gathers,
+            self.memory.phase * leap.seconds() - leap.air()[0],
             leap.flies,
         );
         // Where the plan wants it, compared to where it would land below the body.
@@ -993,7 +1017,7 @@ impl<
         let missed = self.memory.goals[g] - there - (faces * lump.homes[g].push(0.0)).xy();
         // Where it is from the center of mass.
         let at = |since: f64| {
-            let pictured = self.pictured(leap, (leap.gathers + since) / leap.seconds());
+            let pictured = self.pictured(leap, (leap.air()[0] + since) / leap.seconds());
             let long = leap.legs(since / all, lump.height) * lump.height;
             let own = (lump.homes[g] + self.corners[f]).push(-long);
             let x = (since / all).clamp(0.0, 1.0);

@@ -493,6 +493,7 @@ pub const MOVES: [Move<2>; 8] = [
 
 /// It jumps up on the spot.
 const JUMP: Leap = Leap {
+    leans: 0.0,
     gathers: 0.4,
     flies: 0.32,
     settles: 0.6,
