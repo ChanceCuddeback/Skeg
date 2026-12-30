@@ -16,6 +16,7 @@ use crate::{
     approach::{Approach, At, around},
     g1::{CORNERS, Control, JOINTS, NEAR, feet, inertial, robot, standing},
     g1_links::{LIMBS, PAIRS},
+    smooth::Smooth,
 };
 
 /// What it feels: the four corners of each foot, and both palms.
@@ -233,7 +234,9 @@ pub struct Carrier {
     /// The box as it saw it last.
     pub seen: Option<Crate>,
     looked: f32,
-    /// Where each hand should be, in the axes of its pelvis from above, and up from where the pelvis is if it stands.
+    /// Its pelvis without its swaying, since it raised its hands. It stays where it is in the room as long as the box is on the table.
+    smooth: Option<Smooth>,
+    /// Where each hand should be, in the axes of that, and up from where the pelvis is if it stands.
     goals: Option<[Vector3<f32>; 2]>,
     /// How its hands should be turned, as seen from above.
     turn: f32,
@@ -272,6 +275,7 @@ impl Carrier {
             seen: None,
             looked: 0.0,
             goals: None,
+            smooth: None,
             turn: 0.0,
             turns: [UnitQuaternion::identity(); 2],
             felt: [Vector3::zeros(); 2],
@@ -298,8 +302,9 @@ impl Carrier {
         let seconds = time.since_last;
         let ahead = state.pose.turn * Vector3::x();
         let heading = ahead.y.atan2(ahead.x);
-        let own = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), heading);
-        let base = state.pose.place.xy().push(self.height);
+        let place = state.pose.place.xy();
+        let mut smooth = self.smooth.unwrap_or_else(|| Smooth::new(place, heading));
+        let (own, base) = (smooth.turn(), smooth.place.push(self.height));
         for (side, push) in grips.iter().enumerate() {
             self.felt[side] += (push - self.felt[side]) * (seconds / (MEAN + seconds));
         }
@@ -337,7 +342,7 @@ impl Carrier {
         // From the box outwards, for the left and the right hand.
         let sides = [1.0, -1.0].map(|side| seen.turn() * Vector3::y() * side);
         let apart = |more: f32| sides.map(|side| seen.place + side * (seen.size.y / 2.0 + more));
-        // In the axes of the pelvis.
+        // In the axes of the pelvis without its swaying.
         let to_own = |place: Vector3<f32>| own.inverse() * (place - base);
         // The heavier it feels the box, the harder it presses.
         if matches!(self.doing, Doing::Lifts { .. } | Doing::Leaves { .. }) {
@@ -379,7 +384,7 @@ impl Carrier {
             }
             Doing::Reaches { since } => {
                 goals = Some(apart(APART).map(to_own));
-                self.turn = around(seen.heading - heading);
+                self.turn = around(seen.heading - smooth.heading);
                 if now - *since > 2.0 {
                     self.doing = Doing::Closes { by: 0.0 };
                 }
@@ -387,7 +392,7 @@ impl Carrier {
             Doing::Closes { by } => {
                 *by += CLOSES * seconds;
                 goals = Some(apart(APART - *by).map(to_own));
-                self.turn = around(seen.heading - heading);
+                self.turn = around(seen.heading - smooth.heading);
                 let touches = (0..2).all(|side| self.felt[side].dot(&sides[side]) > TOUCHES);
                 if touches || *by > APART + 0.06 {
                     self.doing = Doing::Lifts { by: 0.0 };
@@ -484,25 +489,33 @@ impl Carrier {
         } else if self.wide.is_none() && self.presses >= PRESSES[0] {
             self.wide = Some((palms[0] - palms[1]).dot(&across));
         }
-        self.tasks = self.tasks(state, &own, &base);
+        match self.doing {
+            Doing::Reaches { .. } | Doing::Closes { .. } | Doing::Lifts { .. } => smooth.stay(),
+            _ => smooth.follow(seconds, place, heading, &wish),
+        }
+        self.smooth = self.goals.map(|_| smooth);
+        self.tasks = self.tasks(state, &smooth);
         wish
     }
 
     /// What its hands should do now.
-    fn tasks(
-        &self,
-        state: &State<f32, JOINTS>,
-        own: &UnitQuaternion<f32>,
-        base: &Vector3<f32>,
-    ) -> [Option<Task>; 2] {
+    fn tasks(&self, state: &State<f32, JOINTS>, smooth: &Smooth) -> [Option<Task>; 2] {
         let Some(goals) = self.goals else {
             return [None; 2];
         };
+        let own = smooth.turn();
         let turn = own * UnitQuaternion::from_axis_angle(&Vector3::z_axis(), self.turn);
         let across = turn * Vector3::y();
         let holds = matches!(self.doing, Doing::Lifts { .. } | Doing::Leaves { .. });
         let places = [0, 1].map(|side| palm(side).pose(&self.robot, state).place);
-        let goals = goals.map(|goal| base + own * goal);
+        let sought = [0, 1].map(|side| {
+            let at = Pose {
+                place: goals[side],
+                turn: self.turns[side],
+            };
+            smooth.carries(&at, self.height)
+        });
+        let goals = sought.map(|sought| sought.pose.place);
         // Between both hands, only the middle has a place. How far they are apart is up to the box.
         let off = (goals[0] + goals[1] - places[0] - places[1]).dot(&across) / 2.0;
         // It presses along the line between its palms. If it pressed to the side and one hand were higher, that would turn the box even more.
@@ -527,10 +540,9 @@ impl Carrier {
                 sought: Sought {
                     pose: Pose {
                         place,
-                        turn: own * self.turns[side],
+                        turn: sought[side].pose.turn,
                     },
-                    moving: state.speeds.moving.xy().push(0.0),
-                    turning: Vector3::zeros(),
+                    ..sought[side]
                 },
                 push,
             })
