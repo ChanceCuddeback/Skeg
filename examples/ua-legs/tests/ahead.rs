@@ -10,8 +10,9 @@ use skeg::{
     nalgebra::{Vector2, Vector3},
 };
 use skeg_body::{
-    Seen, State, Unknown, Wish,
-    stride::{Rhythm, Stride, Want},
+    Seen, Spot, State, Step, Terrain, Unknown, Wish,
+    foresight::Beat,
+    stride::{Go, Rhythm, Stride, Want},
 };
 use ua_legs::{four_legs, g1};
 
@@ -127,6 +128,111 @@ fn a_shove_makes_it_step() {
         assert!(shoved.norm() > 0.05, "{shoved}");
         assert!(rest.norm() < 0.05, "{rest}");
     }
+}
+
+/// What it wants to do at first in this state. If it does not stand, it has walked or jogged on the spot in its mind for so long.
+fn at_once(
+    state: &State<f64, 29>,
+    ground: &impl Terrain<f64>,
+    want: Want,
+    seconds: f64,
+) -> (Go<29, 8>, Box<g1::Strides>) {
+    let mut strides = Box::new(g1::strides(&g1::robot(), 0.4));
+    let mut go = None;
+    for _ in 0..=(seconds / STEP) as u32 {
+        let seen = Seen {
+            state: *state,
+            touching: [true; 8],
+            wish: STAYS,
+        };
+        go = strides.step(&seen, |_| want, ground, Elapsed::seconds(STEP));
+    }
+    (go.unwrap(), strides)
+}
+
+#[test]
+fn it_stops_turning_and_gets_upright() {
+    let stays = walks(Vector2::zeros(), 0.0);
+    let turns = |state: &State<f64, 29>| at_once(state, &Unknown, stays, 0.0).0.turning;
+    let upright = g1::standing::<f64>();
+    assert!(turns(&upright).norm() < 1.0);
+    let mut state = upright;
+    state.speeds.turning = Vector3::new(0.3, 0.0, 0.0);
+    assert!(turns(&state).x < -2.0, "{}", turns(&state));
+    // Its base is upright, but its trunk is not. The waist bends ahead.
+    let mut state = upright;
+    state.positions[14] += 0.3;
+    assert!(turns(&state).y < -2.0, "{}", turns(&state));
+}
+
+#[test]
+fn in_a_jog_the_ground_pushes_harder_while_it_can() {
+    let jogs = Want {
+        what: 1,
+        ..walks(Vector2::new(0.5, 0.0), 0.0)
+    };
+    let (_, mut strides) = at_once(&g1::standing(), &Unknown, jogs, 0.0);
+    // It leans at first. The last 15 of 20 steps are one round of 0.6 s, in which the ground carries its weight on average.
+    let beats = &strides.planner_mut().ahead().beats[5..];
+    let push = |beat: &Beat<2>| beat.shares.iter().sum::<f64>();
+    let mean = beats.iter().map(push).sum::<f64>() / 15.0;
+    assert!((mean - 1.0).abs() < 0.02, "{mean}");
+    assert!(beats.iter().any(|beat| push(beat) > 1.2));
+}
+
+/// Goes up along x.
+struct Slope(f64);
+
+impl Terrain<f64> for Slope {
+    fn spot(&self, place: &Vector2<f64>) -> Option<Spot<f64>> {
+        Some(Spot {
+            height: self.0 * place.x,
+            up: Vector3::new(-self.0, 0.0, 1.0).normalize(),
+        })
+    }
+}
+
+#[test]
+fn it_plans_to_go_up_with_the_ground() {
+    let goes = walks(Vector2::new(0.5, 0.0), 0.0);
+    let (_, mut strides) = at_once(&g1::standing(), &Slope(0.1), goes, 0.0);
+    let beats = &strides.planner_mut().ahead().beats;
+    // 19 steps of 0.04 s with 0.5 m/s.
+    let up = beats[19].height - beats[0].height;
+    assert!((up - 0.038).abs() < 1e-3, "{up}");
+}
+
+#[test]
+fn the_plan_decides_how_long_a_step_takes() {
+    // After how many steps a foot lifts for the second time, if it falls back all the time and it is that bad to change the time of a step.
+    let lifts = |haste: f64, speed: f64| {
+        let mut state = g1::standing::<f64>();
+        state.speeds.moving.x = speed;
+        let mut strides = Box::new(g1::strides(&g1::robot(), 0.4));
+        strides.planner_mut().ahead_mut().tastes.haste = haste;
+        let (mut flew, mut count) = ([false; 2], 0);
+        let lifts = |_: &u32| {
+            let seen = Seen {
+                state,
+                // Its feet tell nothing while they are in the air.
+                touching: core::array::from_fn(|f| !flew[f / 4]),
+                wish: STAYS,
+            };
+            let wants = |_| walks(Vector2::new(0.1, 0.0), 0.0);
+            let go = strides.step(&seen, wants, &Unknown, Elapsed::seconds(STEP));
+            let feet = go.unwrap().aim.feet;
+            let flies = [0, 4].map(|f| matches!(feet[f], Step::Swings(_)));
+            count += u32::from((0..2).any(|g| flies[g] && !flew[g]));
+            flew = flies;
+            count == 2
+        };
+        (0..1000).find(lifts).unwrap()
+    };
+    // It leans for 0.12 s, and then each step takes half of 0.7 s.
+    let (usual, free) = (lifts(1e6, -0.6), lifts(0.2, -0.6));
+    println!("{usual} {free}");
+    assert!(usual.abs_diff(235) < 3, "{usual}");
+    assert!(free + 10 < usual, "{usual} {free}");
 }
 
 #[test]

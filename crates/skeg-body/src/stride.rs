@@ -491,6 +491,8 @@ impl<
                 })
                 .unwrap_or(0);
             self.memory.what = Some(now.what);
+            // All feet stay on the ground until then, even if others would be in the air at that time of the move.
+            self.memory.early = [true; G];
             self.memory.phase = fraction(
                 rhythm.lands[lifts] + rhythm.stays - LEANS.min(rhythm.stays) / rhythm.seconds,
             );
