@@ -6,7 +6,9 @@ use skeg::{
     manifold::Manifold,
     nalgebra::{SVector, UnitQuaternion, Vector2, Vector3},
 };
-use skeg_body::{Aim, Effort, Floating, Joints, Limb, Limbs, Pose, Reach, Sought, State, Wish};
+use skeg_body::{
+    Aim, Effort, Floating, Joints, Limb, Limbs, Pose, Pull, Reach, Sought, State, Wish,
+};
 
 use crate::{
     approach::{Approach, At},
@@ -58,6 +60,8 @@ const CLOSE: f32 = 0.01;
 const GRIPS: f32 = 1.2;
 /// How high it lifts the thing, in m, and how fast, in m/s.
 const LIFTS: [f32; 2] = [0.12, 0.08];
+/// How much it counts that it does not turn as a whole on the way, compared to [`g1::calm`].
+const CALM: f32 = 0.5;
 /// How fast it changes its pace, in m/s² and rad/s².
 const SPEEDS_UP: f32 = 0.25;
 
@@ -229,6 +233,8 @@ pub struct Picker {
     pulls: f32,
     /// How they were bent when they had the thing.
     held: Option<SVector<f32, FINGERS>>,
+    /// For how long it walks on with the thing after it has turned around, in s.
+    walks: f32,
     /// How high its pelvis is if it stands.
     height: f32,
 }
@@ -255,8 +261,16 @@ impl Picker {
             empty: 0.0,
             pulls: 0.0,
             held: None,
+            walks: 5.0,
             height: standing::<f32>().pose.place.z,
         }
+    }
+
+    /// The same, but it walks on for so many `seconds` with the thing.
+    #[must_use]
+    pub const fn walks_on(mut self, seconds: f32) -> Self {
+        self.walks = seconds;
+        self
     }
 
     /// Says where it wants to walk, from what the camera saw lately and from how far its fingers are bent. `seconds` is how long the last step took.
@@ -369,7 +383,7 @@ impl Picker {
                     t if t < 0.5 => (0.0, 0.0),
                     t if t < 4.0 => (-0.2, 0.0),
                     t if t < 8.0 => (0.0, 0.4),
-                    t if t < 13.0 => (0.25, 0.0),
+                    t if t < 8.0 + self.walks => (0.25, 0.0),
                     _ => (0.0, 0.0),
                 };
                 gently(&mut self.pace[0], ahead, SPEEDS_UP * seconds);
@@ -467,7 +481,18 @@ impl Picker {
             pocket().pulls(&self.robot, state, &sought, 150.0)
         });
         let bounds = limbs.bounds::<JOINTS, NEAR>(&self.robot, state);
-        control.step_towards::<6, 36, NEAR, { 98 + NEAR }>(state, aim, &pulls, &bounds)
+        if !matches!(self.doing, Doing::Leaves { .. }) {
+            return control.step_towards::<6, 36, NEAR, { 98 + NEAR }>(state, aim, &pulls, &bounds);
+        }
+        // On the way, it should not turn as a whole. That counts half as much as without anything in its hand. Otherwise, its arms fight against that.
+        let calm = g1::calm(&self.robot, state).map(|pull| {
+            pull.map(|pull| Pull {
+                weight: pull.weight * CALM,
+                ..pull
+            })
+        });
+        let all = core::array::from_fn(|i| if i < 6 { pulls[i] } else { calm[i - 6] });
+        control.step_towards::<9, 39, NEAR, { 98 + NEAR }>(state, aim, &all, &bounds)
     }
 }
 

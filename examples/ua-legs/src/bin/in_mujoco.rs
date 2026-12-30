@@ -474,7 +474,11 @@ fn main() -> anyhow::Result<()> {
             let whole = fingers::robot();
             let control = g1::control_of::<f32>(&whole, friction);
             // Both parts below need to know what it is doing.
-            let picker = RefCell::new(Picker::new());
+            let picker = RefCell::new(if has("far") {
+                Picker::new().walks_on(60.0)
+            } else {
+                Picker::new()
+            });
             let mut walk = g1::walk_of(&whole);
             return robot.run(
                 g1::sense_of(&whole),
