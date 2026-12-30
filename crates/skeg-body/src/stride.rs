@@ -13,14 +13,17 @@ use crate::{
     walk::{heading, swing},
 };
 
-/// A foot that should stand looks for the ground after so much time without it, in s.
-const LOST: f64 = 0.02;
+/// A foot that should stand looks for the ground after so much time without it, in s, first while it lands and then when it has stood already. After a shove, a robot may not feel its feet for a
+/// moment. If it stopped pushing then, it would fall.
+const LOST: [f64; 2] = [0.02, 0.08];
 /// How fast it goes on down then, in m/s.
 const SEEK: f64 = 0.3;
 /// In how many parts it looks at each step of the plan, to see how long feet stand in it.
 const PARTS: usize = 8;
 /// A foot that touches the ground this much earlier than it should has landed, as a part of its time in the air.
 const EARLY: f64 = 0.4;
+/// But only if the ground has stopped it: it is not faster than this, in m/s. A robot that swings its leg hard may feel something that is not there.
+const STOPPED: f64 = 0.4;
 /// How far its feet may be from where they belong if it stops walking, in m.
 const TIDY: f64 = 0.05;
 /// How slow it has to be for that, in m/s.
@@ -100,6 +103,8 @@ struct Memory<const G: usize> {
     early: [bool; G],
     /// How long each one has not touched the ground.
     lost: [f64; G],
+    /// Which have touched it since they should.
+    stood: [bool; G],
     /// Where it should look, in rad.
     heading: Option<f64>,
     /// How old the plan is, in s. `None` if there is none.
@@ -232,6 +237,7 @@ impl<
                 rate: 1.0,
                 early: [false; G],
                 lost: [0.0; G],
+                stood: [true; G],
                 heading: None,
                 age: None,
                 goals: [Vector2::zeros(); G],
@@ -279,7 +285,8 @@ impl<
         self.memory.heading = Some(goal);
 
         self.choose(&now, &center, &moving, &soles, looks);
-        self.go_on(&touching, dt);
+        let speeds = middles(&self.groups, &feet.map(|(_, speed)| speed));
+        self.go_on(&touching, &speeds, dt);
         let stands: [bool; G] = core::array::from_fn(|g| self.stands(g));
 
         // How high the ground is below the feet that stand.
@@ -329,7 +336,9 @@ impl<
         // The time of the plan, which is slower or faster than the real one.
         let age = self.memory.age.map(|age| age + dt * self.memory.rate);
         if age.is_none_or(|age| age >= self.fresh) {
-            self.look_ahead(&wants, &touching, &stands, level, goal, inertia);
+            let missing =
+                core::array::from_fn(|g| stands[g] && !touching[g] && !self.memory.stood[g]);
+            self.look_ahead(&wants, &missing, level, goal, inertia);
             self.planner
                 .step(&from, Elapsed::seconds(age.unwrap_or(0.0)))?;
             self.memory.age = Some(0.0);
@@ -391,6 +400,11 @@ impl<
             turning: pushes.turning * mass,
             flies: count == 0,
         })
+    }
+
+    /// Whether a sole should stand, but there is no ground.
+    fn is_lost(&self, sole: usize) -> bool {
+        self.memory.lost[sole] >= LOST[usize::from(self.memory.stood[sole])]
     }
 
     fn rhythm(&self) -> Rhythm<G> {
@@ -464,13 +478,13 @@ impl<
     }
 
     /// The time goes on.
-    fn go_on(&mut self, touching: &[bool; G], dt: f64) {
+    fn go_on(&mut self, touching: &[bool; G], speeds: &[Vector3<f64>; G], dt: f64) {
         let rhythm = self.rhythm();
         let next = fraction(self.memory.phase + dt * self.memory.rate / rhythm.seconds);
         // Somebody has to stand. If a foot is late, the others wait for it, but only if there is always one on the ground.
         let stays_down = rhythm.stays * G as f64 >= 1.0;
         let waits = stays_down
-            && (0..G).any(|g| self.memory.lost[g] > 0.0)
+            && (0..G).any(|g| self.memory.lost[g] > 0.0 && !self.memory.stood[g])
             && (0..G).any(|g| touching[g] && self.stands(g) && !rhythm.stands(g, next));
         if self.memory.what.is_some() && !waits {
             self.memory.phase = next;
@@ -482,10 +496,11 @@ impl<
             } else {
                 let part =
                     (rhythm.since(g, self.memory.phase) - rhythm.stays) / (1.0 - rhythm.stays);
-                if touching[g] && part > 1.0 - EARLY {
+                if touching[g] && speeds[g].norm() < STOPPED && part > 1.0 - EARLY {
                     self.memory.early[g] = true;
                 }
             }
+            self.memory.stood[g] = self.stands(g) && (touching[g] || self.memory.stood[g]);
             self.memory.lost[g] = if touching[g] || !self.stands(g) {
                 0.0
             } else {
@@ -498,8 +513,7 @@ impl<
     fn look_ahead(
         &mut self,
         wants: &impl Fn(f64) -> Want,
-        touching: &[bool; G],
-        stands: &[bool; G],
+        missing: &[bool; G],
         level: f64,
         heading: f64,
         inertia: Matrix3<f64>,
@@ -530,7 +544,7 @@ impl<
                         early[g] = false;
                     }
                     // A foot that has not found the ground yet does not carry anything right now.
-                    let is_lost = k == 0 && stands[g] && !touching[g] && i < PARTS / 2;
+                    let is_lost = k == 0 && missing[g] && i < PARTS / 2;
                     (planned || early[g]) && !is_lost
                 });
                 let count = down.iter().filter(|x| **x).count();
@@ -565,7 +579,7 @@ impl<
     ) -> Step<f64> {
         let g = self.groups[f];
         if stands[g] {
-            if self.memory.lost[g] >= LOST {
+            if self.is_lost(g) {
                 return Step::Swings((-Vector3::z() * SEEK - foot.1) / 0.03);
             }
             let up = ground
