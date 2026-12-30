@@ -101,8 +101,8 @@ def film(seed, looks):
     return draw(stage, looks, ROOT / "output/carry.mp4", (mujoco.mjtGeom.mjGEOM_BOX, stage.size / 2))
 
 
-def draw(stage, looks, out, thing_shape, joints=None, speed=2.0, close=2.6):
-    """Writes a video of what a stage remembers: in each row the time, the place of the thing, and the state of the robot. `joints` says which joints of the model these are, if not all of them in order."""
+def draw(stage, looks, out, thing_shape, joints=None, speed=2.0, close=2.6, follows=False):
+    """Writes a video of what a stage remembers: in each row the time, the place of the thing, and the state of the robot. `joints` says which joints of the model these are, if not all of them in order. If the camera `follows` the robot, it stays beside it."""
     rows = np.array(stage.rows)
     spec = mujoco.MjSpec.from_file(looks)
     spec.visual.global_.offwidth, spec.visual.global_.offheight = 960, 720
@@ -118,6 +118,8 @@ def draw(stage, looks, out, thing_shape, joints=None, speed=2.0, close=2.6):
     for x in (0.04, 0.56):
         for y in (-0.55, 0.55):
             world.add_geom(type=box, size=[0.02, 0.02, stage.high / 2 - 0.02], pos=[stage.far + x, y, stage.high / 2 - 0.02], rgba=[0.3, 0.3, 0.32, 1])
+    for size, place, turn, _, color in getattr(stage, "parts", ()):
+        world.add_geom(type=box, size=size, pos=place, quat=[np.cos(turn / 2), np.sin(turn / 2), 0, 0], rgba=color)
     thing = world.add_body(name="thing")
     thing.add_freejoint()
     thing.add_geom(type=thing_shape[0], size=thing_shape[1], rgba=[0.85, 0.55, 0.2, 1])
@@ -132,6 +134,10 @@ def draw(stage, looks, out, thing_shape, joints=None, speed=2.0, close=2.6):
         data.qpos[:7], data.qpos[order], data.qpos[-7:] = row[8:15], row[15:], row[1:8]
         mujoco.mj_forward(model, data)
         eye.lookat[:], eye.distance, eye.azimuth, eye.elevation = [row[8] * 0.5 + stage.far * 0.4, row[9] * 0.7, 0.75], close, 125, -14
+        if follows:
+            # It swings around to the side of the robot while that walks away from the table.
+            part = np.clip(row[9] / 1.5, 0, 1)
+            eye.lookat[:], eye.distance, eye.azimuth, eye.elevation = [row[8] * (0.5 + 0.5 * part) + stage.far * 0.4 * (1 - part), row[9] * (0.7 + 0.3 * part), 0.75 + part * (row[10] - 0.85)], close + 0.8 * part, 125 + 55 * part, -14 - 4 * part
         pen.update_scene(data, eye)
         pipe.stdin.write(pen.render().tobytes())
     pipe.stdin.close()

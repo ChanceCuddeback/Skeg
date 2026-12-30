@@ -274,7 +274,9 @@ Its fingers feel nothing. They only know how far they are bent, and what their m
 
 - **What does not fit into a hand is not the thing.** Some looks of its camera also showed its own hand, and one of them was enough to move the thing by 13 cm.
 
-What it cannot do: it does not wait until it stands still. In the misses that we looked at, its body still swayed while its hand reached out. So the hand pushed the thing over, or closed next to it. If something lies on the table, it does not know how to take it. In the simulation, its fingers go through each other and through its own body.
+(In these runs, its hand reached out while its body still swayed. [That is better now](#then-steady-hands-and-rough-ground).)
+
+What it cannot do: if something lies on the table, it does not know how to take it. In the simulation, its fingers go through each other and through its own body.
 
 **One thing that looked like a weak grip was the simulation.** Things slid out of the hand by 5 mm each second while the robot walked, however hard it held them, and however slippery they were. MuJoCo stops something that slides within a time that one can choose, and it leaves out
 how contacts speed up in a hand that turns. So the thing slid all the time, and half as long a time made it slide less than half as fast: 21, 10, 3, 0.7 and 0.1 mm in 2 s for 0.04, 0.02, 0.01, 0.005 and 0.0025 s. Now that is 0.004 s for boxes and for things. What is really slippery (0.1) still falls.
@@ -293,11 +295,35 @@ Now it can have that wish (`Floating::center_turns` and `effort_calm`): the turn
 | Shoves of 360 N, everything is hard | 15 of 24 | 22 of 24 |
 | Slopes of 8°, up and down | 23 of 24 | 24 of 24 |
 | Stairs of 5 cm, no planner | 2 of 12 | 9 of 12 |
-| **Stairs of 10 cm with a planner that knows everything** | **8 of 8** | **0 of 8** |
 
-So it is only on if nobody chooses the steps: up high stairs, the robot needs its trunk. It is also off when its hands have something to do. There, it changed little (18 of 20 boxes and 18 of 20 things), and if it counted more, the arms fought against it.
+**High stairs need a bit of freedom.** Legs that swing up 10 cm turn the robot ahead and back by twice as much as on level ground, and only its waist and its arms can make up for that. If it must not turn at all, its waist gets to its end, its motors to their limits, and it falls. So if somebody chooses its
+steps, turning ahead and back counts less (`effort_climb`). With a planner and a simulation that both know everything, from 8 places to start:
 
-What is left: a plan that says how much the robot should turn, instead of always 0.
+| Stairs | without the wish | the same as on the ground | `effort_climb` |
+|---|---|---|---|
+| 10 cm up | 8 of 8 | 3 of 8 | 8 of 8 |
+| 13 cm up | 2 of 8 | 0 of 8 | 8 of 8 |
+| 10 cm down | 5 of 8 | 8 of 8 | 8 of 8 |
+
+With its own sensors in MuJoCo, it still falls on stairs of 10 cm. And `effort_climb` does not help against shoves. What is left: one plan that says how much the robot should turn, for both.
+
+## Then: steady hands, and rough ground
+
+The arms moved fast while the robot carried something, because its hand had to follow its pelvis, and that sways with each step. Three things changed that:
+
+- **Its hand follows where the robot wants to go, and not how it sways** (`smooth.rs`). As long as the thing is on the table, the hand even stays where it is in the room.
+- **It waits until it stands still** before it reaches for something.
+- **How fast the goal of its hand moves counts, too.** Otherwise, the hand stayed behind, aimed further and further ahead, and then went 4 cm too far.
+
+| | before | now |
+|---|---|---|
+| Things picked up and carried, tables that nobody had tried before | 18 of 20 | 40 of 40 |
+| How much the hand shakes while the robot walks | 3.4 m/s² | 1.1 m/s² |
+| Fastest joint of both arms, on average | 1.6 rad/s | 1.1 rad/s |
+| How much the box shakes, 4 runs | 2.1 m/s² | 0.9 m/s² |
+
+Now the wish not to turn as a whole also helps while it carries something. On a course with loose plates of up to 2 cm, a ramp of 8° up and down, a slippery part (friction 0.3) and three steps of 3 cm, all without a map, it stayed up in 8 of 10 runs, and in 5 of 10 if that wish counted half as much. 9 of 10 got over all of it.
+In 6 of 10, it still stood at the end and had the thing in its hand. (`python py/mujoco_course.py --count 10 --from 600`) On ice (friction 0.2) in the middle of a normal floor, it nearly always falls: it does not see that coming.
 
 ## What to do next
 

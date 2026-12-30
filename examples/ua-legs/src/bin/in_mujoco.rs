@@ -474,7 +474,11 @@ fn main() -> anyhow::Result<()> {
             let whole = fingers::robot();
             let control = g1::control_of::<f32>(&whole, friction);
             // Both parts below need to know what it is doing.
-            let picker = RefCell::new(Picker::new());
+            let picker = RefCell::new(if has("far") {
+                Picker::new().walks_on(60.0)
+            } else {
+                Picker::new()
+            });
             let mut walk = g1::walk_of(&whole);
             return robot.run(
                 g1::sense_of(&whole),
@@ -534,8 +538,8 @@ fn main() -> anyhow::Result<()> {
                 },
             );
         }
-        // Whoever chooses where to step may have to get up high stairs. That takes its whole body.
-        let is_calm = chooser.is_none();
+        // Whoever chooses where to step may have to get up high stairs.
+        let climbs = chooser.is_some();
         return robot.run(
             g1::sense(),
             g1::touch(),
@@ -545,10 +549,10 @@ fn main() -> anyhow::Result<()> {
                 let control = believing(&control, friction);
                 if is_careless {
                     control.step(state, aim)
-                } else if is_calm {
-                    g1::effort_calm(&control, &limbs, state, aim)
+                } else if climbs {
+                    g1::effort_climb(&control, &limbs, state, aim)
                 } else {
-                    g1::effort(&control, &limbs, state, aim)
+                    g1::effort_calm(&control, &limbs, state, aim)
                 }
             },
         );

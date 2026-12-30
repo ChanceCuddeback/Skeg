@@ -217,7 +217,7 @@ python py/underactuated/lqr_reference.py --check
 ```
 
 `py/mujoco_reference.py` and `py/mujoco_legs.py` need `pip install mujoco clarabel scipy`. The second one starts
-the controller, so first `cargo build --release -p ua-legs`. `py/mujoco_carry.py` is the same with a box to carry, and `py/mujoco_fingers.py` with things to pick up. `py/g1_links.py` reads the description of the humanoid
+the controller, so first `cargo build --release -p ua-legs`. `py/mujoco_carry.py` is the same with a box to carry, `py/mujoco_fingers.py` with things to pick up, and `py/mujoco_course.py` with rough ground to carry them over. `py/g1_links.py` reads the description of the humanoid
 from a clone of [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie).
 
 **With arrays from Python.** The rest of the toolbox is compared with NumPy, SciPy, scikit-learn, python-control,

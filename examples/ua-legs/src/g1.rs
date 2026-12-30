@@ -172,6 +172,10 @@ pub fn limbs<S: Real>() -> Limbs<S, { LIMBS.len() }, { PAIRS.len() }> {
 /// About z, it may turn: its arms and legs swing anyway, and it also walks curves.
 const CALMS: f64 = 5.0;
 const CALM: [f64; 3] = [10.0, 10.0, 0.0];
+/// The same for high steps. In pitch, it counts less there.
+///
+/// Its legs swing ahead and back, and only its waist and its arms can make up for that. On stairs of 10 cm, that takes more than they have: its waist gets to its end, and its motors to their limits. Then its hips throw its trunk up, and it falls.
+const CALM_CLIMB: [f64; 3] = [10.0, 3.0, 0.0];
 
 /// It should not turn about its center of mass, whichever parts of it move. (Regulation of the centroidal angular momentum.)
 ///
@@ -180,13 +184,21 @@ pub fn calm<S: Real>(
     robot: &Floating<S, JOINTS>,
     state: &State<S, JOINTS>,
 ) -> [Option<Pull<S, JOINTS>>; 3] {
+    calm_by(robot, state, &CALM)
+}
+
+fn calm_by<S: Real>(
+    robot: &Floating<S, JOINTS>,
+    state: &State<S, JOINTS>,
+    weights: &[f64; 3],
+) -> [Option<Pull<S, JOINTS>>; 3] {
     let (turns, anyway) = robot.center_turns(state);
     let [_, now] = robot.momentum(state);
     core::array::from_fn(|axis| {
-        (CALM[axis] > 0.0).then(|| Pull {
+        (weights[axis] > 0.0).then(|| Pull {
             along: turns[axis],
             by: -now[axis] * real::<S>(CALMS) - anyway[axis],
-            weight: real::<S>(CALM[axis]) / robot.total_mass(),
+            weight: real::<S>(weights[axis]) / robot.total_mass(),
         })
     })
 }
@@ -204,7 +216,7 @@ pub fn effort<S: Real>(
 
 /// The same, and it does not turn as a whole, as [`calm`] says. For walking on ground without high steps.
 ///
-/// Its trunk and its arms are quieter then, and it survives more shoves. But it needs them to get up stairs of 10 cm: with this, it fell on all of them, and without it, on none.
+/// Its trunk and its arms are quieter then, and it survives more shoves. For high steps, there is [`effort_climb`].
 pub fn effort_calm<S: Real>(
     control: &Control<S>,
     limbs: &Limbs<S, { LIMBS.len() }, { PAIRS.len() }>,
@@ -213,6 +225,20 @@ pub fn effort_calm<S: Real>(
 ) -> Option<Effort<S, JOINTS, CORNERS>> {
     let bounds = limbs.bounds::<JOINTS, NEAR>(control.robot(), state);
     let calm = calm(control.robot(), state);
+    control.step_towards::<3, 33, NEAR, { 98 + NEAR }>(state, aim, &calm, &bounds)
+}
+
+/// The same for stairs, where somebody chooses its steps. It does not turn to the side, but it may turn a bit ahead and back, as its legs need that there.
+///
+/// It gets up stairs of 13 cm, and falls on most of them with [`effort`] and on all with [`effort_calm`]. But on the ground, it does not survive more shoves than with [`effort`].
+pub fn effort_climb<S: Real>(
+    control: &Control<S>,
+    limbs: &Limbs<S, { LIMBS.len() }, { PAIRS.len() }>,
+    state: &State<S, JOINTS>,
+    aim: &Aim<S, JOINTS, CORNERS>,
+) -> Option<Effort<S, JOINTS, CORNERS>> {
+    let bounds = limbs.bounds::<JOINTS, NEAR>(control.robot(), state);
+    let calm = calm_by(control.robot(), state, &CALM_CLIMB);
     control.step_towards::<3, 33, NEAR, { 98 + NEAR }>(state, aim, &calm, &bounds)
 }
 

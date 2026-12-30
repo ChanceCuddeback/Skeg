@@ -94,11 +94,18 @@ fn climbs<const N: usize, const F: usize>(
 }
 
 fn humanoid(stairs: ([f64; 2], f32), planner: &str) -> Result<f64, f64> {
+    humanoid_from(0.0, stairs, planner)
+}
+
+/// It starts so many m further back, so it gets to the stairs with another part of its step.
+fn humanoid_from(back: f64, stairs: ([f64; 2], f32), planner: &str) -> Result<f64, f64> {
     let (control, limbs) = (g1::control(0.4), g1::limbs());
+    let mut start = g1::standing();
+    start.pose.place.x -= back;
     climbs(
-        (g1::robot(), g1::feet(1.0), g1::standing()),
+        (g1::robot(), g1::feet(1.0), start),
         g1::walk(),
-        |state, aim| g1::effort(&control, &limbs, state, aim),
+        |state, aim| g1::effort_climb(&control, &limbs, state, aim),
         stairs,
         Chooser::new(planner),
         6.0,
@@ -132,6 +139,16 @@ fn a_humanoid_goes_up_and_down_stairs() {
     }
     // Without a choice, its feet land on edges.
     assert!(humanoid(([0.1, 0.3], 0.0), "none").is_err());
+}
+
+/// If it also had to keep still in pitch, it would fall on most of these. If it did not care at all how it turns, too.
+#[test]
+fn a_humanoid_goes_up_high_stairs_from_anywhere() {
+    for back in [0.07, 0.14, 0.21] {
+        let far = humanoid_from(back, ([0.13, 0.3], 0.0), "exact");
+        println!("from {back} m: {far:.2?} m, or the time when it fell");
+        assert!(far.is_ok_and(|far| far > 1.8), "{back}: {far:?}");
+    }
 }
 
 /// Two feet land at the same time there, and each needs a stair. (On these stairs, it also gets up without a planner, but on shorter ones, that helps.)

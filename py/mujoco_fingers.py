@@ -155,13 +155,18 @@ def run(seed, seconds=SECONDS):
 def film(seed, looks):
     """The run as it was, with the robot as it looks in MuJoCo Menagerie."""
     stage, _ = run(seed)
+    return show(stage, looks, ROOT / "output/fingers.mp4")
+
+
+def show(stage, looks, out, follows=False):
+    """Writes a video of what a table remembers."""
     model = mujoco.MjModel.from_xml_path(looks)
     names = [model.joint(i).name for i in range(1, model.njnt)]
     kind = mujoco.mjtGeom.mjGEOM_CYLINDER if stage.is_round else mujoco.mjtGeom.mjGEOM_BOX
     size = [*stage.shape[1], 0, 0][:3]
     # First its body, and then the fingers of its right hand.
     joints = [name for name in names if "hand" not in name] + [f"right_hand_{name}_joint" for name in FINGERS]
-    return draw(stage, looks, ROOT / "output/fingers.mp4", (kind, size), joints, close=2.0)
+    return draw(stage, looks, out, (kind, size), joints, close=2.0, follows=follows)
 
 
 def judge(seed):

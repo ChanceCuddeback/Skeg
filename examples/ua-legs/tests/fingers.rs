@@ -2,12 +2,13 @@
 
 use skeg::{
     Elapsed,
-    nalgebra::{SVector, Vector2, Vector3},
+    nalgebra::{SVector, UnitQuaternion, Vector2, Vector3},
 };
-use skeg_body::{Joints, State};
+use skeg_body::{Joints, Pose, State, Wish};
 use ua_legs::{
     fingers::{self, Doing, FINGERS, Picker, Thing},
     g1,
+    smooth::Smooth,
 };
 
 /// About ±1, always the same.
@@ -88,6 +89,11 @@ fn it_knows_what_its_fingers_weigh() {
 
 /// How it goes on if its fingers are bent by `bent` after they closed. It stands still in front of a can that it sees, and always is where it wants to be.
 fn story(bent: impl Fn(&Picker) -> f32, seconds: f32) -> (Picker, Vec<Doing>) {
+    story_at(0.0, bent, seconds)
+}
+
+/// The same if its body moves with `speed` to the left and back all the time, but not far.
+fn story_at(speed: f32, bent: impl Fn(&Picker) -> f32, seconds: f32) -> (Picker, Vec<Doing>) {
     let high = g1::standing::<f32>().pose.place.z;
     // The can is where it wants to have it, as seen from the middle between its feet.
     let feet = g1::feet::<f64>(1.0).map(|foot| {
@@ -107,6 +113,7 @@ fn story(bent: impl Fn(&Picker) -> f32, seconds: f32) -> (Picker, Vec<Doing>) {
         // It stands so far in front of its goal at first.
         let is_near = k as f32 * step > 4.0;
         state.pose.place.x = if is_near { 0.0 } else { -0.28 };
+        state.speeds.moving.y = speed * if k % 2 == 0 { 1.0 } else { -1.0 };
         let mut positions = SVector::<f32, FINGERS>::zeros();
         positions.fixed_rows_mut::<4>(3).fill(bent(&picker) / 4.0);
         let fingers = Joints {
@@ -187,4 +194,73 @@ fn its_fingers_stay_where_they_have_something() {
     // If something pulls them open, they pull more, and if they go on closing, less.
     assert!(holds.grip(&bent(0.9))[3] > pulls[3] + 0.5);
     assert!(holds.grip(&bent(1.1))[3] < pulls[3] - 0.5);
+}
+
+#[test]
+fn it_waits_until_it_stands_still() {
+    let last = |speed| story_at(speed, |_| 0.0, 25.0).1.pop();
+    assert!(matches!(last(0.2), Some(Doing::Waits { .. })));
+    // Nobody stands perfectly still.
+    let (_, calm) = story_at(0.01, |_| 0.0, 25.0);
+    assert!(
+        calm.iter()
+            .any(|doing| matches!(doing, Doing::Passes { .. }))
+    );
+}
+
+/// What it holds goes along with its body, but not with each step.
+#[test]
+fn it_does_not_shake_what_it_holds() {
+    let wish = Wish {
+        moving: Vector2::new(0.25, 0.0),
+        turning: 0.0,
+    };
+    let step = 0.002_f32;
+    let mut smooth = Smooth::new(Vector2::zeros(), 0.0);
+    let mut most = 0.0_f32;
+    for k in 0..5000 {
+        let now = k as f32 * step;
+        // Its hips go to the left and to the right by 4 cm, once per second.
+        let sway = 0.04 * (now * std::f32::consts::TAU).sin();
+        smooth.follow(step, Vector2::new(0.25 * now, sway), 0.0, &wish);
+        if now > 5.0 {
+            most = most.max(smooth.place.y.abs());
+            assert!((smooth.place.x - 0.25 * now).abs() < 0.005);
+        }
+    }
+    assert!(most < 0.01, "{most}");
+    // If it stays, then so does the hand.
+    let at = Pose {
+        place: Vector3::new(0.4, -0.2, 0.1),
+        turn: UnitQuaternion::identity(),
+    };
+    smooth.stay();
+    let sought = smooth.carries(&at, 0.8);
+    assert_eq!(sought.moving, Vector3::zeros());
+    let place = smooth.place + Vector2::new(0.4, -0.2);
+    assert!((sought.pose.place - place.push(0.9)).norm() < 1e-3);
+}
+
+#[test]
+fn what_it_holds_goes_round_with_it() {
+    let wish = Wish {
+        moving: Vector2::zeros(),
+        turning: 0.4,
+    };
+    let step = 0.002_f32;
+    // It turns past the angle where π becomes −π.
+    let mut smooth = Smooth::new(Vector2::zeros(), 2.5);
+    let at = Pose {
+        place: Vector3::new(0.4, 0.0, 0.0),
+        turn: UnitQuaternion::identity(),
+    };
+    for k in 0..2500 {
+        smooth.follow(step, Vector2::zeros(), 2.5 + 0.4 * step * k as f32, &wish);
+    }
+    let sought = smooth.carries(&at, 0.8);
+    let wanted = Vector2::new(4.5_f32.cos(), 4.5_f32.sin()) * 0.4;
+    assert!((sought.pose.place.xy() - wanted).norm() < 0.01);
+    // As fast as the arm is long, and across it.
+    assert!((sought.moving.norm() - 0.16).abs() < 0.005);
+    assert!(sought.moving.xy().dot(&wanted).abs() < 0.005);
 }
