@@ -165,6 +165,7 @@ struct Pictured {
     rising: f64,
     push: f64,
     /// Over the ground, in the room.
+    over: Vector2<f64>,
     moving: Vector2<f64>,
     heading: f64,
     turn: UnitQuaternion<f64>,
@@ -177,6 +178,8 @@ struct Pictured {
 struct Began<const G: usize> {
     /// Where its center of mass is above usually, how high the ground is there and where it lands, and which way it looks.
     middle: Vector2<f64>,
+    /// And where it really is.
+    center: Vector2<f64>,
     level: f64,
     lands: f64,
     heading: f64,
@@ -607,6 +610,7 @@ impl<
         &self,
         leap: &Leap,
         soles: &[Vector3<f64>; G],
+        center: Vector2<f64>,
         heading: f64,
         ground: &impl Terrain<f64>,
     ) -> Began<G> {
@@ -619,6 +623,7 @@ impl<
             .map_or(0.0, |(there, here)| there - here);
         Began {
             middle: middle.xy(),
+            center,
             level: middle.z,
             lands: middle.z + higher,
             heading,
@@ -630,6 +635,7 @@ impl<
         let lump = &self.planner.ahead().lump;
         let began = self.memory.began.unwrap_or(Began {
             middle: Vector2::zeros(),
+            center: Vector2::zeros(),
             level: 0.0,
             lands: 0.0,
             heading: 0.0,
@@ -647,12 +653,13 @@ impl<
         height: f64,
     ) -> Pictured {
         let path = leap.path(phase * leap.seconds(), began.lands - began.level, gravity);
-        let way = about_z(began.heading) * leap.over.push(0.0) * path.pace;
+        let way = (about_z(began.heading) * leap.over.push(0.0)).xy();
         Pictured {
             height: began.level + height + path.above,
             rising: path.rising,
             push: f64::max(1.0 + path.speeding / gravity, 0.1),
-            moving: way.xy(),
+            over: began.center + way * path.part,
+            moving: way * path.pace,
             heading: began.heading + leap.turns.z * path.part,
             turn: about_z(began.heading) * UnitQuaternion::from_scaled_axis(leap.turns * path.part),
             spins: leap.turns * path.pace,
@@ -697,7 +704,7 @@ impl<
             let is_calm = rest.x.abs() < lump.sole[0].max(0.03) && rest.y.abs() < 0.05;
             if is_still && is_calm {
                 if let Some(leap) = leap.filter(|_| moving.norm() < SLOW) {
-                    self.memory.began = Some(self.begin(&leap, soles, looks, ground));
+                    self.memory.began = Some(self.begin(&leap, soles, center.xy(), looks, ground));
                     (self.memory.what, self.memory.phase) = (Some(now.what), 0.0);
                 }
                 return;
@@ -866,6 +873,7 @@ impl<
                 (heading, upright) = (pictured.heading, near(pictured.turn, &upright));
                 (beat.moving, beat.rising, beat.height) =
                     (pictured.moving, pictured.rising, pictured.height);
+                beat.over = Some(pictured.over);
                 let turning = self.planner.ahead().lump.inertia * pictured.spins / lump.mass;
                 beat.turning = pictured.turn * turning;
                 // If it lands in this step or has landed before it.
@@ -925,7 +933,7 @@ impl<
         let faces = about_z(
             pictured.heading
                 + leap.turns.z * (1.0 - since / all).clamp(0.0, 1.0) * leap.flies
-                    / (leap.flies + leap.eases),
+                    / (leap.flies + f64::midpoint(leap.eases[0], leap.eases[1])),
         );
         let missed = self.memory.goals[g] - there - (faces * lump.homes[g].push(0.0)).xy();
         // Where it is from the center of mass.

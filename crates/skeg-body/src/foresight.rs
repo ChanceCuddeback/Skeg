@@ -16,6 +16,7 @@ use crate::Pose;
 /// What works for a humanoid.
 const TASTES: Tastes = Tastes {
     moving: [0.5, 1.0],
+    over: 20.0,
     height: 200.0,
     turn: 4.0,
     turning: 8.0,
@@ -65,6 +66,8 @@ pub struct Beat<const G: usize> {
     pub shares: [f64; G],
     /// How fast it should go, along the axes of the room, in m/s.
     pub moving: Vector2<f64>,
+    /// Where its center of mass should be, along the axes of the room, if that matters.
+    pub over: Option<Vector2<f64>>,
     /// How fast it should go up, in m/s.
     pub rising: f64,
     /// Which way its soles should point, in rad.
@@ -90,6 +93,7 @@ impl<const G: usize> Beat<G> {
             stands: [1.0; G],
             shares: [1.0 / G as f64; G],
             moving: Vector2::zeros(),
+            over: None,
             rising: 0.0,
             heading: 0.0,
             turn: UnitQuaternion::identity(),
@@ -115,6 +119,8 @@ impl<const G: usize> Beat<G> {
 pub struct Tastes {
     /// For how fast the center of mass moves over the ground, in m/s, and for how fast it moves up.
     pub moving: [f64; 2],
+    /// For how far its center of mass is from where it should be over the ground, if that matters, in m.
+    pub over: f64,
     /// For its height, in m.
     pub height: f64,
     /// For how it is turned, in rad.
@@ -239,6 +245,9 @@ impl<const G: usize, const K: usize, const H: usize> Ahead<G, K, H> {
         let square = |x: T| x.squared();
         let speed = square(rest[0] - beat.moving.x) + square(rest[1] - beat.moving.y);
         let height = square(pose.place.z - beat.height);
+        let away = beat.over.map_or(T::zero(), |over| {
+            square(pose.place.x - over.x) + square(pose.place.y - over.y)
+        });
         // The cosine of half the angle. It is -1 after a full turn, which should not look like none. So it needs a start above 0.
         let turns = pose.turn.coords.iter().zip(beat.turn.coords.iter());
         let alike = turns.fold(T::zero(), |sum, (own, wanted)| sum + *own * *wanted);
@@ -261,6 +270,7 @@ impl<const G: usize, const K: usize, const H: usize> Ahead<G, K, H> {
         }
         let Tastes {
             moving,
+            over,
             height: high,
             turn,
             turning,
@@ -271,6 +281,7 @@ impl<const G: usize, const K: usize, const H: usize> Ahead<G, K, H> {
         (speed * moving[0]
             + square(rest[2] - beat.rising) * moving[1]
             + height * high
+            + away * over
             // For small angles, this is the square of the angle.
             + (T::one() - alike) * (8.0 * turn)
             + spins * turning

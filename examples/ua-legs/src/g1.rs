@@ -467,8 +467,8 @@ pub const MOVES: [Move<2>; 7] = [
     }),
     Move::Leaps(Leap {
         flies: 0.4,
-        over: Vector2::new(0.45, 0.0),
-        low: [0.08, 0.12],
+        over: Vector2::new(0.42, 0.0),
+        low: [0.08, 0.16],
         tucks: 0.35,
         ..JUMP
     }),
@@ -492,7 +492,7 @@ const JUMP: Leap = Leap {
     turns: Vector3::new(0.0, 0.0, 0.0),
     low: [0.08, 0.07],
     tucks: 0.05,
-    eases: 0.25,
+    eases: [0.3, 0.1],
 };
 
 /// The one that moves it with a look ahead.

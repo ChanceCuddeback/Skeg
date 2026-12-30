@@ -21,8 +21,8 @@ pub struct Leap {
     pub low: [f64; 2],
     /// By which part its legs get shorter in the air, from 0 to 1.
     pub tucks: f64,
-    /// Before it leaves the ground and after it lands, it moves and turns with it for so long, in s.
-    pub eases: f64,
+    /// For how long it gets faster in that direction and turns before it leaves the ground, and for how long it goes on after it lands, in s. When it lands, the ground stops it at once, so the second one should be short.
+    pub eases: [f64; 2],
 }
 
 /// Where it should be at some time.
@@ -84,19 +84,19 @@ impl Leap {
             )
         };
         // It gets as fast as it should while it still pushes, and slows down after it lands.
-        let ease = self.eases;
-        let pace = 1.0 / (flies + ease);
-        let (from, to) = (off - ease, on + ease);
+        let [before, after] = self.eases;
+        let pace = 1.0 / (flies + f64::midpoint(before, after));
+        let (from, to) = (off - before, on + after);
         let (part, pace) = if time < from {
             (0.0, 0.0)
         } else if time < off {
             let t = time - from;
-            (pace * t * t / (2.0 * ease), pace * t / ease)
+            (pace * t * t / (2.0 * before), pace * t / before)
         } else if time < on {
-            (pace * (ease / 2.0 + time - off), pace)
+            (pace * (before / 2.0 + time - off), pace)
         } else if time < to {
             let t = to - time;
-            (1.0 - pace * t * t / (2.0 * ease), pace * t / ease)
+            (1.0 - pace * t * t / (2.0 * after), pace * t / after)
         } else {
             (1.0, 0.0)
         };
@@ -130,7 +130,7 @@ mod tests {
         turns: Vector3::new(0.0, 0.0, 1.0),
         low: [0.03, 0.05],
         tucks: 0.3,
-        eases: 0.15,
+        eases: [0.15, 0.1],
     };
 
     #[test]
@@ -146,7 +146,7 @@ mod tests {
             let flies = (0.5..0.9).contains(&time);
             assert!(!flies || (now.speeding + 9.81).abs() < 1e-9);
         }
-        for border in [0.0, 0.35, 0.5, 0.9, 1.05, 1.5] {
+        for border in [0.0, 0.35, 0.5, 0.9, 1.0, 1.5] {
             let (before, after) = (at(border - 1e-9), at(border + 1e-9));
             assert!((before.above - after.above).abs() < 1e-6, "{border}");
             assert!((before.rising - after.rising).abs() < 1e-6, "{border}");
