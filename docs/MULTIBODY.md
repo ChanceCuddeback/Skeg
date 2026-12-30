@@ -339,7 +339,18 @@ The same code makes a robot with four legs trot. (`tests/ahead.rs`)
 
 **The plans are right.** Another solver (`py/foresight_reference.py`: rotation matrices, JAX and L-BFGS-B) finds the same costs for eight robots that stand, walk and run, to ten digits. Without help, ours finds all of them, and for one a plan that is 0.4 % better.
 
-TABLE
+**It is about as good as the usual walk, and it can also jog.** In MuJoCo, both with their own sensors, on runs that nobody had tried before (`python py/mujoco_ahead.py --from 9500`):
+
+| | the usual walk | with a look ahead |
+|---|---|---|
+| Shoves of 300, 360 and 450 N, from all sides | 24, 20 and 18 of 24 | 22, 19 and 17 of 24 |
+| Level ground, 8° up and 10° down | 24 of 24 | 24 of 24 |
+| 12° up | 3 of 8 | 7 of 8 |
+| Ice everywhere (friction 0.2) | 8 of 8 | 8 of 8 |
+| Snow of 3 cm | 0 of 8 | 1 of 8 |
+| Jog with 0.94 m/s, no foot on the ground for 15 % of the time | cannot | 8 of 8 |
+
+In an earlier count from other starts (9000), the usual walk got up 12° in 7 of 8 runs and the new one in 8 of 8, and 14 of 16 jogs stayed up. So the difference on that slope may be luck.
 
 **What we learned:**
 
@@ -349,7 +360,7 @@ TABLE
 - **Trunk and arms count, too.** If the plan only looks at the pelvis, the robot bends its waist more and more to keep that upright. So the plan gets how the whole robot is turned on average.
 - **A plan that corrects how the robot turns too hard gets in its own way.** The jerks looked like a slip to `Feel`, which then believed in ice. With much less of that, it stayed up in 16 of 16 walks on slopes instead of 9.
 
-**What it cannot do yet:** deep snow, stairs (it knows slopes, but no edges), and a jog with longer flights: with soles on the ground for 36 % of the time instead of 40 %, it fell in 2 of 3 tries. The friction in the plan is fixed, even if the robot feels ice. And a plan takes 2.8 ms on a computer, so it is too much for a small chip.
+**What it cannot do yet:** deep snow, stairs (it knows slopes, but no edges), and a jog with longer flights: with soles on the ground for 36 % of the time instead of 40 %, it fell in 2 of 3 tries while we built it. The friction in the plan is fixed, even if the robot feels ice. And a plan takes 2.8 ms on a computer, so it is too much for a small chip.
 
 ## What to do next
 

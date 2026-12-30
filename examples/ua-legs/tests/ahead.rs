@@ -95,8 +95,8 @@ fn it_jogs_and_flies_in_between() {
         ..walks(
             Vector2::new(
                 match time {
-                    t if t < 1.0 || t > 7.0 => 0.0,
-                    t if t < 3.0 || t > 6.0 => 0.5,
+                    t if !(1.0..=7.0).contains(&t) => 0.0,
+                    t if !(3.0..=6.0).contains(&t) => 0.5,
                     _ => 1.0,
                 },
                 0.0,
