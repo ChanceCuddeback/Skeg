@@ -12,6 +12,7 @@ use skeg_body::{
     Aim, Base, Effort, Feel, Floating, Foot, Found, Gait, Guess, HeightMap, Inertial, Joint, Limb,
     Limbs, Link, Look, Motor, Noise, Pose, Posture, Pull, Reach, Sense, Sought, State, Touch, Walk,
     Weights, Whole, WholeBody, Wish,
+    stride::{Rhythm, Stride, Want},
 };
 
 pub use crate::g1_links::{PARTS, Part};
@@ -437,6 +438,90 @@ pub fn walk_of<S: Real>(robot: &Floating<f64, JOINTS>) -> Walk<S, JOINTS, CORNER
         stiffness: real(100.0),
     };
     Walk::new(robot.cast(), feet(1.0), gait, &standing())
+}
+
+/// It walks or jogs, and looks 0.8 s ahead. For a computer: it takes 500 KB and some ms for each plan.
+pub type Strides = Stride<JOINTS, CORNERS, 2, 10, 16, 17, 20, 2>;
+
+/// Its moves: 0 is a walk, and 1 is a jog, in which both feet are off the ground for a moment after each step.
+pub const MOVES: [Rhythm<2>; 2] = [
+    Rhythm {
+        seconds: 0.7,
+        lands: [0.0, 0.5],
+        stays: 0.58,
+        lift: 0.06,
+    },
+    Rhythm {
+        seconds: 0.6,
+        lands: [0.0, 0.5],
+        stays: 0.4,
+        lift: 0.08,
+    },
+];
+
+/// The one that moves it with a look ahead.
+pub fn strides(robot: &Floating<f64, JOINTS>, friction: f64) -> Strides {
+    let mut strides = Stride::new(
+        *robot,
+        feet(1.0),
+        [0, 0, 0, 0, 1, 1, 1, 1],
+        MOVES,
+        &standing(),
+        0.8,
+    );
+    strides.planner_mut().ahead_mut().friction = friction;
+    strides
+}
+
+/// How much the plan for how it turns as a whole counts, for each axis of the room.
+const TURNS: [f64; 3] = [2.0, 2.0, 0.0];
+
+/// Its controller if it follows such a plan. Its joints matter more then: in a jog, it would throw its arms around otherwise, and fall because of that.
+pub fn strider(control: &Control<f32>) -> Control<f32> {
+    control.with_center([true; 3]).with_weights(Weights {
+        moving: Vector3::repeat(10.0),
+        turning: 3.0,
+        joints: 0.3,
+        feet: 10.0,
+    })
+}
+
+/// What its motors have to do for that. The same as [`effort_calm`], but the plan says how it should turn as a whole.
+pub fn effort_ahead(
+    control: &Control<f32>,
+    limbs: &Limbs<f32, { LIMBS.len() }, { PAIRS.len() }>,
+    state: &State<f32, JOINTS>,
+    aim: &Aim<f32, JOINTS, CORNERS>,
+    turning: &Vector3<f32>,
+) -> Option<Effort<f32, JOINTS, CORNERS>> {
+    let bounds = limbs.bounds::<JOINTS, NEAR>(control.robot(), state);
+    let (turns, anyway) = control.robot().center_turns(state);
+    let pulls = core::array::from_fn::<_, 3, _>(|axis| {
+        (TURNS[axis] > 0.0).then(|| Pull {
+            along: turns[axis],
+            by: turning[axis] - anyway[axis],
+            weight: real::<f32>(TURNS[axis]) / control.robot().total_mass(),
+        })
+    });
+    control.step_towards::<3, 33, NEAR, { 98 + NEAR }>(state, aim, &pulls, &bounds)
+}
+
+/// Where somebody wants it to go if it can also jog: it walks for a while, jogs, and walks again until it stands.
+pub fn outing(time: f64) -> Want {
+    let (what, ahead) = match time {
+        t if t < 2.0 => (0, 0.0),
+        t if t < 5.0 => (0, 0.5),
+        t if t < 9.0 => (1, 1.0),
+        t if t < 11.0 => (0, 0.5),
+        _ => (0, 0.0),
+    };
+    Want {
+        what,
+        wish: Wish {
+            moving: Vector2::new(ahead, 0.0),
+            turning: 0.0,
+        },
+    }
 }
 
 /// Where somebody wants it to go. For 3 s, it may stand. Then it goes ahead, to the left and round a curve, and after 15 s, it may stand again.

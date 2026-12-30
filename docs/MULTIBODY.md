@@ -325,10 +325,47 @@ The arms moved fast while the robot carried something, because its hand had to f
 Now the wish not to turn as a whole also helps while it carries something. On a course with loose plates of up to 2 cm, a ramp of 8° up and down, a slippery part (friction 0.3) and three steps of 3 cm, all without a map, it stayed up in 8 of 10 runs, and in 5 of 10 if that wish counted half as much. 9 of 10 got over all of it.
 In 6 of 10, it still stood at the end and had the thing in its hand. (`python py/mujoco_course.py --count 10 --from 600`) On ice (friction 0.2) in the middle of a normal floor, it nearly always falls: it does not see that coming.
 
+## Then: a look ahead, as in Atlas
+
+The hydraulic Atlas of Boston Dynamics had three layers: a list of moves, a controller that always looks about a second ahead, and one that finds the torques. We had the last one, and one move for the first (the [jump](../examples/ua-legs/src/jump.rs)). Now there is the one in the middle
+([`foresight`](../crates/skeg-body/src/foresight.rs)), and something that goes from move to move with it ([`stride`](../crates/skeg-body/src/stride.rs)). This is our own design after what they wrote about it. They never published theirs.
+
+- **The plan** takes the robot as one stiff body on soles without mass (centroidal dynamics). It decides how hard and where the ground pushes each sole, where the feet land, how the body turns, and how much longer or shorter each part of a step takes. It looks 0.8 s ahead in 20 steps. An [`Ilqr`](../crates/skeg/src/optimize/ilqr.rs)
+  makes one round 100 times per second, always from the last plan. (Model predictive control with real-time iteration.)
+- **A move** only says when which sole is on the ground (`Rhythm`). There are a walk and a jog. The plan already sees the next move before it begins.
+- **The whole-body controller** follows how the center of mass should speed up and how the whole robot should turn.
+
+The same code makes a robot with four legs trot. (`tests/ahead.rs`)
+
+**The plans are right.** Another solver (`py/foresight_reference.py`: rotation matrices, JAX and L-BFGS-B) finds the same costs for eight robots that stand, walk and run, to ten digits. Without help, ours finds all of them, and for one a plan that is 0.4 % better.
+
+**It is about as good as the usual walk, and it can also jog.** In MuJoCo, both with their own sensors, on runs that nobody had tried before (`python py/mujoco_ahead.py --from 9500`):
+
+| | the usual walk | with a look ahead |
+|---|---|---|
+| Shoves of 300, 360 and 450 N, from all sides | 24, 20 and 18 of 24 | 22, 19 and 17 of 24 |
+| Level ground, 8° up and 10° down | 24 of 24 | 24 of 24 |
+| 12° up | 3 of 8 | 7 of 8 |
+| Ice everywhere (friction 0.2) | 8 of 8 | 8 of 8 |
+| Snow of 3 cm | 0 of 8 | 1 of 8 |
+| Jog with 0.94 m/s, no foot on the ground for 15 % of the time | cannot | 8 of 8 |
+
+In an earlier count from other starts (9000), the usual walk got up 12° in 7 of 8 runs and the new one in 8 of 8, and 14 of 16 jogs stayed up. So the difference on that slope may be luck.
+
+**What we learned:**
+
+- **Without any input, a push should point at the center of mass.** At first, no input meant a push straight up. Then the robot turned over in every first guess, and the solver often got stuck.
+- **A foot that feels something has not landed.** A leg that swings hard looks like a contact in the torques of the motors. The robot then stood on a foot in the air. Now the ground must also have stopped the foot. That was the largest step against shoves: from 15 to 22 of 24.
+- **The same for a foot that stands:** right after a shove, the robot does not feel its feet for up to 40 ms. If it stops pushing then, it falls.
+- **Trunk and arms count, too.** If the plan only looks at the pelvis, the robot bends its waist more and more to keep that upright. So the plan gets how the whole robot is turned on average.
+- **A plan that corrects how the robot turns too hard gets in its own way.** The jerks looked like a slip to `Feel`, which then believed in ice. With much less of that, it stayed up in 16 of 16 walks on slopes instead of 9.
+
+**What it cannot do yet:** deep snow, stairs (it knows slopes, but no edges), and a jog with longer flights: with soles on the ground for 36 % of the time instead of 40 %, it fell in 2 of 3 tries while we built it. The friction in the plan is fixed, even if the robot feels ice. And a plan takes 2.8 ms on a computer, so it is too much for a small chip.
+
 ## What to do next
 
 - **Part 4,** slopes from formulas instead of numbers that carry them. It would make plans several times faster. The slopes that there are now make it easy to test.
-- **Plans that decide themselves** when feet touch the ground.
+- **More moves for the look ahead:** a jump, a step onto a box, and turns in the air, each from a plan of the whole body that somebody made before. And places to step on from a [planner](FOOTHOLDS.md), for stairs.
 - **Stairs for the humanoid.** With its own eyes, it falls often on 5 cm and nearly always on 10 cm, with and without a [planner](FOOTHOLDS.md). The next step there is a plan that knows that legs have mass.
 - **Going down stairs,** for all robots.
 - **Fewer numbers for a flat foot.** Four corners have 12 numbers, but only 6 of them matter. That would help the most with the time of a humanoid, also in `Touch`, which takes 7 ms for it on a chip with 168 MHz.
@@ -354,4 +391,6 @@ consistent dynamics parameters for the Universal Robots UR5e and UR10e*, 2026. W
 - R. Featherstone, *Rigid Body Dynamics Algorithms*, 2008. The algorithms of part 1 and 2.
 - R. Tedrake, [Multi-body dynamics](https://underactuated.csail.mit.edu/multibody.html), in *Underactuated Robotics*. Constraints and contact.
 - J. Carpentier and N. Mansard, [Analytical derivatives of rigid body dynamics algorithms](https://hal.laas.fr/hal-01790971v1), 2018. Part 4.
+- S. Kuindersma and others, [*Optimization-based locomotion planning, estimation, and control design for the Atlas humanoid robot*](https://doi.org/10.1007/s10514-015-9479-3), 2016. And two texts by Boston Dynamics:
+  [*Picking up momentum*](https://bostondynamics.com/blog/picking-up-momentum/) and [*Flipping the script with Atlas*](https://bostondynamics.com/blog/flipping-the-script-with-atlas/). The look ahead.
 - S. Kuindersma, F. Permenter and R. Tedrake, *An efficiently solvable quadratic program for stabilizing dynamic locomotion*, 2014. Part 3.

@@ -16,6 +16,7 @@
 //! - `plans`: it plans three steps ahead instead of one.
 //! - `exact`, `nearest`, `sparse`, `grid`, `route`, `tree`: that [`Planner`](skeg_body::steps::Planner) chooses where to step, so that no foot lands on an edge.
 //! - `motors`: it knows how strong its motors are at each speed, and does not ask them for more, see [`WholeBody::with_motors`].
+//! - `ahead`: another controller, which looks 0.8 s ahead with the momentum of the whole robot, see [`Stride`](skeg_body::stride::Stride). With `jogs`, it goes for an outing in which it walks and jogs.
 //! - `plan:NAME`: for `go2-leap`, which of the plans in `tests/reference/go2_jump.txt` a Go2 follows.
 
 use std::{
@@ -31,6 +32,7 @@ use skeg::{
 use skeg_body::{
     Aim, Effort, Feel, Felt, Floating, Foot, Footing, Joints, Limb, Motor, Seen, Sense, Spot,
     State, Step, Strained, Terrain, Touch, Trodden, Walk, WholeBody, Wish, steps::Region,
+    stride::Want,
 };
 use ua_legs::{
     carry::{self, Carrier},
@@ -306,6 +308,19 @@ struct Ground<const N: usize, const F: usize> {
     pulls: RefCell<Vec<f32>>,
 }
 
+/// The same ground with more digits.
+struct Finer<'a, T>(&'a T);
+
+impl<T: Terrain<f32>> Terrain<f64> for Finer<'_, T> {
+    fn spot(&self, place: &Vector2<f64>) -> Option<Spot<f64>> {
+        let spot = self.0.spot(&place.cast())?;
+        Some(Spot {
+            height: spot.height.into(),
+            up: spot.up.cast(),
+        })
+    }
+}
+
 /// What is closer than that to a point of a foot is below that foot, in m.
 const BELOW: f32 = 0.05;
 
@@ -535,6 +550,48 @@ fn main() -> anyhow::Result<()> {
                     let control = believing(&control, friction);
                     let pulls = g1::hand(1).pulls(control.robot(), state, &g1::circle(now), 200.0);
                     g1::effort_towards(&control, &limbs, state, aim, &pulls)
+                },
+            );
+        }
+        if has("ahead") {
+            let whole = g1::robot();
+            let mut strides = Box::new(g1::strides(&whole, friction));
+            let control = g1::strider(&control);
+            let turning = RefCell::new(Vector3::zeros());
+            let goes_out = has("jogs");
+            return robot.run(
+                g1::sense(),
+                g1::touch(),
+                ground,
+                |now, state, touching, ground: &_, time| {
+                    let seen = Seen {
+                        state: state.cast(),
+                        touching,
+                        wish: Wish {
+                            moving: Vector2::zeros(),
+                            turning: 0.0,
+                        },
+                    };
+                    let wants = |later: f64| {
+                        let then = f64::from(now) + later;
+                        if goes_out {
+                            g1::outing(then)
+                        } else {
+                            Want {
+                                what: 0,
+                                wish: g1::stroll(then),
+                            }
+                        }
+                    };
+                    let time = Elapsed::seconds(f64::from(time.since_last));
+                    let go = strides.step(&seen, wants, &Finer(ground), time)?;
+                    let (aim, turns) = go.cast();
+                    *turning.borrow_mut() = turns;
+                    Some(aim)
+                },
+                |_, state, aim, friction| {
+                    let control = believing(&control, friction);
+                    g1::effort_ahead(&control, &limbs, state, aim, &turning.borrow())
                 },
             );
         }
