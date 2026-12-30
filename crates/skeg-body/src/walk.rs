@@ -98,6 +98,17 @@ pub struct Wish<S> {
     pub turning: S,
 }
 
+/// Something heavy that a robot carries.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Load<S> {
+    /// How heavy it is, in kg.
+    pub mass: S,
+    /// Where its center of mass is, in the room.
+    pub place: Vector3<S>,
+    /// How fast that moves.
+    pub moving: Vector3<S>,
+}
+
 /// What a [`Walk`] has to know in each step.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Seen<S: Real, const N: usize, const F: usize> {
@@ -184,6 +195,8 @@ pub struct Walk<S: Scalar, const N: usize, const F: usize> {
     height: S,
     /// Where its feet are then, from its center of mass, with x ahead.
     homes: [Vector3<S>; F],
+    /// What it carries.
+    load: Option<Load<S>>,
     /// What it has to know about the groups to plan several steps.
     plan: Option<Groups<S, F>>,
     memory: WalkState<S, F>,
@@ -254,6 +267,7 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
             joints: standing.positions,
             height: standing.pose.place.z - level,
             homes: places.map(|place| back * (place - center)),
+            load: None,
             plan: None,
             memory: WalkState {
                 group: 0,
@@ -269,6 +283,18 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
                 crouch: S::zero(),
             },
         }
+    }
+
+    /// It carries that from now on, until somebody says something else. So it leans back a bit if that is in front of it, and steps to where it does not fall over with it.
+    ///
+    /// Tell it again in each step, because a load moves. It ignores a load that makes no sense.
+    pub fn carry(&mut self, load: Option<Load<S>>) {
+        self.load = load.filter(|load| {
+            FloatCore::is_finite(load.mass)
+                && load.mass > S::zero()
+                && all_finite(&load.place)
+                && all_finite(&load.moving)
+        });
     }
 
     /// It plans its next three steps together, instead of only the next one. That helps a humanoid a bit after hard shoves. On a small chip, a step takes 1.5 times as long, and up to twice as long at worst.
@@ -766,8 +792,14 @@ impl<S: Real, const N: usize, const F: usize> Walk<S, N, F> {
         let feet = self
             .feet
             .map(|foot| robot.moving_point(state, foot.link, &foot.at));
-        let center = robot.center_of_mass(state);
-        let speed = robot.momentum(state)[0] / robot.total_mass();
+        let mut center = robot.center_of_mass(state);
+        let mut speed = robot.momentum(state)[0] / robot.total_mass();
+        if let Some(load) = self.load {
+            // Both together are what must not fall over.
+            let part = load.mass / (load.mass + robot.total_mass());
+            center += (load.place - center) * part;
+            speed += (load.moving - speed) * part;
+        }
         let gravity = robot.tree().gravity().norm();
 
         let ahead =

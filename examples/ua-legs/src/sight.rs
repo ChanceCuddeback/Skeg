@@ -55,6 +55,8 @@ pub struct Watch<const N: usize, const F: usize> {
     looked: f32,
     /// Whether it already believed in a floor.
     guessed: bool,
+    /// What the camera saw lately and when, if somebody wants to know.
+    points: Option<VecDeque<(f32, Vector3<f32>)>>,
 }
 
 /// Where a part of the robot is in the room.
@@ -107,7 +109,18 @@ impl<const N: usize, const F: usize> Watch<N, F> {
             pieces: Pieces::default(),
             looked: f32::NEG_INFINITY,
             guessed: false,
+            points: None,
         }
+    }
+
+    /// From now on, it remembers for a while where in the room its camera saw something, and not only how high the ground is.
+    pub fn keeps_points(&mut self) {
+        self.points.get_or_insert_default();
+    }
+
+    /// What its camera saw within the last 0.5 s, in the room: when, and where. Without its own body and without single points in the air.
+    pub fn points(&self) -> impl Iterator<Item = &(f32, Vector3<f32>)> {
+        self.points.iter().flatten()
     }
 
     /// The robot believes that it is there now, and that these feet stand. `None` if that makes no sense.
@@ -201,12 +214,24 @@ impl<const N: usize, const F: usize> Watch<N, F> {
                 away.z < 0.0 && !parts.iter().any(|part| part.is_at(&place, SELF + noise))
             })
             .collect();
+        if let Some(points) = &mut self.points {
+            while points
+                .front()
+                .is_some_and(|(then, _)| when - then > LONGEST)
+            {
+                points.pop_front();
+            }
+        }
         for away in &ground {
             let near = TOGETHER * away.norm();
             let others = ground.iter().filter(|other| (*other - away).norm() < near);
             // It is one of them itself.
             if others.take(OTHERS + 1).count() > OTHERS {
                 self.map.see(&(pose.place + away), eye.doubt(away));
+                // The lidar is too far off for shapes.
+                if let Some(points) = self.points.as_mut().filter(|_| which == 1) {
+                    points.push_back((when, pose.place + away));
+                }
             }
         }
     }

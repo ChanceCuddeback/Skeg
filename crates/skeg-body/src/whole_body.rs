@@ -4,7 +4,7 @@ use num_traits::float::FloatCore;
 use skeg::{
     nalgebra::{Matrix3, SMatrix, SVector, Scalar, Vector3},
     optimize::{Status, squares::Squares},
-    real::{Real, real},
+    real::{Real, all_finite, real},
 };
 
 use crate::{
@@ -146,6 +146,8 @@ pub struct WholeBody<
     weights: Weights<S>,
     /// Along which axes the center of mass counts instead of the base.
     of_center: [bool; 3],
+    /// What pushes the robot besides the ground.
+    others: Whole<S, N>,
 }
 
 impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, const C: usize>
@@ -195,6 +197,7 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
                 feet: real(10.0),
             },
             of_center: [false; 3],
+            others: Whole::zeros(),
         }
     }
 
@@ -278,6 +281,16 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
         }
     }
 
+    /// Something else pushes the robot from now on, such as a box that it holds between its hands, and it reckons with that. At first, nothing does.
+    ///
+    /// Add up what [`Floating::push`] says for each push. It is also the way to press against something: if a wall should push a hand with 30 N, the hand has to press with 30 N. Something that is not finite does not count, and
+    /// changes nothing.
+    pub fn reckon(&mut self, others: &Whole<S, N>) {
+        if all_finite(&others.moving) && all_finite(&others.turning) && all_finite(&others.joints) {
+            self.others = *others;
+        }
+    }
+
     /// The most that it asks from each motor, as in [`new`](Self::new).
     pub const fn strongest(&self) -> &SVector<S, N> {
         &self.strongest
@@ -327,7 +340,10 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
             coupling,
             joints: mass,
         } = self.robot.mass(state);
-        let rest = self.robot.forces(state, &Whole::zeros());
+        let mut rest = self.robot.forces(state, &Whole::zeros());
+        rest.moving -= self.others.moving;
+        rest.turning -= self.others.turning;
+        rest.joints -= self.others.joints;
         let wanted = &aim.accelerations;
         // Pushes are easier to compare if they say how much they speed up the whole robot, so each is a number times its mass.
         let share = base[(0, 0)];

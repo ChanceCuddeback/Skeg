@@ -14,7 +14,7 @@ use skeg_body::{
     Weights, Whole, WholeBody, Wish,
 };
 
-pub use crate::g1_links::PARTS;
+pub use crate::g1_links::{PARTS, Part};
 use crate::{
     eye::{Eye, Map},
     g1_links::{LIMBS, PAIRS, PELVIS, REST, ROTOR},
@@ -63,6 +63,15 @@ pub type Control<S> = WholeBody<S, JOINTS, CORNERS, 53, 30, 98>;
 ///
 /// If somebody changed the numbers to some that no robot has.
 pub fn robot() -> Floating<f64, JOINTS> {
+    robot_of(&PARTS)
+}
+
+/// The same with other parts, such as other hands.
+///
+/// # Panics
+///
+/// If these are numbers that no robot has.
+pub fn robot_of(parts: &[Part; JOINTS]) -> Floating<f64, JOINTS> {
     let full =
         |[xx, xy, xz, yy, yz, zz]: [f64; 6]| Matrix3::new(xx, xy, xz, xy, yy, yz, xz, yz, zz);
     let (mass, center, inertia) = PELVIS;
@@ -71,7 +80,7 @@ pub fn robot() -> Floating<f64, JOINTS> {
         center: center.into(),
         inertia: full(inertia),
     };
-    let links = PARTS.map(|part| {
+    let links = parts.map(|part| {
         let [w, x, y, z] = part.turn;
         Link {
             parent: part.parent,
@@ -109,8 +118,13 @@ pub fn feet<S: Real>(friction: f64) -> [Foot<S>; CORNERS] {
 
 /// It believes that the ground is as slippery as that.
 pub fn control<S: Real>(friction: f64) -> Control<S> {
+    control_of(&robot(), friction)
+}
+
+/// The same for a robot with other parts.
+pub fn control_of<S: Real>(robot: &Floating<f64, JOINTS>, friction: f64) -> Control<S> {
     WholeBody::new(
-        robot().cast(),
+        robot.cast(),
         feet(friction),
         SVector::from_fn(|i, _| real(PARTS[i].strongest)),
     )
@@ -256,17 +270,27 @@ pub fn inertial<S: Real>() -> Inertial<S> {
 
 /// How it knows how it moves.
 pub fn sense<S: Real>() -> Sense<S, JOINTS, CORNERS> {
-    Sense::new(robot().cast(), feet(1.0), inertial(), real(0.1))
+    sense_of(&robot())
+}
+
+/// The same for a robot with other parts.
+pub fn sense_of<S: Real>(robot: &Floating<f64, JOINTS>) -> Sense<S, JOINTS, CORNERS> {
+    Sense::new(robot.cast(), feet(1.0), inertial(), real(0.1))
 }
 
 /// How it knows which feet stand if they have no switches.
 pub fn touch<S: Real>() -> Touch<S, JOINTS, CORNERS, 24> {
+    touch_of(&robot())
+}
+
+/// The same for a robot with other parts.
+pub fn touch_of<S: Real>(robot: &Floating<f64, JOINTS>) -> Touch<S, JOINTS, CORNERS, 24> {
     let noise = Noise {
         speeds: real(0.05),
         torques: real(1.0),
     };
     Touch::new(
-        robot().cast(),
+        robot.cast(),
         feet(1.0),
         inertial(),
         noise,
@@ -333,6 +357,11 @@ pub fn feel<S: Real>(friction: f64) -> Feel<S, JOINTS, CORNERS> {
 
 /// How it takes steps.
 pub fn walk<S: Real>() -> Walk<S, JOINTS, CORNERS> {
+    walk_of(&robot())
+}
+
+/// The same for a robot with other parts.
+pub fn walk_of<S: Real>(robot: &Floating<f64, JOINTS>) -> Walk<S, JOINTS, CORNERS> {
     let gait = Gait {
         groups: [0, 0, 0, 0, 1, 1, 1, 1],
         seconds: real(0.3),
@@ -343,7 +372,7 @@ pub fn walk<S: Real>() -> Walk<S, JOINTS, CORNERS> {
         calm: real(0.03),
         stiffness: real(100.0),
     };
-    Walk::new(robot().cast(), feet(1.0), gait, &standing())
+    Walk::new(robot.cast(), feet(1.0), gait, &standing())
 }
 
 /// Where somebody wants it to go. For 3 s, it may stand. Then it goes ahead, to the left and round a curve, and after 15 s, it may stand again.

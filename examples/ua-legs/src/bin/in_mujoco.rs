@@ -18,7 +18,10 @@
 //! - `motors`: it knows how strong its motors are at each speed, and does not ask them for more, see [`WholeBody::with_motors`].
 //! - `plan:NAME`: for `go2-leap`, which of the plans in `tests/reference/go2_jump.txt` a Go2 follows.
 
-use std::io::{BufRead, Write, stdin, stdout};
+use std::{
+    cell::RefCell,
+    io::{BufRead, Write, stdin, stdout},
+};
 
 use anyhow::Context;
 use skeg::{
@@ -30,8 +33,10 @@ use skeg_body::{
     State, Step, Strained, Terrain, Touch, Trodden, Walk, WholeBody, Wish, steps::Region,
 };
 use ua_legs::{
+    carry::{self, Carrier},
     choose::Chooser,
     eye::{Eye, Map},
+    fingers::{self, FINGERS, Picker},
     four_legs, g1, go2,
     jump::Planned,
     sight::Watch,
@@ -157,10 +162,12 @@ impl<const N: usize, const F: usize> Machine<N, F> {
     }
 
     /// `aim` says what to do at a time, and `effort` finds the torques for that.
-    fn run<const U: usize>(
+    ///
+    /// `touch` may feel more than feet, such as hands. Its first points are the feet.
+    fn run<const T: usize, const U: usize>(
         &self,
         mut sense: Sense<f32, N, F>,
-        mut touch: Touch<f32, N, F, U>,
+        mut touch: Touch<f32, N, T, U>,
         mut ground: Ground<N, F>,
         mut aim: impl Plan<N, F>,
         effort: impl Fn(f32, &State<f32, N>, &Aim<f32, N, F>, Option<f32>) -> Option<Effort<f32, N, F>>,
@@ -179,6 +186,11 @@ impl<const N: usize, const F: usize> Machine<N, F> {
                 .watch
                 .as_mut()
                 .map_or(Ok(false), |watch| watch.listen(&line))?;
+            if let Some(bent) = line.strip_prefix("fingers ") {
+                let numbers: Result<_, _> = bent.split_whitespace().map(str::parse).collect();
+                ground.fingers = numbers.context("a number is not a number")?;
+                continue;
+            }
             if is_other {
                 stdout().flush()?;
                 continue;
@@ -201,17 +213,24 @@ impl<const N: usize, const F: usize> Machine<N, F> {
                 standing: core::array::from_fn(|f| switches[f] > 0.5),
             };
             let strained = Strained {
-                felt,
+                felt: Felt {
+                    turning: felt.turning,
+                    acceleration: felt.acceleration,
+                    joints: felt.joints,
+                    standing: [false; T],
+                },
                 torques: SVector::from_column_slice(torques),
-                planned,
+                planned: core::array::from_fn(|f| f < F && planned[f]),
             };
             let touched = touch.step(&strained, time).context("it feels nonsense")?;
             if switches.iter().any(|x| x.is_nan()) {
-                felt.standing = touched.standing;
+                felt.standing = core::array::from_fn(|f| touched.standing[f]);
             }
             let touching = felt.standing;
             let state = sense.step(&felt, time).context("it feels nonsense")?;
             let pushes = touched.pushes.map(|push| state.pose.turn * push);
+            ground.grips = pushes[F..].to_vec();
+            let pushes = core::array::from_fn(|f| pushes[f]);
             // What the ground did when it wanted to push like in the last step.
             let mut footing = None;
             if let Some(feel) = ground.feel.as_mut() {
@@ -264,7 +283,8 @@ impl<const N: usize, const F: usize> Machine<N, F> {
                 } = footing;
                 [friction, sink, uneven, up.x, up.y, up.z]
             });
-            write("do", answer.chain(feels).map(f64::from));
+            let pulls = ground.pulls.take();
+            write("do", answer.chain(feels).chain(pulls).map(f64::from));
             stdout().flush()?;
         }
         Ok(())
@@ -279,6 +299,11 @@ struct Ground<const N: usize, const F: usize> {
     feel: Option<Feel<f32, N, F>>,
     /// Where its standing feet are.
     stands: [Option<Vector2<f32>>; F],
+    /// What pushes its hands, in N, if it feels that.
+    grips: Vec<Vector3<f32>>,
+    /// If it has fingers: how far each joint of them is bent, and how fast that changes. What they do is the answer.
+    fingers: Vec<f32>,
+    pulls: RefCell<Vec<f32>>,
 }
 
 /// What is closer than that to a point of a foot is below that foot, in m.
@@ -376,9 +401,20 @@ fn main() -> anyhow::Result<()> {
     let is_careless = arguments.next().is_some_and(|how| how == "careless");
     let feels = has("feels");
     let watches = has("sees") || has("sees-only") || has("looks");
-    if ["walk", "reach", "jump"].contains(&what.as_str()) {
+    if ["walk", "reach", "jump", "carry", "pick"].contains(&what.as_str()) {
+        let mut shape = g1::shape().to_vec();
+        if what == "carry" {
+            shape.extend(carry::hands());
+        }
+        if what == "pick" {
+            shape.extend(fingers::hands());
+        }
         let robot = Machine {
-            robot: g1::robot(),
+            robot: if what == "pick" {
+                fingers::without_fingers()
+            } else {
+                g1::robot()
+            },
             feet: g1::feet(1.0),
             radius: 0.0,
             ends: g1::PARTS.map(|part| part.ends),
@@ -387,7 +423,7 @@ fn main() -> anyhow::Result<()> {
             sticky: 0.3,
             motors: g1::motors(),
             eyes: g1::eyes(),
-            shape: g1::shape().to_vec(),
+            shape,
         };
         let (mut control, limbs) = (g1::control::<f32>(friction), g1::limbs());
         if has("motors") {
@@ -398,7 +434,76 @@ fn main() -> anyhow::Result<()> {
             looks: has("looks"),
             feel: feels.then(|| g1::feel(friction)),
             stands: [None; _],
+            grips: vec![],
+            fingers: vec![],
+            pulls: RefCell::default(),
         };
+        if what == "carry" {
+            let mut ground = ground;
+            let watch = ground.watch.as_mut().context("it has to see the box")?;
+            watch.keeps_points();
+            // Both parts below need to know what it is doing.
+            let carrier = RefCell::new(Carrier::new());
+            let mut walk = g1::walk();
+            return robot.run(
+                g1::sense(),
+                carry::touch(),
+                ground,
+                |now, state, touching, ground: &_, time| {
+                    let points = ground.watch.as_ref()?.points();
+                    let mut carrier = carrier.borrow_mut();
+                    let wish = carrier.step(now, &state, points, &ground.grips, time);
+                    let seen = Seen {
+                        state,
+                        touching,
+                        wish,
+                    };
+                    walk.carry(carrier.load(&state));
+                    walk.step_on(&seen, ground, time)
+                },
+                |_, state, aim, friction| {
+                    let control = believing(&control, friction);
+                    carrier.borrow().effort(control, &limbs, state, aim)
+                },
+            );
+        }
+        if what == "pick" {
+            let mut ground = ground;
+            let watch = ground.watch.as_mut().context("it has to see the thing")?;
+            watch.keeps_points();
+            let whole = fingers::robot();
+            let control = g1::control_of::<f32>(&whole, friction);
+            // Both parts below need to know what it is doing.
+            let picker = RefCell::new(Picker::new());
+            let mut walk = g1::walk_of(&whole);
+            return robot.run(
+                g1::sense_of(&whole),
+                g1::touch_of(&whole),
+                ground,
+                |now, state, touching, ground: &_, time| {
+                    let points = ground.watch.as_ref()?.points();
+                    let bent = ground.fingers.get(..2 * FINGERS)?;
+                    let bent = Joints {
+                        positions: SVector::from_column_slice(&bent[..FINGERS]),
+                        speeds: SVector::from_column_slice(&bent[FINGERS..]),
+                    };
+                    let mut picker = picker.borrow_mut();
+                    let wish = picker.step(now, time.since_last, &state, points, &bent);
+                    let pulls = picker.grip(&bent);
+                    *ground.pulls.borrow_mut() = pulls.iter().copied().collect();
+                    let seen = Seen {
+                        state,
+                        touching,
+                        wish,
+                    };
+                    walk.step_on(&seen, ground, time)
+                },
+                |_, state, aim, friction| {
+                    let control = believing(&control, friction);
+                    picker.borrow().effort(&control, &limbs, state, aim)
+                },
+            );
+        }
         if what == "jump" {
             let (robot_, feet) = (g1::robot().cast(), g1::feet(1.0));
             let plan = planned("humanoid")?;
@@ -466,6 +571,9 @@ fn main() -> anyhow::Result<()> {
             looks: has("looks"),
             feel: feels.then(|| go2::feel(friction)),
             stands: [None; _],
+            grips: vec![],
+            fingers: vec![],
+            pulls: RefCell::default(),
         };
         if what == "go2-leap" {
             let (robot_, feet) = (go2::robot().cast(), go2::feet(1.0));
@@ -521,6 +629,9 @@ fn main() -> anyhow::Result<()> {
         looks: has("looks"),
         feel: feels.then(|| four_legs::feel(friction)),
         stands: [None; _],
+        grips: vec![],
+        fingers: vec![],
+        pulls: RefCell::default(),
     };
     if what == "leap" {
         let (robot_, feet) = (four_legs::robot().cast(), four_legs::feet(1.0));
