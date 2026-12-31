@@ -7,7 +7,7 @@
 //!
 //! **Nobody tells it more than that.** Where it is, how steep and how slippery the ground is, and where stairs are, it has to find out with its own sensors.
 //!
-//! The first argument is what to do: `stand`, `trot` or `leap` for the robot with four legs, `walk`, `reach` or `jump` for the humanoid, and `go2` or `go2-leap` for a Go2 that trots or jumps. The second one is the friction that it believes in at first. The third
+//! The first argument is what to do: `stand`, `trot` or `leap` for the robot with four legs, `walk`, `reach` or `jump` for the humanoid, `atlas` for the hydraulic Atlas, which walks and, with `ahead`, also jogs and leaps, and `go2` or `go2-leap` for a Go2 that trots or jumps. The second one is the friction that it believes in at first. The third
 //! one is what it does with its sensors. A `+` puts these together, as in `feels+looks`:
 //!
 //! - `feels`: it feels with its feet how steep and how slippery the ground is. At the end of each answer, it also says what it feels.
@@ -35,12 +35,13 @@ use skeg_body::{
     stride::Want,
 };
 use ua_legs::{
+    atlas,
     carry::{self, Carrier},
     choose::Chooser,
-    explore::Explorer,
+    explore::{Explorer, Limits},
     eye::{Eye, Map},
     fingers::{self, FINGERS, Picker},
-    four_legs, g1, go2,
+    four_legs, g1, go2, humanoid,
     jump::Planned,
     sight::Watch,
 };
@@ -363,8 +364,11 @@ impl<const N: usize, const F: usize> Terrain<f32> for Ground<N, F> {
     }
 
     fn safe(&self, place: &Vector2<f32>, within: f32) -> Option<Vector2<f32>> {
-        let seen = self.watch.as_ref().filter(|_| self.looks);
-        seen?.safe(place, within)
+        // Whoever only feels the ground knows no edges, so every place is fine.
+        match self.watch.as_ref().filter(|_| self.looks) {
+            Some(watch) => watch.safe(place, within),
+            None => self.feel.as_ref()?.spot(place).map(|_| *place),
+        }
     }
 
     fn regions(&self, place: &Vector2<f32>, within: f32, tell: &mut dyn FnMut(Region<f32>)) {
@@ -409,6 +413,82 @@ fn believing<const N: usize, const F: usize, const U: usize, const K: usize, con
         control.believe(&[friction; F]);
     }
     control
+}
+
+/// A humanoid that looks ahead: it walks, jogs, leaps once or explores, as `how` says. `effort` gets what its plan says, how it should turn as a whole, and [`Go::leaps`](skeg_body::stride::Go::leaps).
+fn strides_on<const T: usize, const U: usize>(
+    robot: &Machine<{ humanoid::JOINTS }, { humanoid::CORNERS }>,
+    (sense, touch, ground): (
+        Sense<f32, { humanoid::JOINTS }, { humanoid::CORNERS }>,
+        Touch<f32, { humanoid::JOINTS }, T, U>,
+        Ground<{ humanoid::JOINTS }, { humanoid::CORNERS }>,
+    ),
+    strides: humanoid::Strides,
+    (how, limits): (&str, Limits),
+    effort: impl Fn(
+        &State<f32, { humanoid::JOINTS }>,
+        &Aim<f32, { humanoid::JOINTS }, { humanoid::CORNERS }>,
+        Option<f32>,
+        &Vector3<f32>,
+        Option<f64>,
+    ) -> Option<Effort<f32, { humanoid::JOINTS }, { humanoid::CORNERS }>>,
+) -> anyhow::Result<()> {
+    let has = |what: &str| how.split('+').any(|word| word == what);
+    let mut strides = Box::new(strides);
+    let turning = RefCell::new((Vector3::zeros(), None));
+    let goes_out = has("jogs");
+    let leaps = ["jumps", "turns", "climbs", "hops-back", "hops-up", "drops"]
+        .iter()
+        .position(|x| has(x));
+    let leaps = leaps.map(|number| number + 2);
+    let mut has_leapt = false;
+    let mut explorer = has("explores").then(|| Explorer::new(limits));
+    let mut is_leaping = false;
+    robot.run(
+        sense,
+        touch,
+        ground,
+        |now, state, touching, ground: &_, time| {
+            let seen = Seen {
+                state: state.cast(),
+                touching,
+                wish: Wish {
+                    moving: Vector2::zeros(),
+                    turning: 0.0,
+                },
+            };
+            let explores = explorer.as_mut().filter(|_| now > 1.0).map(|explorer| {
+                let time = f64::from(now);
+                explorer.wants(time, &seen.state.pose, &Finer(ground), is_leaping)
+            });
+            let wants = |later: f64| {
+                let then = f64::from(now) + later;
+                if let Some(explores) = explores {
+                    explores
+                } else if let Some(what) = leaps {
+                    humanoid::once(what, then, has_leapt)
+                } else if goes_out {
+                    humanoid::outing(then)
+                } else {
+                    Want {
+                        what: 0,
+                        wish: humanoid::stroll(then),
+                    }
+                }
+            };
+            let time = Elapsed::seconds(f64::from(time.since_last));
+            let go = strides.step(&seen, wants, &Finer(ground), time)?;
+            has_leapt |= go.leaps.is_some();
+            is_leaping = go.leaps.is_some();
+            let (aim, turns) = go.cast();
+            *turning.borrow_mut() = (turns, go.leaps);
+            Some(aim)
+        },
+        |_, state, aim, friction| {
+            let (turning, leaps) = &*turning.borrow();
+            effort(state, aim, friction, turning, *leaps)
+        },
+    )
 }
 
 /// It stands for a while before it jumps, in s.
@@ -576,62 +656,14 @@ fn main() -> anyhow::Result<()> {
             );
         }
         if has("ahead") {
-            let whole = g1::robot();
-            let mut strides = Box::new(g1::strides(&whole, friction));
-            let control = g1::strider(&control);
-            let turning = RefCell::new((Vector3::zeros(), None));
-            let goes_out = has("jogs");
-            let leaps = ["jumps", "turns", "climbs", "hops-back", "hops-up", "drops"]
-                .iter()
-                .position(|x| has(x));
-            let leaps = leaps.map(|number| number + 2);
-            let mut has_leapt = false;
-            let mut explorer = has("explores").then(Explorer::default);
-            let mut is_leaping = false;
-            return robot.run(
-                g1::sense(),
-                g1::touch(),
-                ground,
-                |now, state, touching, ground: &_, time| {
-                    let seen = Seen {
-                        state: state.cast(),
-                        touching,
-                        wish: Wish {
-                            moving: Vector2::zeros(),
-                            turning: 0.0,
-                        },
-                    };
-                    let explores = explorer.as_mut().filter(|_| now > 1.0).map(|explorer| {
-                        let time = f64::from(now);
-                        explorer.wants(time, &seen.state.pose, &Finer(ground), is_leaping)
-                    });
-                    let wants = |later: f64| {
-                        let then = f64::from(now) + later;
-                        if let Some(explores) = explores {
-                            explores
-                        } else if let Some(what) = leaps {
-                            g1::once(what, then, has_leapt)
-                        } else if goes_out {
-                            g1::outing(then)
-                        } else {
-                            Want {
-                                what: 0,
-                                wish: g1::stroll(then),
-                            }
-                        }
-                    };
-                    let time = Elapsed::seconds(f64::from(time.since_last));
-                    let go = strides.step(&seen, wants, &Finer(ground), time)?;
-                    has_leapt |= go.leaps.is_some();
-                    is_leaping = go.leaps.is_some();
-                    let (aim, turns) = go.cast();
-                    *turning.borrow_mut() = (turns, go.leaps);
-                    Some(aim)
-                },
-                |_, state, aim, friction| {
-                    let control = believing(&control, friction);
-                    let (turning, leaps) = &*turning.borrow();
-                    g1::effort_ahead(&control, &limbs, state, aim, turning, *leaps)
+            return strides_on(
+                &robot,
+                (g1::sense(), g1::touch(), ground),
+                g1::strides(&g1::robot(), friction),
+                (&how, g1::LIMITS),
+                |state, aim, friction, turning, leaps| {
+                    let control = believing(&g1::strider(&control), friction);
+                    g1::effort_ahead(&control, &limbs, state, aim, turning, leaps)
                 },
             );
         }
@@ -651,6 +683,61 @@ fn main() -> anyhow::Result<()> {
                 } else {
                     g1::effort_calm(&control, &limbs, state, aim)
                 }
+            },
+        );
+    }
+    if what == "atlas" {
+        let robot = Machine {
+            robot: atlas::robot(),
+            feet: atlas::feet(1.0),
+            radius: 0.0,
+            ends: atlas::PARTS.map(|part| part.ends),
+            start: atlas::standing(),
+            sensor: atlas::SENSOR,
+            sticky: atlas::STICKY,
+            motors: atlas::motors(),
+            eyes: atlas::eyes(),
+            shape: atlas::shape().to_vec(),
+            is_wary: has("ahead"),
+        };
+        let (mut control, limbs) = (atlas::control::<f32>(friction), atlas::limbs());
+        if has("motors") {
+            control = control.with_motors(robot.motors.map(|motor| motor.cast()));
+        }
+        let ground = Ground {
+            watch: watches.then(|| robot.watch(atlas::map(), !has("sees-only"))),
+            looks: has("looks"),
+            feel: feels.then(|| atlas::feel(friction)),
+            stands: [None; _],
+            grips: vec![],
+            fingers: vec![],
+            pulls: RefCell::default(),
+        };
+        let senses = (atlas::sense(), atlas::touch(), ground);
+        if has("ahead") {
+            return strides_on(
+                &robot,
+                senses,
+                atlas::strides(&atlas::robot(), friction),
+                (&how, atlas::LIMITS),
+                |state, aim, friction, turning, leaps| {
+                    let control = believing(&atlas::strider(&control), friction);
+                    atlas::effort_ahead(&control, &limbs, state, aim, turning, leaps)
+                },
+            );
+        }
+        let (sense, touch, ground) = senses;
+        return robot.run(
+            sense,
+            touch,
+            ground,
+            walks(
+                planning(atlas::walk(), has("plans")),
+                chooser,
+                atlas::stroll,
+            ),
+            |_, state, aim, friction| {
+                atlas::effort_calm(&believing(&control, friction), &limbs, state, aim)
             },
         );
     }

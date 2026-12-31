@@ -5,28 +5,29 @@
 
 use num_traits::float::FloatCore;
 use skeg::{
-    nalgebra::{ComplexField, Matrix3, Quaternion, SVector, UnitQuaternion, Vector2, Vector3},
+    nalgebra::{ComplexField, SVector, UnitQuaternion, Vector2, Vector3},
     real::{Real, real},
 };
 use skeg_body::{
-    Aim, Base, Effort, Feel, Floating, Foot, Found, Gait, Guess, HeightMap, Inertial, Joint, Leap,
-    Limb, Limbs, Link, Look, Motor, Noise, Pose, Posture, Pull, Reach, Sense, Sought, State, Touch,
-    Walk, Weights, Whole, WholeBody, Wish,
-    stride::{Move, Rhythm, Stride, Want},
+    Aim, Effort, Feel, Floating, Foot, Found, Gait, Guess, HeightMap, Inertial, Leap, Limb, Limbs,
+    Look, Motor, Noise, Pose, Posture, Pull, Reach, Sense, Sought, State, Touch, Walk, Weights,
+    Whole, WholeBody,
+    stride::{Move, Rhythm, Stride},
 };
 
-pub use crate::g1_links::{PARTS, Part};
 use crate::{
+    explore::Limits,
     eye::{Eye, Map},
     g1_links::{LIMBS, PAIRS, PELVIS, REST, ROTOR},
+    humanoid::{self, limb},
     jump::Jump,
     motors,
 };
+pub use crate::{
+    g1_links::{PARTS, Part},
+    humanoid::{CORNERS, Control, JOINTS, NEAR, Strides, once, outing, strider, stroll},
+};
 
-/// 6 for each leg, 3 for the waist and 7 for each arm.
-pub const JOINTS: usize = 29;
-/// The four corners of each foot. A flat foot is no more than that.
-pub const CORNERS: usize = 8;
 /// How fast its hand goes round, in rad/s.
 const CIRCLE: f64 = core::f64::consts::TAU / 3.0;
 /// How far the middle of a hand is from the last joint of its arm, in m.
@@ -55,9 +56,6 @@ pub fn motors() -> [Motor<f64>; JOINTS] {
 /// Where the gyroscope and the accelerometer are in its pelvis, in m.
 pub const SENSOR: [f64; 3] = [0.04525, 0.0, -0.08339];
 
-/// Its controller.
-pub type Control<S> = WholeBody<S, JOINTS, CORNERS, 53, 30, 98>;
-
 /// All of it, as Unitree describes it.
 ///
 /// # Panics
@@ -73,28 +71,7 @@ pub fn robot() -> Floating<f64, JOINTS> {
 ///
 /// If these are numbers that no robot has.
 pub fn robot_of(parts: &[Part; JOINTS]) -> Floating<f64, JOINTS> {
-    let full =
-        |[xx, xy, xz, yy, yz, zz]: [f64; 6]| Matrix3::new(xx, xy, xz, xy, yy, yz, xz, yz, zz);
-    let (mass, center, inertia) = PELVIS;
-    let base = Base {
-        mass,
-        center: center.into(),
-        inertia: full(inertia),
-    };
-    let links = parts.map(|part| {
-        let [w, x, y, z] = part.turn;
-        Link {
-            parent: part.parent,
-            joint: Joint::Hinge,
-            place: part.place.into(),
-            turn: UnitQuaternion::new_normalize(Quaternion::new(w, x, y, z)).to_rotation_matrix(),
-            mass: part.mass,
-            center: part.center.into(),
-            inertia: full(part.inertia),
-            rotor: ROTOR,
-        }
-    });
-    Floating::new(base, links).expect("numbers that a robot can have")
+    humanoid::robot(PELVIS, parts, ROTOR)
 }
 
 /// The corners of its soles: first the left foot, and first the heel. The soles are 17 cm long and 6 cm wide, and it keeps away from their edges by 5 mm.
@@ -142,17 +119,6 @@ pub fn control_of<S: Real>(robot: &Floating<f64, JOINTS>, friction: f64) -> Cont
     })
 }
 
-/// How many pairs of limbs may be close to each other at the same time.
-pub const NEAR: usize = 16;
-
-fn limb<S: Real>((link, ends, radius): (Option<usize>, [[f64; 3]; 2], f64)) -> Limb<S> {
-    Limb {
-        link,
-        ends: ends.map(|end| Vector3::from(end).map(real)),
-        radius: real(radius),
-    }
-}
-
 /// All of its parts, a bit larger than they are.
 pub fn shape<S: Real>() -> [Limb<S>; LIMBS.len() + REST.len()] {
     core::array::from_fn(|i| {
@@ -168,10 +134,9 @@ pub fn limbs<S: Real>() -> Limbs<S, { LIMBS.len() }, { PAIRS.len() }> {
     Limbs::new(LIMBS.map(limb), PAIRS, real(0.005), real(20.0))
 }
 
-/// How quickly it stops turning as a whole, in 1/s, and how much that counts, for each axis of the room: roll, pitch and yaw.
+/// How much it counts that it stops turning as a whole, for each axis of the room: roll, pitch and yaw.
 ///
 /// About z, it may turn: its arms and legs swing anyway, and it also walks curves.
-const CALMS: f64 = 5.0;
 const CALM: [f64; 3] = [10.0, 10.0, 0.0];
 /// The same for high steps. In pitch, it counts less there.
 ///
@@ -185,23 +150,7 @@ pub fn calm<S: Real>(
     robot: &Floating<S, JOINTS>,
     state: &State<S, JOINTS>,
 ) -> [Option<Pull<S, JOINTS>>; 3] {
-    calm_by(robot, state, &CALM)
-}
-
-fn calm_by<S: Real>(
-    robot: &Floating<S, JOINTS>,
-    state: &State<S, JOINTS>,
-    weights: &[f64; 3],
-) -> [Option<Pull<S, JOINTS>>; 3] {
-    let (turns, anyway) = robot.center_turns(state);
-    let [_, now] = robot.momentum(state);
-    core::array::from_fn(|axis| {
-        (weights[axis] > 0.0).then(|| Pull {
-            along: turns[axis],
-            by: -now[axis] * real::<S>(CALMS) - anyway[axis],
-            weight: real::<S>(weights[axis]) / robot.total_mass(),
-        })
-    })
+    humanoid::calm(robot, state, &CALM)
 }
 
 /// What its motors have to do, without hitting itself.
@@ -224,9 +173,7 @@ pub fn effort_calm<S: Real>(
     state: &State<S, JOINTS>,
     aim: &Aim<S, JOINTS, CORNERS>,
 ) -> Option<Effort<S, JOINTS, CORNERS>> {
-    let bounds = limbs.bounds::<JOINTS, NEAR>(control.robot(), state);
-    let calm = calm(control.robot(), state);
-    control.step_towards::<3, 33, NEAR, { 98 + NEAR }>(state, aim, &calm, &bounds)
+    humanoid::effort_calm(control, limbs, state, aim, &CALM)
 }
 
 /// The same for stairs, where somebody chooses its steps. It does not turn to the side, but it may turn a bit ahead and back, as its legs need that there.
@@ -238,9 +185,7 @@ pub fn effort_climb<S: Real>(
     state: &State<S, JOINTS>,
     aim: &Aim<S, JOINTS, CORNERS>,
 ) -> Option<Effort<S, JOINTS, CORNERS>> {
-    let bounds = limbs.bounds::<JOINTS, NEAR>(control.robot(), state);
-    let calm = calm_by(control.robot(), state, &CALM_CLIMB);
-    control.step_towards::<3, 33, NEAR, { 98 + NEAR }>(state, aim, &calm, &bounds)
+    humanoid::effort_calm(control, limbs, state, aim, &CALM_CLIMB)
 }
 
 /// The same, and it also moves as somebody else wants, such as with a hand.
@@ -440,9 +385,6 @@ pub fn walk_of<S: Real>(robot: &Floating<f64, JOINTS>) -> Walk<S, JOINTS, CORNER
     Walk::new(robot.cast(), feet(1.0), gait, &standing())
 }
 
-/// It walks or jogs, and looks 0.8 s ahead. For a computer: it takes 500 KB and some ms for each plan.
-pub type Strides = Stride<JOINTS, CORNERS, 2, 10, 16, 17, 20, 8>;
-
 /// Its moves: 0 is a walk, and 1 is a jog, in which both feet are off the ground for a moment after each step. The others happen once: 2 is a jump ahead, 3 one with a quarter turn to the left, 4 one onto a box, if it sees one there, 5 one back, 6 one that is as high as it can, and 7 one down from a box.
 pub const MOVES: [Move<2>; 8] = [
     Move::Goes(Rhythm {
@@ -506,6 +448,12 @@ const JUMP: Leap = Leap {
     calm: [50.0, 20.0],
 };
 
+/// From where and how high it jumps.
+pub const LIMITS: Limits = Limits {
+    there: [0.15, 0.18],
+    high: [0.33, 0.33],
+};
+
 /// The one that moves it with a look ahead.
 pub fn strides(robot: &Floating<f64, JOINTS>, friction: f64) -> Strides {
     let mut strides = Stride::new(
@@ -523,16 +471,6 @@ pub fn strides(robot: &Floating<f64, JOINTS>, friction: f64) -> Strides {
 /// How much the plan for how it turns as a whole counts, for each axis of the room.
 const TURNS: [f64; 3] = [2.0, 2.0, 0.0];
 
-/// Its controller if it follows such a plan. Its joints matter more then: in a jog, it would throw its arms around otherwise, and fall because of that.
-pub fn strider(control: &Control<f32>) -> Control<f32> {
-    control.with_center([true; 3]).with_weights(Weights {
-        moving: Vector3::repeat(10.0),
-        turning: 3.0,
-        joints: 0.3,
-        feet: 10.0,
-    })
-}
-
 /// What its motors have to do for that. The same as [`effort_calm`], but the plan says how it should turn as a whole.
 pub fn effort_ahead(
     control: &Control<f32>,
@@ -542,68 +480,16 @@ pub fn effort_ahead(
     turning: &Vector3<f32>,
     leaps: Option<f64>,
 ) -> Option<Effort<f32, JOINTS, CORNERS>> {
-    let bounds = limbs.bounds::<JOINTS, NEAR>(control.robot(), state);
-    let (turns, anyway) = control.robot().center_turns(state);
     let weights = leaps.map_or(TURNS, |calm| [calm; 3]);
-    let control = &if leaps.is_some() {
-        // Its legs stretch as fast as they have to, whatever they look like while it stands.
-        control.with_joints(SVector::from_fn(|i, _| if i < 12 { 1e-3 } else { 0.3 }))
-    } else {
-        *control
-    };
-    let pulls = core::array::from_fn::<_, 3, _>(|axis| {
-        (weights[axis] > 0.0).then(|| Pull {
-            along: turns[axis],
-            by: turning[axis] - anyway[axis],
-            weight: real::<f32>(weights[axis]) / control.robot().total_mass(),
-        })
-    });
-    control.step_towards::<3, 33, NEAR, { 98 + NEAR }>(state, aim, &pulls, &bounds)
-}
-
-/// Where somebody wants it to go if it can also jog: it walks for a while, jogs, and walks again until it stands.
-pub fn outing(time: f64) -> Want {
-    let (what, ahead) = match time {
-        t if t < 2.0 => (0, 0.0),
-        t if t < 5.0 => (0, 0.5),
-        t if t < 9.0 => (1, 1.0),
-        t if t < 11.0 => (0, 0.5),
-        _ => (0, 0.0),
-    };
-    Want {
-        what,
-        wish: Wish {
-            moving: Vector2::new(ahead, 0.0),
-            turning: 0.0,
-        },
-    }
-}
-
-/// It does this leap as soon as it can from 1 s on, until it `has` done it, and then stands.
-pub fn once(what: usize, time: f64, has: bool) -> Want {
-    Want {
-        what: if time >= 1.0 && !has { what } else { 0 },
-        wish: Wish {
-            moving: Vector2::zeros(),
-            turning: 0.0,
-        },
-    }
-}
-
-/// Where somebody wants it to go. For 3 s, it may stand. Then it goes ahead, to the left and round a curve, and after 15 s, it may stand again.
-pub fn stroll<S: Real>(time: S) -> Wish<S> {
-    let c = real::<S>;
-    let (ahead, left, turning) = match time {
-        t if t < c(3.0) => (0.0, 0.0, 0.0),
-        t if t < c(7.0) => (0.4, 0.0, 0.0),
-        t if t < c(10.0) => (0.0, 0.15, 0.0),
-        t if t < c(15.0) => (0.3, 0.0, 0.4),
-        _ => (0.0, 0.0, 0.0),
-    };
-    Wish {
-        moving: Vector2::new(c(ahead), c(left)),
-        turning: c(turning),
-    }
+    humanoid::effort_ahead(
+        control,
+        limbs,
+        state,
+        aim,
+        turning,
+        &weights,
+        leaps.is_some(),
+    )
 }
 
 /// How it reaches for something with the middle of its left (0) or its right hand (1). It does not matter much how the hand is turned.

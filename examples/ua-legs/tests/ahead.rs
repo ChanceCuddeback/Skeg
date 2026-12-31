@@ -244,6 +244,49 @@ fn it_only_leaps_if_it_knows_where_it_lands() {
     );
 }
 
+#[test]
+fn it_lands_straight_ahead_or_waits() {
+    /// Level ground with a bad strip straight ahead up to there, and good ground right beside it.
+    struct Strip(f64);
+    impl Terrain<f64> for Strip {
+        fn spot(&self, _: &Vector2<f64>) -> Option<Spot<f64>> {
+            Some(Spot {
+                height: 0.0,
+                up: Vector3::z(),
+            })
+        }
+        fn safe(&self, place: &Vector2<f64>, within: f64) -> Option<Vector2<f64>> {
+            if place.x < 0.2 || place.x > self.0 || place.y.abs() > 0.02 {
+                Some(*place)
+            } else {
+                (within > 0.05).then(|| Vector2::new(place.x, 0.03))
+            }
+        }
+    }
+    let jumps = Want {
+        what: 2,
+        ..walks(Vector2::zeros(), 0.0)
+    };
+    let lands = |until: f64| {
+        let (go, mut strides) = at_once(&g1::standing(), &Strip(until), jumps, 0.0);
+        let places = strides.planner_mut().ahead().beats[19].places;
+        go.leaps.map(|_| {
+            places
+                .iter()
+                .fold(Vector2::zeros(), |sum, place| sum + place.unwrap())
+                / places.len() as f64
+        })
+    };
+    let usual = lands(0.0).unwrap();
+    let further = lands(usual.x + 0.05).unwrap();
+    assert!(further.y.abs() < 1e-6, "{further}");
+    assert!(
+        (0.05..0.08).contains(&(further.x - usual.x)),
+        "{usual} {further}"
+    );
+    assert!(lands(usual.x + 0.5).is_none());
+}
+
 /// It leaps, but its body does not move at all, and its feet say that. What it does and plans after some time.
 fn leaps_in_its_mind(seconds: f64, touches: bool) -> (Go<29, 8>, Box<g1::Strides>) {
     let mut strides = Box::new(g1::strides(&g1::robot(), 0.4));
@@ -325,7 +368,7 @@ fn an_explorer_goes_to_the_edge_and_leaps_there() {
             knows,
             ..LEDGE
         };
-        let mut explorer = Explorer::default();
+        let mut explorer = Explorer::new(g1::LIMITS);
         let mut want = None;
         for k in 0..=(seconds / 0.1) as u32 {
             want = Some(explorer.wants(f64::from(k) * 0.11, &pose(x), &ground, false));
@@ -521,4 +564,141 @@ fn trot() {
     println!("{far} {}", world.state.pose.place);
     assert!((far.x - 1.0).abs() < 0.2, "{far}");
     assert!(world.state.pose.place.z > 0.8 * start.pose.place.z);
+}
+
+/// An edge as [`Ledge`], but what lies below a foot close to it is something between both sides, as for a real map.
+struct Smeared(Ledge);
+
+impl Terrain<f64> for Smeared {
+    fn spot(&self, place: &Vector2<f64>) -> Option<Spot<f64>> {
+        let Ledge {
+            edge, rises, bad, ..
+        } = self.0;
+        let part = f64::midpoint((place.x - edge) / bad, 1.0);
+        Some(Spot {
+            height: rises * part.clamp(0.0, 1.0),
+            up: if (0.0..1.0).contains(&part) {
+                Vector3::new(-rises, 0.0, 2.0 * bad).normalize()
+            } else {
+                Vector3::z()
+            },
+        })
+    }
+
+    fn safe(&self, place: &Vector2<f64>, within: f64) -> Option<Vector2<f64>> {
+        self.0.safe(place, within)
+    }
+}
+
+#[test]
+fn an_edge_is_no_slope() {
+    let ground = Smeared(Ledge { edge: 0.2, ..LEDGE });
+    let goes = walks(Vector2::new(0.4, 0.0), 0.0);
+    let (go, mut strides) = at_once(&g1::standing(), &ground, goes, 0.0);
+    // It does not plan to rise before it is there, and its feet push straight up.
+    let beats = strides.planner_mut().ahead().beats;
+    let up = beats.iter().map(|beat| beat.height - beats[0].height);
+    assert!(up.fold(0.0, f64::max) < 1e-6);
+    for foot in go.aim.feet {
+        let Step::Stands(up) = foot else { panic!() };
+        assert!((up - Vector3::z()).norm() < 1e-9, "{up}");
+    }
+}
+
+#[test]
+fn no_foot_steps_on_an_edge() {
+    // It falls ahead, so its next step has to be long, and it would land on the edge.
+    let lands = |ground: &Ledge| {
+        let mut state = g1::standing::<f64>();
+        state.speeds.moving.x = 0.6;
+        let mut strides = Box::new(g1::strides(&g1::robot(), 0.4));
+        let mut goal = None;
+        for _ in 0..250 {
+            let flies = goal.is_some();
+            let seen = Seen {
+                state,
+                touching: core::array::from_fn(|f| f >= 4 || !flies),
+                wish: STAYS,
+            };
+            let wants = |_| walks(Vector2::new(0.4, 0.0), 0.0);
+            let go = strides
+                .step(&seen, wants, ground, Elapsed::seconds(STEP))
+                .unwrap();
+            if let Some(g) = [0, 4]
+                .iter()
+                .position(|f| matches!(go.aim.feet[*f], Step::Swings(_)))
+            {
+                goal = Some(strides.goals()[g].x);
+            }
+        }
+        goal.unwrap()
+    };
+    let free = lands(&Ledge { bad: 0.0, ..LEDGE });
+    let edge = Ledge {
+        edge: free + 0.05,
+        ..LEDGE
+    };
+    let kept = lands(&edge);
+    println!("{free} {kept}");
+    assert!(kept < free - 0.04, "{free} {kept}");
+}
+
+#[test]
+fn it_does_not_learn_from_a_start() {
+    // It stands still and somebody wants it to be faster all the time. That is no error of the plan.
+    let mut strides = Box::new(g1::strides(&g1::robot(), 0.4));
+    let plan = |strides: &mut g1::Strides, wish: f64| {
+        let seen = Seen {
+            state: g1::standing(),
+            touching: [true; 8],
+            wish: STAYS,
+        };
+        let wants = |_| walks(Vector2::new(wish, 0.0), 0.0);
+        strides
+            .step(&seen, wants, &Unknown, Elapsed::seconds(STEP))
+            .unwrap();
+        strides.planner_mut().ahead().beats[0].moving.x - wish
+    };
+    let mut more = 0.0;
+    for k in 0..1000 {
+        more = plan(&mut strides, 0.1 + 0.0005 * f64::from(k));
+    }
+    assert!(more.abs() < 1e-9, "{more}");
+    // But if it stays too slow, it learns that.
+    for _ in 0..1000 {
+        more = plan(&mut strides, 0.6);
+    }
+    assert!(more > 0.05, "{more}");
+}
+
+#[test]
+fn an_explorer_is_not_fooled_by_specks_and_passed_edges() {
+    /// Level ground with a bad place, and an edge behind that.
+    struct Speck(Ledge, f64);
+    impl Terrain<f64> for Speck {
+        fn spot(&self, place: &Vector2<f64>) -> Option<Spot<f64>> {
+            self.0.spot(place)
+        }
+        fn safe(&self, place: &Vector2<f64>, within: f64) -> Option<Vector2<f64>> {
+            self.0
+                .safe(place, within)
+                .filter(|place| (place.x - self.1).abs() > 0.1)
+        }
+    }
+    let speed = |ground: &Speck, x: f64| {
+        let pose = Pose {
+            place: Vector3::new(x, 0.0, 0.75),
+            ..g1::standing::<f64>().pose
+        };
+        let want = Explorer::new(g1::LIMITS).wants(0.0, &pose, ground, false);
+        want.wish.moving.x
+    };
+    let ground = Speck(Ledge { edge: 1.0, ..LEDGE }, 0.6);
+    // It slows down for the edge, although a speck comes first.
+    assert!((speed(&ground, 0.4) - 0.2).abs() < 1e-9);
+    // It stands too close, with its middle above the bad ground. Then it goes back.
+    assert!(speed(&ground, 0.95) < 0.0);
+    // It just got up there, so that edge does not matter any more.
+    assert!((speed(&ground, 1.2) - 0.4).abs() < 1e-9);
+    assert!((speed(&ground, 1.15) - 0.4).abs() < 1e-9);
 }

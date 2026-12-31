@@ -373,7 +373,7 @@ In an earlier count from other starts (9000), the usual walk got up 12° in 7 of
 | 30 cm back | 16 of 16 | 31 cm |
 | As high as it can | 13 of 16 | 0.47 s in the air |
 | Onto a box of 20 cm, and of 30 cm | 14 and 11 of 16 | |
-| Down from 10, 20 and 30 cm | 13, 13 and 6 of 16 | |
+| Down from 10, 20 and 30 cm | 13, 13 and 5 of 16 | |
 | A course: onto a box of 15 cm, down, onto one of 20 cm, down | 5 of 16 | passes all four edges in 7 |
 
 On the course, nobody tells it when to jump ([`explore`](../examples/ua-legs/src/explore.rs)). It walks until its own eyes find an edge (`Brink`), stands at the right distance, and jumps up or down. In every run, the boxes are somewhere else and have another height.
@@ -387,6 +387,50 @@ On the course, nobody tells it when to jump ([`explore`](../examples/ua-legs/src
 - **How much it counts that it does not turn depends on the leap** (`Leap::calm`). Up or with a turn, it must not spin when it leaves the ground. Down, its legs have to stop the fall above all, and it may lean over. With the same number for both, one of them always failed.
 
 **What limits it:** it lands with its trunk 30° to 50° ahead, because its legs swing forward in the air. The motor of its waist (50 N m) cannot stop that, and when the trunk gets up again, the rest goes back. That is why it falls off boxes backwards. A plan that only knows one stiff body cannot see that. Atlas took such leaps from plans of the whole body that were made before.
+
+### The big Atlas, with the same controller
+
+This is the Atlas of the DARPA Robotics Challenge of 2015: 1.9 m, 175 kg, hydraulic, 30 joints. [`atlas.rs`](../examples/ua-legs/src/atlas.rs) has its motors, feet, eyes and numbers, `py/atlas_links.py` reads the rest from the description that MIT published, and Drake finds the same forces for it as we do. The
+smaller Atlas that did somersaults (since 2016) is another robot, and nobody published its numbers.
+
+Everything else is the code of the G1: the plan, the whole-body controller, the estimator, the map and the explorer. Shoves and loads are 5.25 times as large, like its weight. New runs for both, each with its own sensors (`python py/mujoco_ahead.py --robot atlas --from 9500`, and `--leaps --count 16 --from 9800`):
+
+| | Atlas, the usual walk | Atlas, with a look ahead | G1, with a look ahead |
+|---|---|---|---|
+| Shoves like 300, 360 and 450 N for a G1 | 9, 5 and 2 of 24 | 14, 10 and 8 of 24 | 22, 19 and 17 of 24 |
+| Level ground | 5 of 8 | 8 of 8 | 8 of 8 |
+| 8° up, 12° up, 10° down | 2, 2 and 0 of 8 | 7, 3 and 8 of 8 | 8, 7 and 8 of 8 |
+| Ice everywhere (friction 0.2) | 2 of 8 | 8 of 8 | 8 of 8 |
+| Snow of 3 cm | 0 of 8 | 0 of 8 | 1 of 8 |
+| Jog | cannot | 6 of 8, 0.90 m/s | 8 of 8, 0.94 m/s |
+
+| Leaps | Atlas | G1 |
+|---|---|---|
+| Ahead, a quarter turn, back | 14, 13 and 16 of 16 | 16, 16 and 16 of 16 |
+| As high as it can | 16 of 16, 0.48 s in the air | 13 of 16, 0.48 s in the air |
+| Onto a box of 20 cm, and of 30 cm | 14 and 0 of 16 | 14 and 15 of 16 |
+| Down from 10, 20 and 30 cm | 9, 13 and 12 of 16 | 13, 12 and 15 of 16 |
+| The course | 0 of 16 | 4 of 16 |
+
+Both have the same new code here. What Atlas taught us helped the G1, too: on the same runs (from 9700), it came down from 30 cm in 11 of 16 instead of 5. Its walks in the first table are from before that. The usual walk of Atlas was counted before its head looked further down, but it does not use its eyes.
+
+**What we learned:**
+
+- **The look ahead matters more for a heavy robot.** The usual walk has numbers that fit a G1, and we did not tune it for Atlas, so that comparison is not quite fair. The new one got its own weights for how the body turns and for its leaps.
+- **How light a foot can feel depends on the robot.** With 200 N as the least that counts as ground, a leg that felt for the floor could not press hard enough to believe in it. With 90 N, 16 of 16 walks on level ground stayed up instead of about 5 of 8.
+- **An edge is no slope.** In a map, a cell on an edge has a height between both sides. The robot leaned as if it were a slope, and put feet on it. Now a foot goes to the closest place where a whole sole fits, and heights only count from such places.
+- **A guess is not knowledge.** The map begins with a guess of level ground around the feet. That counted as known, and Atlas jumped before its eyes had seen the floor.
+- **To get faster is no mistake of the plan.** The controller learns how much slower than its wish it goes. It must not learn that while the wish has just changed.
+- **Look at where it lands, not only at whether it stands.** At first, we only counted who still stood at the end, and Atlas seemed to come down from 20 cm in 16 of 16 runs. In 11 of them, it had never jumped. Its head looked down by 49°, so it did not see the floor right behind the edge. Now it looks down by 63°, which its neck can do, and the leap down has the numbers of the leap up, because the old ones came from the wrong count.
+- **The explorer believed in every edge,** also in one wrong cell and in edges behind it.
+
+**What limits it:**
+
+- **Its knees, for a box of 30 cm.** They need all of their torque (890 N m) and all of their speed (12 rad/s) at the same time.
+- **Its waist.** It turns with only 106 N m, and it lands with its trunk far ahead, like the G1.
+- **Edge after edge.** On the course, it passes the first edge in 14 of 16 runs, the second in 12, the third in 4 and never the last one. One leap works in most runs, but four in a row, with walks between them, rarely do.
+
+These numbers are our guesses, as nobody published them: the inertia and the stiction of its motors, how their torque falls with speed, where its IMU is, and the noise of its camera.
 
 ## What to do next
 

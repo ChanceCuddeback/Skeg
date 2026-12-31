@@ -517,7 +517,7 @@ python py/underactuated/lqr_reference.py --check
 
 `py/mujoco_reference.py` and `py/mujoco_legs.py` do the same for `skeg-body` with MuJoCo and Clarabel. They need `pip install mujoco clarabel scipy`, and the second one starts the controller, so
 first `cargo build --release -p ua-legs`. `py/mujoco_sight.py` shows how well robots see the ground, and needs that, too. `py/map_reference.py`, `py/steps_reference.py`, `py/pieces_reference.py` (with `pip install drake`) and `py/feel_reference.py` compute the answers for the map, the plan of steps, flat pieces of ground and what feet feel. `py/g1_links.py` reads the description of the humanoid from a clone of
-[MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie).
+[MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie). `py/atlas_links.py` does the same for Atlas from a clone of the [models of Drake](https://github.com/RobotLocomotion/models) (made by MIT, license in `examples/ua-legs/src/atlas_license.txt`).
 
 The notebooks follow the 2019 first edition; section numbers may differ from
 the second edition. They convert images with `np.mean(A, -1)`; use

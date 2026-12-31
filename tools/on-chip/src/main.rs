@@ -24,7 +24,7 @@ use skeg::{
     sim::rk4,
 };
 
-use skeg_body::{Aim, Effort, Feel, Felt, Floating, Follow, Joints, Pose, Seen, Sense, State, Strained, Terrain, Touch, Tree, Trodden, Walk, Wanted, Whole, WholeBody, Wish};
+use skeg_body::{Aim, Effort, Feel, Felt, Floating, Follow, Joints, Pose, Seen, Sense, State, Strained, Terrain, Touch, Tree, Trodden, Walk, Wanted, Whole, Wish};
 use skeg_body::steps::{Choices, EDGES, Edge, Exact, Falling, Grid, Nearest, PAIRS, PIECES, Pair, Pieces, Planner, Region, Route, Situation, Sparse, TreeSearch};
 use skeg_ur::{Ur, ur5e};
 
@@ -789,6 +789,14 @@ mod jump {
 
 #[path = "../../../examples/ua-legs/src/g1_links.rs"]
 mod g1_links;
+
+#[path = "../../../examples/ua-legs/src/explore.rs"]
+#[allow(dead_code, reason = "a chip does not explore")]
+mod explore;
+
+#[path = "../../../examples/ua-legs/src/humanoid.rs"]
+#[allow(dead_code, reason = "a chip does not need all of it")]
+mod humanoid;
 
 #[path = "../../../examples/ua-legs/src/motors.rs"]
 mod motors;

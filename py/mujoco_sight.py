@@ -10,6 +10,7 @@ Where the eyes are, the controller says (`eyes` in `examples/ua-legs/src/g1.rs` 
 - A Livox MID-360: 360° around, from 7° below to 52° above the horizon in its own axes, 200000 points per second, off by 2 cm at 10 m and by 0.15° (one sigma), blind below 0.1 m. That is from its data sheet.
   It has a pattern that never repeats. Here, the directions are random.
   Its rays also hit the robot itself. Which points are ground, the controller has to find out.
+- For Atlas, a MultiSense SL: a Hokuyo UTM-30LX-EW (43000 points per second in a plane of 270°, off by at most 3 cm, which is two sigmas) on a spindle that turns by 3 rad/s, and a camera with two lenses 7 cm apart, which sees 80° x 49°. How far that is off is a guess: 0.3 of a pixel.
 - An Intel RealSense D435i: 87° x 58°. Its maker says "less than 2 % at 2 m". Here, that is two sigmas, and it grows with the square of the distance, as for all cameras that compare two pictures.
 
 These are guesses: how late both are, that 1 % of the points of the camera are somewhere in the air (as at edges, where it mixes near and far), and how well somebody mounted them (0.3°).
@@ -25,6 +26,8 @@ import numpy as np
 LIDAR, CAMERA = 1000, (32, 24)
 # How often each looks, how late the points come, both in steps of 1 ms, and how close is too close, in m.
 KINDS = dict(lidar=dict(every=20, late=100, least=0.1), camera=dict(every=34, late=50, least=0.3))
+# How those of Atlas see (a MultiSense SL): the lidar in one plane that turns about the way it looks, in rad/s, and how wide the camera sees, in degrees. For both, how far off they are.
+HEADS = dict(g1=dict(spins=None, wide=(87, 58), off=(0.02, 0.005)), atlas=dict(spins=3.0, wide=(80, 49), off=(0.015, 0.007)))
 # How far they matter for the map, in m.
 MOST = 2.5
 # How often somebody asks the map what it knows, in steps of 1 ms, and where: so far ahead of the pelvis and to its left, in m.
@@ -37,8 +40,8 @@ AHEAD = 0.29
 class Sight:
     """Hooks for `simulate`: `begin` when the robot exists, `look` before each step of the controller, and `check` after it."""
 
-    def __init__(self, seed=4, foot=0.1):
-        self.rng, self.foot = np.random.default_rng(1000 + seed), foot
+    def __init__(self, seed=4, foot=0.1, head="g1"):
+        self.rng, self.foot, self.head = np.random.default_rng(1000 + seed), foot, HEADS[head]
         self.waits, self.rows = [], []
 
     def begin(self, control, robot):
@@ -62,15 +65,19 @@ class Sight:
         body = self.robot.model.geom_bodyid[what]
         return (what >= 0) & (self.robot.model.body_rootid[body] == self.robot.body(-1))
 
-    def rays(self, kind):
+    def rays(self, kind, k):
         """In the axes of the eye: x is where it looks, and z is up."""
+        if kind == "lidar" and self.head["spins"]:
+            # Half of its circle, and 45° more on each side.
+            along, turned = np.radians(self.rng.uniform(-135, 135, LIDAR)), self.head["spins"] * (k + self.rng.uniform(0, KINDS[kind]["every"], LIDAR)) * 1e-3
+            return np.stack([np.cos(along), np.sin(along) * np.cos(turned), np.sin(along) * np.sin(turned)], axis=1)
         if kind == "lidar":
             around, up = self.rng.uniform(-np.pi, np.pi, LIDAR), np.radians(self.rng.uniform(-7, 52, LIDAR))
             return np.stack([np.cos(up) * np.cos(around), np.cos(up) * np.sin(around), np.sin(up)], axis=1)
         across, down = CAMERA
         # Another part of the picture each time.
-        y = ((np.arange(across) + self.rng.uniform()) / across * 2 - 1) * np.tan(np.radians(87 / 2))
-        z = ((np.arange(down) + self.rng.uniform()) / down * 2 - 1) * np.tan(np.radians(58 / 2))
+        y = ((np.arange(across) + self.rng.uniform()) / across * 2 - 1) * np.tan(np.radians(self.head["wide"][0] / 2))
+        z = ((np.arange(down) + self.rng.uniform()) / down * 2 - 1) * np.tan(np.radians(self.head["wide"][1] / 2))
         y, z = map(np.ravel, np.meshgrid(y, z))
         rays = np.stack([np.ones(len(y)), y, z], axis=1)
         return rays / np.linalg.norm(rays, axis=1)[:, None]
@@ -81,7 +88,7 @@ class Sight:
             how = KINDS[kind]
             if k % how["every"] < 2:
                 axes = self.robot.data.xmat[body].reshape(3, 3)
-                rays = self.rays(kind)
+                rays = self.rays(kind, k)
                 # The link with the eye has a window for it.
                 far, what, _ = self.cast(self.robot.data.xpos[body] + axes @ place, rays @ (axes @ turn).T, body)
                 deep = far * rays[:, 0] if kind == "camera" else far
@@ -89,10 +96,10 @@ class Sight:
                 rays, far, deep = rays[good], far[good], deep[good]
                 n = len(far)
                 if kind == "camera":
-                    far = far * (1 + 0.005 * deep * self.rng.normal(size=n))
+                    far = far * (1 + self.head["off"][1] * deep * self.rng.normal(size=n))
                     far = np.where(self.rng.uniform(size=n) < 0.01, far * self.rng.uniform(0.3, 1, n), far)
                 else:
-                    far = far + 0.02 * self.rng.normal(size=n)
+                    far = far + self.head["off"][0] * self.rng.normal(size=n)
                     rays = rays + np.radians(0.15) * self.rng.normal(size=(n, 3))
                 self.waits.append((k + how["late"], f"points {which} {k * 0.001:.4f} " + " ".join(f"{x:.4f}" for x in (rays * far[:, None]).ravel())))
         for due, line in self.waits:

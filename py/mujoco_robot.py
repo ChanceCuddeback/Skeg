@@ -19,9 +19,9 @@ def inertial(mass, center, inertia):
     return f'<inertial pos="{text(center)}" mass="{mass!r}" fullinertia="{text([xx, yy, zz, xy, xz, yz])}"/>'
 
 
-def describe(links, base, gravity, extra=lambda link: "", options="", world="", ends=None, sensors="", sticky=0.0, assets="", after=""):
+def describe(links, base, gravity, extra=lambda link: "", options="", world="", ends=None, sensors="", sticky=0.0, assets="", after="", through=()):
     """The robot as MJCF. `links`: rows of 25 numbers, `base`: 10 numbers, as in `floating.txt`. `extra` adds something to a link, and -1 is the base.
-    `ends`: how far each joint can go. `world` is what stands still around it, and `after` what moves: it comes last, so that the robot has the first places and speeds."""
+    `ends`: how far each joint can go. `world` is what stands still around it, and `after` what moves: it comes last, so that the robot has the first places and speeds. The links in `through`, two by two, go through each other."""
     children = {i: [] for i in range(-1, len(links))}
     for i, link in enumerate(links):
         children[int(link[0])].append(i)
@@ -34,9 +34,11 @@ def describe(links, base, gravity, extra=lambda link: "", options="", world="", 
                 f'<joint name="j{i}" type="{kind}" axis="0 0 1" armature="{float(x[24])!r}" frictionloss="{sticky}"{stops}/>'
                 + inertial(float(x[14]), x[15:18], x[18:24]) + extra(i) + "".join(map(write, children[i])) + "</body>")
 
+    name = lambda link: "base" if link < 0 else f"b{link}"
+    apart = "".join(f'<exclude body1="{name(a)}" body2="{name(b)}"/>' for a, b in through)
     return (f'<mujoco><compiler angle="radian" autolimits="false"/><option gravity="{text(gravity)}" {options}/><asset>{assets}</asset><worldbody>{world}'
             f'<body name="base"><freejoint name="base"/>{inertial(float(base[0]), base[1:4], base[4:10])}{extra(-1)}'
-            + "".join(map(write, children[-1])) + f"</body>{after}</worldbody><sensor>{sensors}</sensor></mujoco>")
+            + "".join(map(write, children[-1])) + f"</body>{after}</worldbody><sensor>{sensors}</sensor><contact>{apart}</contact></mujoco>")
 
 
 class Robot:
