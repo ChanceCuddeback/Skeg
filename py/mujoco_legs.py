@@ -340,7 +340,7 @@ def survives(job):
     run = simulate(0.4 if what == "walk" else 0.3, 0.6, what, [(moment, 0.1, force)], moment + 2.5, **dict(more, how=also(more.get("how", ""))))
     n = 29 if what == "walk" else 12
     asked, gave = run[:, 14 + 2 * n : 14 + 3 * n], run[:, -n:]
-    return run[-1, 0] > moment + 2.4 and run[-1, 3] > 0.8 * run[0, 3], np.mean(np.abs(asked - gave) > 1e-6)
+    return is_upright(run) and run[-1, 0] > moment + 2.4 and run[-1, 3] > 0.8 * run[0, 3], np.mean(np.abs(asked - gave) > 1e-6)
 
 
 def table(which=""):
@@ -376,6 +376,11 @@ def varied(seed, friction=0.6, slope=0.0, stairs=None, sink=0.0):
     return more
 
 
+def is_upright(run):
+    """Whether it never leaned over by more than 60°. Its height alone does not tell: a robot that lies on its hands may have its pelvis nearly as high as one that stands."""
+    return bool((1 - 2 * (run[:, 5] ** 2 + run[:, 6] ** 2)).min() > 0.5)
+
+
 def stays_up(job):
     """Whether it is still up at the end, and for how long it was."""
     what, believed, seconds, how, ground, seed = job
@@ -387,7 +392,7 @@ def stays_up(job):
         from mujoco_sight import Sight
         more["sight"] = Sight(seed=seed, foot=dict(walk=0.1, atlas=0.14).get(what, 0.06), head=BIG.get(what, "g1"))
     run = simulate(believed, more.pop("friction"), what, [], seconds, how=also(how), **more)
-    is_up = run[-1, 0] > seconds - 0.1 and run[-1, 3] - height(run[-1, 1], more["slope"], more.get("stairs"), more["edge"]) > 0.8 * run[0, 3]
+    is_up = is_upright(run) and run[-1, 0] > seconds - 0.1 and run[-1, 3] - height(run[-1, 1], more["slope"], more.get("stairs"), more["edge"]) > 0.8 * run[0, 3]
     return is_up, run[-1, 0]
 
 
