@@ -1,5 +1,6 @@
 //! Shared pieces for the walking, running and limit cycles examples.
 
+pub mod anymal;
 pub mod approach;
 pub mod atlas;
 #[expect(

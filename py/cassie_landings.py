@@ -567,7 +567,10 @@ if __name__ == "__main__":
     PATH = given[1] if len(given) > 1 else fetch(MODEL, CACHE / "cassie_v2.urdf")
     ROBOT = read(PATH)
     np.set_printoptions(linewidth=200, suppress=True)
-    if "--check" in sys.argv:
+    if "--write" in sys.argv:
+        # With `--check` as well, it only compares.
+        write(PATH, ROBOT, ALL)
+    elif "--check" in sys.argv:
         check(ROBOT, ALL)
     elif "--detail" in sys.argv:
         detail(ROBOT, ALL[int(sys.argv[sys.argv.index("--detail") + 1])])
@@ -583,7 +586,5 @@ if __name__ == "__main__":
         print(f"  the joints turn with up to {max(np.abs(x[:50, SPEEDS]).max() for _, _, x in ALL):.0f} rad/s in the measurement")
     elif "--doubts" in sys.argv:
         doubts(ROBOT, ALL)
-    elif "--write" in sys.argv:
-        write(PATH, ROBOT, ALL)
     else:
         tables(ROBOT, ALL)
