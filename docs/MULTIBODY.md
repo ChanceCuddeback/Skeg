@@ -436,7 +436,7 @@ These numbers are our guesses, as nobody published them: the inertia and the sti
 
 Until now, we only compared simulations with each other. Three groups published what their sensors measured, so we could check ourselves:
 
-- **[A real G1](real/G1.md)** (NVIDIA): its joints stick with 0.3 to 1.7 N m, and not with 0.3. With that, our simulation is two to three times closer to it where its knees and ankles are, in recordings that we did not fit. It also has a battery of 2.5 kg that our description leaves out.
+- **[A real G1](real/G1.md)** (NVIDIA): its joints stick with 0.3 to 1.7 N m, and not with 0.3. With that, our simulation is closer to it at every joint of the leg, and three times closer at the knee, in recordings of the whole leg that we did not fit. It also has a battery of 2.5 kg that our description leaves out.
 - **[29 landings of a real Cassie](real/LANDINGS.md)** (University of Pennsylvania): our ground was too soft. About 2.5 times the damping fits better.
 - **[A real ANYmal D](real/ANYMAL.md)** (ETH Zürich): our estimators know its speed to about 2 cm/s in snow and on stairs, from its own sensors alone.
 
