@@ -38,7 +38,7 @@ use ua_legs::{
     atlas,
     carry::{self, Carrier},
     choose::Chooser,
-    explore::Explorer,
+    explore::{Explorer, Limits},
     eye::{Eye, Map},
     fingers::{self, FINGERS, Picker},
     four_legs, g1, go2, humanoid,
@@ -421,7 +421,7 @@ fn strides_on<const T: usize, const U: usize>(
         Ground<{ humanoid::JOINTS }, { humanoid::CORNERS }>,
     ),
     strides: humanoid::Strides,
-    how: &str,
+    (how, limits): (&str, Limits),
     effort: impl Fn(
         &State<f32, { humanoid::JOINTS }>,
         &Aim<f32, { humanoid::JOINTS }, { humanoid::CORNERS }>,
@@ -439,7 +439,7 @@ fn strides_on<const T: usize, const U: usize>(
         .position(|x| has(x));
     let leaps = leaps.map(|number| number + 2);
     let mut has_leapt = false;
-    let mut explorer = has("explores").then(Explorer::default);
+    let mut explorer = has("explores").then(|| Explorer::new(limits));
     let mut is_leaping = false;
     robot.run(
         sense,
@@ -657,7 +657,7 @@ fn main() -> anyhow::Result<()> {
                 &robot,
                 (g1::sense(), g1::touch(), ground),
                 g1::strides(&g1::robot(), friction),
-                &how,
+                (&how, g1::LIMITS),
                 |state, aim, friction, turning, leaps| {
                     let control = believing(&g1::strider(&control), friction);
                     g1::effort_ahead(&control, &limbs, state, aim, turning, leaps)
@@ -716,7 +716,7 @@ fn main() -> anyhow::Result<()> {
                 &robot,
                 senses,
                 atlas::strides(&atlas::robot(), friction),
-                &how,
+                (&how, atlas::LIMITS),
                 |state, aim, friction, turning, leaps| {
                     let control = believing(&atlas::strider(&control), friction);
                     atlas::effort_ahead(&control, &limbs, state, aim, turning, leaps)

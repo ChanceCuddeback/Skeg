@@ -16,6 +16,7 @@ use skeg_body::{
 };
 
 use crate::{
+    explore::Limits,
     eye::{Eye, Map},
     g1_links::{LIMBS, PAIRS, PELVIS, REST, ROTOR},
     humanoid::{self, limb},
@@ -445,6 +446,12 @@ const JUMP: Leap = Leap {
     tucks: 0.05,
     eases: [0.3, 0.1],
     calm: [50.0, 20.0],
+};
+
+/// From where and how high it jumps.
+pub const LIMITS: Limits = Limits {
+    there: [0.15, 0.18],
+    high: [0.33, 0.33],
 };
 
 /// The one that moves it with a look ahead.

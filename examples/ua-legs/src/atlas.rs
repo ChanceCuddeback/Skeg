@@ -2,8 +2,8 @@
 //!
 //! The numbers are those that MIT published for it. The smaller Atlas that did backflips from 2017 on is another robot, and nobody published anything about it that would be enough for a simulation.
 //!
-//! What it does with that is the same code as for the [G1](crate::g1): [`humanoid`] and `skeg-body`. It is 5.3 times as heavy and 1.3 times as large, so whatever counts how it turns in N m counts for much more here. The
-//! numbers for that are as many times smaller: once by its mass, and by the fourth power of its size.
+//! What it does with that is the same code as for the [G1](crate::g1): [`humanoid`] and `skeg-body`. It is 5.3 times as heavy and 1.3 times as large, so its steps and jumps take a bit longer, and it needs other numbers for what
+//! counts as a foot on the ground.
 
 use skeg::{
     nalgebra::{SVector, UnitQuaternion, Vector2, Vector3},
@@ -21,6 +21,7 @@ pub use crate::{
 };
 use crate::{
     atlas_links::{FASTEST, LIMBS, PAIRS, PELVIS, REST, ROTOR},
+    explore::Limits,
     eye::{Eye, Map},
     humanoid::{self, limb},
 };
@@ -262,10 +263,11 @@ pub const MOVES: [Move<2>; 8] = [
         ..JUMP
     }),
     Move::Leaps(Leap {
-        flies: 0.4,
+        flies: 0.44,
         over: Vector2::new(0.5, 0.0),
-        low: [0.1, 0.18],
-        tucks: 0.3,
+        low: [0.1, 0.12],
+        tucks: 0.1,
+        calm: [80.0, 30.0],
         ..JUMP
     }),
     Move::Leaps(Leap {
@@ -282,6 +284,7 @@ pub const MOVES: [Move<2>; 8] = [
         over: Vector2::new(0.5, 0.0),
         low: [0.1, 0.12],
         tucks: 0.1,
+        calm: [30.0, 10.0],
         ..JUMP
     }),
 ];
@@ -298,7 +301,13 @@ const JUMP: Leap = Leap {
     low: [0.1, 0.09],
     tucks: 0.05,
     eases: [0.35, 0.1],
-    calm: [3.3, 1.3],
+    calm: [80.0, 20.0],
+};
+
+/// From where and how high it jumps. For a box of 30 cm, its knees are neither strong nor fast enough.
+pub const LIMITS: Limits = Limits {
+    there: [0.14, 0.14],
+    high: [0.24, 0.33],
 };
 
 /// The one that moves it with a look ahead.

@@ -325,7 +325,7 @@ fn an_explorer_goes_to_the_edge_and_leaps_there() {
             knows,
             ..LEDGE
         };
-        let mut explorer = Explorer::default();
+        let mut explorer = Explorer::new(g1::LIMITS);
         let mut want = None;
         for k in 0..=(seconds / 0.1) as u32 {
             want = Some(explorer.wants(f64::from(k) * 0.11, &pose(x), &ground, false));

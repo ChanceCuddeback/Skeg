@@ -11,16 +11,13 @@ const FAST: f64 = 0.4;
 const SLOW: f64 = 0.2;
 /// It slows down so far from the end of the good ground, in m.
 const NEAR: f64 = 0.7;
-/// It jumps up and down from there, in m. If it is closer to a box, its knees hit it when it goes down. From further away, its heels land on the edge.
-const THERE: [f64; 2] = [0.15, 0.18];
 /// It may be off by that, and by more if it stands already.
 const OFF: [f64; 2] = [0.02, 0.045];
 /// How fast it goes for each m that it is off, in 1/s, and at most back, in m/s.
 const QUICK: f64 = 1.0;
 const BACK: f64 = 0.12;
-/// What is lower than that is no edge, and what is higher than that is too high for it, in m.
+/// What is lower than that is no edge, in m.
 const LOW: f64 = 0.05;
-const HIGH: f64 = 0.33;
 /// It stands still for so long before a jump, in s.
 const CALM: f64 = 0.8;
 /// If it cannot begin to jump for so long, it thinks again, in s.
@@ -29,9 +26,19 @@ const PATIENCE: f64 = 3.0;
 const UP: usize = 4;
 const DOWN: usize = 7;
 
+/// What a robot has to know about itself to jump over things.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Limits {
+    /// It jumps up and down from there: so far is it from its middle to the end of the good ground, in m. If it is closer to a box, its knees hit it when it goes down. From further away, its heels land on the edge.
+    pub there: [f64; 2],
+    /// How high it can jump up, and how deep down, in m.
+    pub high: [f64; 2],
+}
+
 /// Decides whether to go on or to jump.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct Explorer {
+    limits: Limits,
     /// The jump that it wants, since when, and whether it began.
     leap: Option<(usize, f64, bool)>,
     /// Since when it stands in front of an edge.
@@ -41,6 +48,17 @@ pub struct Explorer {
 }
 
 impl Explorer {
+    /// It just stands there.
+    pub const fn new(limits: Limits) -> Self {
+        Self {
+            limits,
+            leap: None,
+            stands: None,
+            speed: 0.0,
+            looked: None,
+        }
+    }
+
     /// What it wants now. `leaps` says whether it is in the middle of a jump.
     pub fn wants(
         &mut self,
@@ -76,9 +94,9 @@ impl Explorer {
         let brink = Brink::ahead(ground, &pose.place.xy(), &way, FAR);
         // Once it stands there, it does not go on because it swayed a bit.
         let off = OFF[usize::from(self.stands.is_some())];
-        let there = THERE[usize::from(
-            matches!(brink, Some(Brink { next: Some([_, rises]), .. }) if rises < 0.0),
-        )];
+        let down =
+            usize::from(matches!(brink, Some(Brink { next: Some([_, rises]), .. }) if rises < 0.0));
+        let (there, high) = (self.limits.there[down], self.limits.high[down]);
         let speed = match brink {
             None => FAST,
             Some(Brink {
@@ -102,7 +120,7 @@ impl Explorer {
             next: Some([_, rises]),
             ..
         }) = brink
-            && rises.abs() < HIGH
+            && rises.abs() < high
             && now - since > CALM
         {
             self.stands = None;
