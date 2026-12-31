@@ -198,7 +198,7 @@ pub fn eyes() -> [Eye<f64>; 2] {
 }
 
 /// How far its head looks down, in rad, as in `py/atlas_links.py`.
-const LOOKS: f64 = 0.85;
+const LOOKS: f64 = 1.1;
 
 /// What it knows about the ground, at first nothing.
 pub fn map() -> Map {
@@ -281,11 +281,11 @@ pub const MOVES: [Move<2>; 8] = [
         ..JUMP
     }),
     Move::Leaps(Leap {
-        flies: 0.36,
+        flies: 0.44,
         over: Vector2::new(0.5, 0.0),
         low: [0.1, 0.12],
         tucks: 0.1,
-        calm: [30.0, 10.0],
+        calm: [80.0, 30.0],
         ..JUMP
     }),
 ];

@@ -22,7 +22,7 @@ import numpy as np
 from g1_links import ROOT, Answers, capsule, quaternion, show, turned
 
 COMMIT = "da07bdf71c42d8b37055de871fe83811c4d9a42d"
-LOOKS = 0.85
+LOOKS = 1.1
 LEG, BACK, ARM = ("hpz", "hpx", "hpy", "kny", "aky", "akx"), ("bkz", "bky", "bkx"), ("shz", "shx", "ely", "elx", "uwy", "mwx", "lwy")
 JOINTS = [f"{side}_leg_{name}" for side in "lr" for name in LEG] + [f"back_{name}" for name in BACK] + [f"{side}_arm_{name}" for side in "lr" for name in ARM]
 WORDS = dict(hpz="hip yaw", hpx="hip roll", hpy="hip pitch", kny="knee", aky="ankle pitch", akx="ankle roll", bkz="waist yaw", bky="waist pitch", bkx="waist roll",

@@ -46,7 +46,9 @@ def leap(job):
     feet, (w, x, y, z) = run[:, 150:174].reshape(len(run), 8, 3).mean(axis=1), run[-1, 4:8]
     flies = run[:, 126:150].reshape(len(run), 8, 3)[:, :, 2].sum(axis=1) < 1
     calm = run[:, 0] < 3.5
-    return run[-1, 0] > 5.9 and run[-1, 3] > 0.79 * run[0, 3] + rises, feet[-1, 0] - feet[0, 0], np.degrees(np.arctan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))), flies[calm].sum() * 1e-3 * round((run[1, 0] - run[0, 0]) * 1e3)
+    # Whoever never jumped down stays up, too, so its feet have to be where they should be.
+    is_there = abs(feet[-1, 2] - feet[0, 2] - rises) < 0.05
+    return is_there and run[-1, 0] > 5.9 and run[-1, 3] > 0.79 * run[0, 3] + rises, feet[-1, 0] - feet[0, 0], np.degrees(np.arctan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))), flies[calm].sum() * 1e-3 * round((run[1, 0] - run[0, 0]) * 1e3)
 
 
 def explore(seed):
