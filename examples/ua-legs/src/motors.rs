@@ -35,6 +35,6 @@ pub const ROTOR_N7520_14: f64 = 0.010_177_52;
 /// The same for `N7520_22p5`.
 pub const ROTOR_N7520_22: f64 = 0.025_101_925;
 /// The same for `N5020_16`.
-pub const ROTOR_N5020: f64 = 0.003_609_725;
+pub const ROTOR_N5020_16: f64 = 0.003_609_725;
 /// The same for `W4010_25`.
-pub const ROTOR_W4010: f64 = 0.004_25;
+pub const ROTOR_W4010_25: f64 = 0.004_25;

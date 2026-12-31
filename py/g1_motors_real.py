@@ -266,10 +266,10 @@ def check():
     sticky = np.ones(29)
     sticky[5] = sticky[11] = 0.5
 
-    def turns(pitch, roll, sticky=sticky, pairs=PAIRS):
+    def turns(pitch, roll, sticky=sticky, pairs=PAIRS, joints=(4, 5)):
         model = mujoco.MjModel.from_xml_string(describe(*robot, [0, 0, 0], options='timestep="0.001" integrator="implicitfast"', sticky=sticky, pairs=pairs).replace('<freejoint name="base"/>', ""))
         data = mujoco.MjData(model)
-        (first, then), (a, b) = ([int(getattr(model.joint(f"j{i}"), what)[0]) for i in (4, 5)] for what in ("dofadr", "qposadr"))
+        (first, then), (a, b) = ([int(getattr(model.joint(f"j{i}"), what)[0]) for i in joints] for what in ("dofadr", "qposadr"))
         for _ in range(300):
             data.qfrc_applied[first], data.qfrc_applied[then] = pitch, roll
             mujoco.mj_step(model, data)
@@ -277,6 +277,7 @@ def check():
 
     assert max(turns(0.9, 0)) < 1e-3 and turns(1.2, 0)[0] > 0.01, "each joint sticks up to its own friction"
     assert max(turns(0, 0.45)) < 1e-3 and turns(0, 0.6)[1] > 0.01, "and the other one of a pair, too"
+    assert max(turns(0.9, 0, joints=(3, 2))) < 1e-3 and turns(1.2, 0, joints=(3, 2))[0] > 0.01, "a joint with a motor of its own sticks, too"
     assert turns(1.5, 0.2)[1] > 10 * max(turns(0, 0.2)[1], 1e-5), "while one of a pair turns, the other one is free"
     assert turns(0.25, 0, 0.3, ())[0] > 1e-3, "the usual friction of MuJoCo creeps"
 

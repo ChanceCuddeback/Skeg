@@ -82,9 +82,9 @@ pub fn rotors() -> [f64; JOINTS] {
     kinds().map(|kind| match kind {
         Kind::Large => motors::ROTOR_N7520_14,
         Kind::Larger => motors::ROTOR_N7520_22,
-        Kind::Small => motors::ROTOR_N5020,
-        Kind::Two => 2.0 * motors::ROTOR_N5020,
-        Kind::Smallest => motors::ROTOR_W4010,
+        Kind::Small => motors::ROTOR_N5020_16,
+        Kind::Two => 2.0 * motors::ROTOR_N5020_16,
+        Kind::Smallest => motors::ROTOR_W4010_25,
     })
 }
 
