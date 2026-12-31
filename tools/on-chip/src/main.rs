@@ -790,6 +790,10 @@ mod jump {
 #[path = "../../../examples/ua-legs/src/g1_links.rs"]
 mod g1_links;
 
+#[path = "../../../examples/ua-legs/src/humanoid.rs"]
+#[allow(dead_code, reason = "a chip does not need all of it")]
+mod humanoid;
+
 #[path = "../../../examples/ua-legs/src/motors.rs"]
 mod motors;
 

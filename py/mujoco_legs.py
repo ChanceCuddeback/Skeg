@@ -51,6 +51,10 @@ EDGE = 0.4
 # How many stairs there are. Behind them, it is level.
 STAIRS = 12
 SECONDS, EVERY, STEP = 10.5, 2, 0.001
+# Robots that are not the G1, although they have flat feet: whose shapes they have.
+BIG = dict(atlas="atlas")
+# The shapes of its hips are inside of that of its pelvis. The description also lets them go through each other.
+THROUGH = dict(atlas=[(-1, 1), (-1, 2), (-1, 7), (-1, 8)])
 # When, for how long, and with which force on the body (in N, in the axes of the room).
 SHOVES = [(6.8, 0.1, (0, 50, 0)), (8.0, 0.1, (80, 0, 0)), (9.2, 0.1, (-40, -40, 40))]
 
@@ -143,7 +147,7 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, h
     # What can hit something, other than the feet: for each shape, its link and points around it.
     hulls = []
     if radius == 0 and solid:
-        lines = (Path(__file__).parent / "g1_shapes.txt").read_text().splitlines()[1:]
+        lines = (Path(__file__).parent / f"{BIG.get(what, 'g1')}_shapes.txt").read_text().splitlines()[1:]
         if stage:
             lines += stage.hands
         hulls = [(int(link), " ".join(points)) for link, *points in map(str.split, lines)]
@@ -168,11 +172,12 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, h
             return f'<site name="sensor" pos="{" ".join(map(str, control.sensor))}"/>' + carries()
         ball = f'friction="{friction} 0.005 0.0001"'
         if radius == 0:
-            # A flat sole, 5 mm larger than what the controller believes.
+            # A flat sole, 5 mm larger than what the controller believes, and 1 cm for the large one.
+            more = 0.01 if what in BIG else 0.005
             its = control.feet[control.feet[:, 0] == link][:, 1:]
             if len(its) == 0:
                 return ""
-            low, high = its.min(axis=0) - 0.005, its.max(axis=0) + 0.005
+            low, high = its.min(axis=0) - more, its.max(axis=0) + more
             # x points down.
             low[0], high[0] = its[:, 0].max() - 0.02, its[:, 0].max()
             return f'<geom name="sole{link}" type="box" size="{" ".join(map(str, (high - low) / 2))}" pos="{" ".join(map(str, (high + low) / 2))}" mass="0" {ball}/>'
@@ -218,7 +223,7 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, h
     if stage:
         world += stage.world
         snow += stage.things
-    robot = Robot(control.links, control.base, [0, 0, -9.81], extra=shapes, world=world, ends=control.ends.reshape(-1, 2), sticky=control.sticky, assets=assets, after=snow, sensors='<gyro site="sensor"/><accelerometer site="sensor"/>',
+    robot = Robot(control.links, control.base, [0, 0, -9.81], extra=shapes, world=world, ends=control.ends.reshape(-1, 2), sticky=control.sticky, assets=assets, after=snow, through=THROUGH.get(what, ()), sensors='<gyro site="sensor"/><accelerometer site="sensor"/>',
                   options=f'timestep="{STEP}" cone="elliptic" impratio="10" integrator="implicitfast"')
     model, data = robot.model, robot.data
     own = np.random.default_rng(seed)
@@ -229,6 +234,8 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, h
     model.body_mass[parts] *= scales
     model.body_inertia[parts] *= scales[:, None]
     strength = other.uniform(1 - unlike, 1 + unlike, size=n)
+    # In N m. A robot that is five times as heavy has motors that are as many times stronger, and so is their noise.
+    rough_motors = 1.6 if what in BIG else 0.3
     mujoco.mj_setConst(model, data)
     robot.put(control.start[:3] + [0, 0, radius], [np.cos(heading / 2), 0, 0, np.sin(heading / 2)], control.start[3:], np.zeros(6 + n))
     # So that its eyes are where they should be from the beginning.
@@ -252,7 +259,7 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, h
             feels = np.mean(felt, axis=0) + offsets[0] + np.repeat([5e-4, 3e-3], 3) * own.normal(size=6) / np.sqrt(EVERY * STEP)
             joints = np.r_[seen[8 : 8 + n] + offsets[1] + 0.001 * own.normal(size=n), seen[14 + n :] + 0.05 * own.normal(size=n)]
             # From their currents, a motor knows what it did since the last time. It does not know that it is stronger or weaker than it should be.
-            did = gives + 0.3 * own.normal(size=n)
+            did = gives + rough_motors * own.normal(size=n)
             # A foot without a switch says nothing.
             saw.append(np.r_[time, joints, did, touching if switches else np.full(f, np.nan), feels])
             felt = []
@@ -356,9 +363,12 @@ def stays_up(job):
     """Whether it is still up at the end, and for how long it was."""
     what, believed, seconds, how, ground, seed = job
     more = varied(seed, **ground)
+    if what in BIG:
+        # As much of its own weight.
+        more["load"] *= 5.25
     if "looks" in how or "sees" in how:
         from mujoco_sight import Sight
-        more["sight"] = Sight(seed=seed, foot=0.1 if what == "walk" else 0.06)
+        more["sight"] = Sight(seed=seed, foot=dict(walk=0.1, atlas=0.14).get(what, 0.06), head=BIG.get(what, "g1"))
     run = simulate(believed, more.pop("friction"), what, [], seconds, how=also(how), **more)
     is_up = run[-1, 0] > seconds - 0.1 and run[-1, 3] - height(run[-1, 1], more["slope"], more.get("stairs"), more["edge"]) > 0.8 * run[0, 3]
     return is_up, run[-1, 0]

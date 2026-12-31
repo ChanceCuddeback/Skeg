@@ -1,6 +1,9 @@
 //! Shared pieces for the walking, running and limit cycles examples.
 
 pub mod approach;
+pub mod atlas;
+#[expect(clippy::unreadable_literal, reason = "a program wrote them")]
+mod atlas_links;
 pub mod carry;
 pub mod choose;
 pub mod explore;
@@ -15,6 +18,7 @@ pub mod g1;
 )]
 mod g1_links;
 pub mod go2;
+pub mod humanoid;
 pub mod jump;
 pub mod motors;
 pub mod sight;
