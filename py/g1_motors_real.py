@@ -6,7 +6,7 @@
     python py/g1_motors_real.py [folder] --write      # also writes `tests/reference/g1_motors.txt` for the tests in Rust
     python py/g1_motors_real.py [folder] --fit        # finds the numbers again, takes some 3 minutes
 
-The recordings are from [Anchor-Lab](https://huggingface.co/datasets/nvidia/Anchor-Lab) (NVIDIA, Apache License 2.0). It downloads what it needs, some 120 MB, into `folder`, or else into `~/.cache/skeg/anchor-lab`.
+The recordings are from [Anchor-Lab](https://huggingface.co/datasets/nvidia/Anchor-Lab) (NVIDIA, Apache License 2.0). It downloads what it needs, some 40 MB, into `folder`, or else into `~/.cache/skeg/anchor-lab`.
 
 A real G1 hangs from straps around its chest, and moves its right leg. For each joint, we know what somebody asked for, where it was and how fast it moved, 500 times per second. `tau_est` is what the robot itself makes of the
 currents of its motors. **Nobody measured a torque.** The robot gets the same commands in MuJoCo here, and then both are compared.
