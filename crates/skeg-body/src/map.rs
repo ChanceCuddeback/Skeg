@@ -87,6 +87,8 @@ const GATE: f64 = 3.0;
 const EASY: f64 = 6e-4;
 /// So many points below a cell in a row outvote it.
 const PATIENCE: f64 = 8.0;
+/// How sure it has to be of a place for a foot, as a part of what counts as known.
+const SURE: f64 = 0.7;
 /// How much of the ground below a foot it has to know.
 const KNOWN: f64 = 0.75;
 
@@ -451,16 +453,19 @@ impl<S: Real, const W: usize> HeightMap<S, W> {
         Vector3::new(-patch.rise.x, -patch.rise.y, S::one()).normalize()
     }
 
-    /// Whether a foot can stand there: it knows the ground, it is not too steep, and nothing sticks out, no hole and no edge.
+    /// Whether a foot can stand there: it knows the ground well, it is not too steep, and nothing sticks out, no hole and no edge.
+    ///
+    /// It has to know that better than what still counts as known, so a [`guess`](Self::guess) with a `noise` close to `unsure` is not enough.
     pub fn is_good(&self, place: &Vector2<S>) -> bool {
         // All cells that the circle touches, and not only those with their middle in it. If one is unknown, that may be the hole behind an edge, which eyes cannot see from above.
         let far = self.look.foot + self.look.cell * real(0.5);
         self.patch(place).is_some_and(|patch| {
             Self::up(&patch).z >= self.upright
                 && self.near(place, far).all(|(away, cell)| {
-                    cell.is_some_and(|(height, _)| {
+                    cell.is_some_and(|(height, doubt)| {
+                        let sure = self.look.unsure * real(SURE);
                         let off = height - patch.height - patch.rise.dot(&away);
-                        FloatCore::abs(off) <= self.look.rough
+                        FloatCore::abs(off) <= self.look.rough && doubt <= sure * sure
                     })
                 })
         })
