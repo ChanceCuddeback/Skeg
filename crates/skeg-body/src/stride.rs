@@ -401,6 +401,11 @@ impl<
         }
     }
 
+    /// Where the last plan wants each sole to land, in the axes of the room.
+    pub const fn goals(&self) -> [Vector2<f64>; G] {
+        self.memory.goals
+    }
+
     /// The planner, such as to tell it how slippery the ground is.
     pub const fn planner_mut(&mut self) -> &mut Foresight<G, K, D, M, H> {
         &mut self.planner

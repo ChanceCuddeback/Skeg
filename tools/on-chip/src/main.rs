@@ -24,7 +24,7 @@ use skeg::{
     sim::rk4,
 };
 
-use skeg_body::{Aim, Effort, Feel, Felt, Floating, Follow, Joints, Pose, Seen, Sense, State, Strained, Terrain, Touch, Tree, Trodden, Walk, Wanted, Whole, WholeBody, Wish};
+use skeg_body::{Aim, Effort, Feel, Felt, Floating, Follow, Joints, Pose, Seen, Sense, State, Strained, Terrain, Touch, Tree, Trodden, Walk, Wanted, Whole, Wish};
 use skeg_body::steps::{Choices, EDGES, Edge, Exact, Falling, Grid, Nearest, PAIRS, PIECES, Pair, Pieces, Planner, Region, Route, Situation, Sparse, TreeSearch};
 use skeg_ur::{Ur, ur5e};
 

@@ -503,6 +503,22 @@ fn it_says_nothing_about_ground_that_it_hardly_knows() {
 }
 
 #[test]
+fn a_guess_is_no_place_for_a_foot() {
+    let mut map = HeightMap::<f64, 32>::new(LOOK);
+    let feet = [[0.0, 0.1], [0.0, -0.1], [0.1, 0.0]].map(|[x, y]| Vector3::new(x, y, 0.0));
+    // It may be off by nearly as much as what still counts as known.
+    assert!(map.guess(&feet, 0.4, 0.9 * LOOK.unsure));
+    let origin = Vector2::zeros();
+    assert!(map.spot(&origin).is_some() && !map.is_good(&origin));
+    // After somebody looked, it is one.
+    for (i, j) in (-10..10).flat_map(|i| (-10..10).map(move |j| (i, j))) {
+        let point = Vector3::new(f64::from(i) + 0.5, f64::from(j) + 0.5, 0.0) * LOOK.cell;
+        assert!(map.see(&point, 0.01));
+    }
+    assert!(map.is_good(&origin));
+}
+
+#[test]
 fn a_guess_never_replaces_what_it_knows() {
     let mut map = HeightMap::<f64, 32>::new(LOOK);
     let known = Vector3::new(0.1, 0.02, 0.3);

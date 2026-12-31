@@ -2,7 +2,11 @@
 
 pub mod approach;
 pub mod atlas;
-#[expect(clippy::unreadable_literal, reason = "a program wrote them")]
+#[expect(
+    clippy::unreadable_literal,
+    clippy::approx_constant,
+    reason = "a program wrote them"
+)]
 mod atlas_links;
 pub mod carry;
 pub mod choose;
