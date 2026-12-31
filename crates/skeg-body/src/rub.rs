@@ -65,8 +65,9 @@ impl<S: Real, const N: usize> Rub<S, N> {
     /// What friction takes from each motor at these speeds. It has the sign of the speed.
     #[must_use]
     pub fn takes(&self, speeds: &SVector<S, N>) -> SVector<S, N> {
-        self.most
-            .zip_map(speeds, |most, speed| most * ComplexField::tanh(speed / self.slow))
+        self.most.zip_map(speeds, |most, speed| {
+            most * ComplexField::tanh(speed / self.slow)
+        })
     }
 }
 

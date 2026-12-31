@@ -509,11 +509,10 @@ pub const MOVES: [Move<2>; 8] = [
         ..JUMP
     }),
     Move::Leaps(Leap {
-        flies: 0.36,
+        flies: 0.42,
         over: Vector2::new(0.42, 0.0),
         low: [0.08, 0.1],
         tucks: 0.1,
-        calm: [20.0, 20.0],
         ..JUMP
     }),
 ];
