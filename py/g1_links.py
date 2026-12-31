@@ -232,9 +232,6 @@ pub struct Part {{
 /// The pelvis: its mass, its center and its inertia.
 pub const PELVIS: (f64, [f64; 3], [f64; 6]) = ({show(model.body_mass[base])[1:-1]}, {show(model.body_ipos[base])}, {show(inertia(model, base, np.eye(3)))});
 
-/// What a motor adds to the inertia of its joint, in kg m².
-pub const ROTOR: f64 = {float(model.dof_armature[6])!r};
-
 /// Legs, waist and arms, and left before right.
 pub const PARTS: [Part; {len(rows)}] = [
 ''' + "\n".join(rows) + "\n];\n"

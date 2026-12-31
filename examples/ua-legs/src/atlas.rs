@@ -46,7 +46,7 @@ pub fn motors() -> [Motor<f64>; JOINTS] {
 ///
 /// If somebody changed the numbers to some that no robot has.
 pub fn robot() -> Floating<f64, JOINTS> {
-    humanoid::robot(PELVIS, &PARTS, ROTOR)
+    humanoid::robot(PELVIS, &PARTS, &[ROTOR; JOINTS])
 }
 
 /// The corners of its soles: first the left foot, and first the heel. The soles are 26 cm long and 13 cm wide, and it keeps away from their edges by 1 cm.
