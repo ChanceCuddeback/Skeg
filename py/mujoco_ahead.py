@@ -53,7 +53,7 @@ def explore(seed):
     """How many of the edges it passed, and whether it still stands or walks."""
     rng = np.random.default_rng(seed)
     course = [(edge + rng.uniform(-0.15, 0.15), high + rng.uniform(-0.03, 0.03) if high else 0) for edge, high in COURSE]
-    run = simulate(0.4, 0.6, WHAT, [], 45, how="looks+ahead+explores", late=1, unlike=0.05, seed=seed, stairs=course, edge=course[0][0], sight=Sight(seed=seed, foot=FOOT, head=ROBOT))
+    run = simulate(0.4, 0.6, WHAT, [], 45, how="looks+ahead+explores", late=1, unlike=0.05, seed=seed, stairs=[*course, (10.5, 0), (15.0, 0)], edge=course[0][0], sight=Sight(seed=seed, foot=FOOT, head=ROBOT))
     return sum(run[-1, 1] > edge for edge, _ in course), run[-1, 0] > 44.9
 
 

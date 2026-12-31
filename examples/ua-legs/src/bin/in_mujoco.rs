@@ -364,8 +364,11 @@ impl<const N: usize, const F: usize> Terrain<f32> for Ground<N, F> {
     }
 
     fn safe(&self, place: &Vector2<f32>, within: f32) -> Option<Vector2<f32>> {
-        let seen = self.watch.as_ref().filter(|_| self.looks);
-        seen?.safe(place, within)
+        // Whoever only feels the ground knows no edges, so every place is fine.
+        match self.watch.as_ref().filter(|_| self.looks) {
+            Some(watch) => watch.safe(place, within),
+            None => self.feel.as_ref()?.spot(place).map(|_| *place),
+        }
     }
 
     fn regions(&self, place: &Vector2<f32>, within: f32, tell: &mut dyn FnMut(Region<f32>)) {

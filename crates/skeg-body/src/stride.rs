@@ -8,7 +8,7 @@ use skeg::{
 };
 
 use crate::{
-    Aim, Floating, Foot, Leap, Pose, Pull, Seen, State, Step, Terrain, Whole, Wish,
+    Aim, Floating, Foot, Leap, Pose, Pull, Seen, Spot, State, Step, Terrain, Whole, Wish,
     foresight::{Beat, Foresight, Lump, Outlook},
     leap::Touch,
     walk::{heading, swing},
@@ -38,8 +38,17 @@ const SHOCK: f64 = 0.03;
 /// How quickly it learns that it is always too fast or too slow, in 1/s, and the most that it corrects that by, in m/s. The model of the plan is never quite right.
 const LEARN: f64 = 1.0;
 const TRIM: f64 = 0.3;
+/// It only learns that if somebody wanted the same speed for so long, in s, and what the same is, in m/s.
+const SETTLED: f64 = 1.0;
+const SAME: f64 = 0.03;
 /// An error of the speed that is larger than this counts only like this, in m/s. It is from a start or a shove.
 const UNUSUAL: f64 = 0.1;
+/// How much higher or lower than its other foot the next step may be, in m.
+const STEP: f64 = 0.08;
+/// It looks for a better place for a foot on so many circles, so far from each other, in m, and in so many directions.
+const AWAY: u32 = 10;
+const RING: f64 = 0.02;
+const WAYS: u32 = 12;
 /// How many rounds it thinks about each plan while it goes, and while it leaps. Everything changes so fast then that one is not enough.
 const ROUNDS: [u32; 2] = [1, 5];
 /// It shifts its weight for so long before it lifts the first foot, in s.
@@ -221,10 +230,14 @@ struct Memory<const G: usize> {
     heading: Option<f64>,
     /// How much faster it has to aim to be as fast as it should, in m/s, with x ahead.
     trim: Vector2<f64>,
+    /// How fast somebody wants it to go, and for how long that has been about the same, in s.
+    wished: (Vector2<f64>, f64),
     /// How old the plan is, in s. `None` if there is none.
     age: Option<f64>,
     /// Where the plan wants each sole to land.
     goals: [Vector2<f64>; G],
+    /// Where a sole in the air has to land instead, because there is no good ground at its goal.
+    holds: [Option<Vector2<f64>>; G],
     /// How high the ground is below it.
     level: f64,
     /// The last leap.
@@ -378,8 +391,10 @@ impl<
                 stood: [true; G],
                 heading: None,
                 trim: Vector2::zeros(),
+                wished: (Vector2::zeros(), 0.0),
                 age: None,
                 goals: [Vector2::zeros(); G],
+                holds: [None; G],
                 level: 0.0,
                 began: None,
             },
@@ -428,12 +443,24 @@ impl<
             goal = self.pictured(&leap, self.memory.phase).heading;
         }
         self.memory.heading = Some(goal);
-        self.memory.trim = if self.memory.what.is_some() && self.leaps().is_none() {
+        // While it gets faster or slower, it is not as fast as it should be, and that says nothing about the plan.
+        let (wished, since) = self.memory.wished;
+        self.memory.wished = if (now.wish.moving - wished).norm() > SAME {
+            (now.wish.moving, 0.0)
+        } else {
+            (wished, since + dt)
+        };
+        let is_steady = self.memory.wished.1 > SETTLED;
+        self.memory.trim = if self.memory.what.is_none() || self.leaps().is_some() {
+            Vector2::zeros()
+        } else if is_steady {
             let slow = now.wish.moving - (about_z(-goal) * moving).xy();
             let slow = slow.map(|x| x.clamp(-UNUSUAL, UNUSUAL));
             (self.memory.trim + slow * (LEARN * dt)).map(|x| x.clamp(-TRIM, TRIM))
-        } else {
+        } else if since > 0.0 && self.memory.wished.1 <= 0.0 {
             Vector2::zeros()
+        } else {
+            self.memory.trim
         };
 
         self.choose(&now, &center, &moving, &soles, looks, ground);
@@ -465,8 +492,16 @@ impl<
             }
         }
         let off = off.0 / f64::max(off.1, 1.0);
-        let height =
-            |place: &Vector2<f64>| ground.spot(place).map_or(level, |spot| spot.height + off);
+        // How high the ground is there for whoever knows it.
+        let known = level - off;
+        // At an edge, what is below a foot is something between both sides, and that is nowhere. So only places count where one could stand.
+        let height = |place: &Vector2<f64>| {
+            let spot = ground.spot(place);
+            let is_step = |spot: &Spot<f64>| {
+                (spot.height - known).abs() < STEP && ground.safe(place, 0.0).is_some()
+            };
+            spot.filter(is_step).map_or(level, |spot| spot.height + off)
+        };
 
         let mut rest = SVector::<f64, K>::zeros();
         for i in 0..3 {
@@ -524,7 +559,11 @@ impl<
                 let beats = &self.planner.ahead().beats;
                 let lands = (0..H).find(|k| beats[*k].stands[g] > 0.0).unwrap_or(H - 1);
                 let Pair(_, rest) = &outlook[lands];
-                self.memory.goals[g] = Vector2::new(rest[6 + 2 * g], rest[7 + 2 * g]);
+                let goal = Vector2::new(rest[6 + 2 * g], rest[7 + 2 * g]);
+                self.memory.goals[g] = goal;
+                // While a foot swings, it does not change its mind again.
+                let hold = self.memory.holds[g].or_else(|| Self::foothold(&goal, ground, known));
+                self.memory.holds[g] = hold.filter(|_| !stands[g] && pictured.is_none());
             }
         } else {
             self.memory.age = age;
@@ -865,6 +904,34 @@ impl<
         self.memory.began = Some(began);
     }
 
+    /// The closest place to this one where a sole can stand, if it cannot stand at the place itself, such as on the edge of a box. `None` if it can, if nobody knows, or if there is none.
+    ///
+    /// What is much higher or lower than the `level` of the others is no place for a step.
+    fn foothold(
+        goal: &Vector2<f64>,
+        ground: &impl Terrain<f64>,
+        level: f64,
+    ) -> Option<Vector2<f64>> {
+        ground.spot(goal)?;
+        let good = |place: &Vector2<f64>| {
+            ground.safe(place, 0.0).is_some()
+                && ground
+                    .spot(place)
+                    .is_some_and(|spot| (spot.height - level).abs() < STEP)
+        };
+        if good(goal) {
+            return None;
+        }
+        (1..=AWAY)
+            .flat_map(|ring| (0..WAYS).map(move |way| (ring, way)))
+            .map(|(ring, way)| {
+                let angle = core::f64::consts::TAU * f64::from(way) / f64::from(WAYS);
+                goal + about_z(angle).transform_vector(&Vector3::x()).xy()
+                    * (f64::from(ring) * RING)
+            })
+            .find(good)
+    }
+
     /// Tells the planner what should happen from now on.
     fn look_ahead(
         &mut self,
@@ -886,6 +953,8 @@ impl<
         // If it leaps: where to. After that, its soles are there.
         let began = self.memory.began;
         let mut landed = false;
+        // Which soles have landed on the places that they had to look for.
+        let (mut found, mut holds) = ([false; G], self.memory.holds);
         // One more than there are steps, for how it should be at the end.
         for k in 0..=H {
             let want = wants(k as f64 * seconds);
@@ -971,6 +1040,15 @@ impl<
                 };
                 beat.height = floor + lump.height;
                 beat.grounds = [if landed { floor } else { level }; G];
+                for g in 0..G {
+                    if beat.stands[g] > 0.0 {
+                        beat.places[g] = holds[g];
+                        found[g] = true;
+                    } else if found[g] {
+                        // After that, it lifts again.
+                        holds[g] = None;
+                    }
+                }
             }
             (beat.heading, beat.turn) = (heading, upright);
             let ahead = self.planner.ahead_mut();
@@ -1044,6 +1122,7 @@ impl<
             }
             let up = ground
                 .spot(&foot.0.xy())
+                .filter(|_| ground.safe(&foot.0.xy(), 0.0).is_some())
                 .map_or_else(Vector3::z, |spot| spot.up);
             return Step::Stands(up);
         }

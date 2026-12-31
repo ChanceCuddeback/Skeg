@@ -206,7 +206,8 @@ pub fn map() -> Map {
         cell: 0.04,
         // The soles are 26 cm long and 13 cm wide.
         foot: 0.14,
-        rough: 0.02,
+        // Its eyes are 1.7 m above the ground, so they are not as sure about that as those of the G1.
+        rough: 0.03,
         steep: 0.35,
         wander: [0.002, 0.02],
         unsure: 0.05,

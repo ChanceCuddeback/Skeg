@@ -5,6 +5,9 @@ use skeg_body::{Brink, Pose, Terrain, Wish, stride::Want};
 
 /// How far ahead it looks for an edge, in m, and how often, in s.
 const FAR: f64 = 1.0;
+const BEHIND: f64 = 0.3;
+/// It is past an edge if the good ground behind that begins no further ahead than this, in m.
+const PASSED: f64 = 0.08;
 const EACH: f64 = 0.1;
 /// How fast it goes, and how fast close to an edge, in m/s.
 const FAST: f64 = 0.4;
@@ -18,13 +21,32 @@ const QUICK: f64 = 1.0;
 const BACK: f64 = 0.12;
 /// What is lower than that is no edge, in m.
 const LOW: f64 = 0.05;
-/// It stands still for so long before a jump, in s.
+/// It stands still for so long before and after a jump, in s.
 const CALM: f64 = 0.8;
 /// If it cannot begin to jump for so long, it thinks again, in s.
 const PATIENCE: f64 = 3.0;
 /// Its moves for that, by their number in [`MOVES`](crate::g1::MOVES).
 const UP: usize = 4;
 const DOWN: usize = 7;
+
+/// The next edge from there on. A map is never perfect: if the ground goes on at the same height after a bad place, that was no edge, and it looks further.
+fn edge(ground: &impl Terrain<f64>, from: &Vector2<f64>, way: &Vector2<f64>) -> Option<Brink<f64>> {
+    let mut past = 0.0;
+    loop {
+        let brink = Brink::ahead(ground, &(from + way * past), way, FAR + BEHIND - past)?;
+        match brink.next {
+            Some([next, rises]) if rises.abs() < LOW || past + next < BEHIND + PASSED => {
+                past += next;
+            }
+            _ => {
+                return Some(Brink {
+                    ends: past + brink.ends,
+                    ..brink
+                });
+            }
+        }
+    }
+}
 
 /// What a robot has to know about itself to jump over things.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -45,6 +67,8 @@ pub struct Explorer {
     stands: Option<f64>,
     speed: f64,
     looked: Option<f64>,
+    /// When it was done with the last jump.
+    landed: Option<f64>,
 }
 
 impl Explorer {
@@ -56,6 +80,7 @@ impl Explorer {
             stands: None,
             speed: 0.0,
             looked: None,
+            landed: None,
         }
     }
 
@@ -67,6 +92,9 @@ impl Explorer {
         ground: &impl Terrain<f64>,
         leaps: bool,
     ) -> Want {
+        if self.leap.is_some_and(|(.., began)| began && !leaps) {
+            (self.landed, self.speed) = (Some(now), 0.0);
+        }
         self.leap = self
             .leap
             .and_then(|(what, since, began)| match (began, leaps) {
@@ -74,7 +102,9 @@ impl Explorer {
                 (false, false) if now - since > PATIENCE => None,
                 _ => Some((what, since, began || leaps)),
             });
-        if self.leap.is_none() && self.looked.is_none_or(|then| now - then >= EACH) {
+        // After a jump, it finds its balance first.
+        let rests = self.landed.is_some_and(|then| now - then < CALM);
+        if self.leap.is_none() && !rests && self.looked.is_none_or(|then| now - then >= EACH) {
             self.looked = Some(now);
             self.look(now, pose, ground);
         }
@@ -91,7 +121,11 @@ impl Explorer {
     fn look(&mut self, now: f64, pose: &Pose<f64>, ground: &impl Terrain<f64>) {
         let ahead = (pose.turn * Vector3::x()).xy();
         let way = ahead / ahead.norm().max(1e-6);
-        let brink = Brink::ahead(ground, &pose.place.xy(), &way, FAR);
+        // If it stands too close, its middle is above the edge already. So it begins to look from behind itself.
+        let brink = edge(ground, &(pose.place.xy() - way * BEHIND), &way).map(|brink| Brink {
+            ends: brink.ends - BEHIND,
+            ..brink
+        });
         // Once it stands there, it does not go on because it swayed a bit.
         let off = OFF[usize::from(self.stands.is_some())];
         let down =
@@ -99,10 +133,6 @@ impl Explorer {
         let (there, high) = (self.limits.there[down], self.limits.high[down]);
         let speed = match brink {
             None => FAST,
-            Some(Brink {
-                next: Some([_, rises]),
-                ..
-            }) if rises.abs() < LOW => FAST,
             Some(Brink { ends, next }) if ends > NEAR && next.is_some() => FAST,
             Some(Brink { ends, .. }) if (ends - there).abs() > off => {
                 (QUICK * (ends - there)).clamp(-BACK, SLOW)
