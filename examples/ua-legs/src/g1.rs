@@ -661,12 +661,14 @@ fn feet_middle(link: usize) -> Pose<f64> {
 }
 
 /// A jump over some distance, from standing to standing. It believes that the ground is as slippery as `friction` says.
+///
+/// This plan does not know about the battery. With it, the planner ran out of time, and the robot fell with what it had found. With this plan, the robot with a battery jumps, too, but leans over by 8° afterwards.
 pub fn jump(ahead: f64, friction: f64) -> Jump<JOINTS, CORNERS, { 3 * CORNERS }> {
     let start = standing::<f64>();
     let mut goal = start;
     goal.pose.place.x += ahead;
     Jump {
-        robot: robot(),
+        robot: without_battery(&PARTS),
         // Together, that is 5 times its weight.
         feet: feet(friction).map(|foot| Foot {
             strongest: 200.0,
