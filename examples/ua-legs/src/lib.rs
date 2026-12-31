@@ -3,6 +3,7 @@
 pub mod approach;
 pub mod carry;
 pub mod choose;
+pub mod explore;
 pub mod eye;
 pub mod fingers;
 pub mod four_legs;

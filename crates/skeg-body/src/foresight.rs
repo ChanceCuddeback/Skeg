@@ -16,10 +16,12 @@ use crate::Pose;
 /// What works for a humanoid.
 const TASTES: Tastes = Tastes {
     moving: [0.5, 1.0],
+    over: 20.0,
     height: 200.0,
     turn: 4.0,
     turning: 8.0,
     feet: 2.0,
+    places: 50.0,
     lean: 0.1,
     push: 0.05,
     shift: 0.05,
@@ -64,12 +66,52 @@ pub struct Beat<const G: usize> {
     pub shares: [f64; G],
     /// How fast it should go, along the axes of the room, in m/s.
     pub moving: Vector2<f64>,
-    /// Where it should look at the end of the step, in rad.
+    /// Where its center of mass should be, along the axes of the room, if that matters.
+    pub over: Option<Vector2<f64>>,
+    /// How fast it should go up, in m/s.
+    pub rising: f64,
+    /// Which way its soles should point, in rad.
     pub heading: f64,
+    /// How it should be turned. After a somersault, that is not the same as before: the numbers have the other sign. So it has to change smoothly from step to step.
+    pub turn: UnitQuaternion<f64>,
+    /// How much it should turn about its center of mass for each kg, along the axes of the room, in m²/s.
+    pub turning: Vector3<f64>,
     /// How high its center of mass should be, in m, along the axes of the room.
     pub height: f64,
+    /// How high the ground is below each sole, in m.
+    pub grounds: [f64; G],
+    /// Where each sole has to be, if that matters, such as on a box. Otherwise, the planner decides.
+    pub places: [Option<Vector2<f64>>; G],
     /// Whether the planner may make this step shorter or longer, so that feet land earlier or later.
     pub bends: bool,
+}
+
+impl<const G: usize> Beat<G> {
+    /// It rests on all soles, with its center of mass at this height above a floor at 0.
+    pub fn stands(height: f64) -> Self {
+        Self {
+            stands: [1.0; G],
+            shares: [1.0 / G as f64; G],
+            moving: Vector2::zeros(),
+            over: None,
+            rising: 0.0,
+            heading: 0.0,
+            turn: UnitQuaternion::identity(),
+            turning: Vector3::zeros(),
+            height,
+            grounds: [0.0; G],
+            places: [None; G],
+            bends: false,
+        }
+    }
+
+    /// It looks that way, and is upright.
+    #[must_use]
+    pub fn looking(mut self, heading: f64) -> Self {
+        self.heading = heading;
+        self.turn = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), heading);
+        self
+    }
 }
 
 /// How bad it is to be off by 1 for one step. Twice as much counts four times.
@@ -77,6 +119,8 @@ pub struct Beat<const G: usize> {
 pub struct Tastes {
     /// For how fast the center of mass moves over the ground, in m/s, and for how fast it moves up.
     pub moving: [f64; 2],
+    /// For how far its center of mass is from where it should be over the ground, if that matters, in m.
+    pub over: f64,
     /// For its height, in m.
     pub height: f64,
     /// For how it is turned, in rad.
@@ -85,6 +129,8 @@ pub struct Tastes {
     pub turning: f64,
     /// For how far soles are from where they belong, in m.
     pub feet: f64,
+    /// For soles that have to be at some place, also in m.
+    pub places: f64,
     /// For pushes that do not point at the center of mass, as a part of the friction.
     pub lean: f64,
     /// For pushing harder or less than usual, as a part of that.
@@ -112,12 +158,12 @@ pub struct Ahead<const G: usize, const K: usize, const H: usize> {
     pub lump: Lump<G>,
     /// How slippery the ground is.
     pub friction: f64,
-    /// How high the ground is, in m.
-    pub ground: f64,
     /// How long a step is, in s.
     pub seconds: f64,
     /// What should happen when.
     pub beats: [Beat<G>; H],
+    /// And how it should be after the last step.
+    pub end: Beat<G>,
     /// What matters how much.
     pub tastes: Tastes,
     /// The inverse of the inertia for each kg.
@@ -168,7 +214,7 @@ impl<const G: usize, const K: usize, const H: usize> Ahead<G, K, H> {
             let away = Vector3::new(
                 rest[6 + 2 * g] + at[0] * cos - at[1] * sin - pose.place.x,
                 rest[7 + 2 * g] + at[0] * sin + at[1] * cos - pose.place.y,
-                -pose.place.z + self.ground,
+                -pose.place.z + beat.grounds[g],
             );
             // Without any input, it pushes towards the center of mass, so that the robot does not turn. But never so far to the side that the sole would slide.
             let lean = |i: usize| (away[i] / (away[2] * side) + u[i]).tanh() * side * up;
@@ -199,35 +245,48 @@ impl<const G: usize, const K: usize, const H: usize> Ahead<G, K, H> {
         let square = |x: T| x.squared();
         let speed = square(rest[0] - beat.moving.x) + square(rest[1] - beat.moving.y);
         let height = square(pose.place.z - beat.height);
+        let away = beat.over.map_or_else(T::zero, |over| {
+            square(pose.place.x - over.x) + square(pose.place.y - over.y)
+        });
         // The cosine of half the angle. It is -1 after a full turn, which should not look like none. So it needs a start above 0.
-        let (sin, cos) = (beat.heading / 2.0).sin_cos();
-        let turn = &pose.turn.coords;
-        let alike = turn.w * cos + turn.z * sin;
-        let spins = (3..6).fold(T::zero(), |sum, i| sum + square(rest[i]));
+        let turns = pose.turn.coords.iter().zip(beat.turn.coords.iter());
+        let alike = turns.fold(T::zero(), |sum, (own, wanted)| sum + *own * *wanted);
+        let spins = (0..3).fold(T::zero(), |sum, i| {
+            sum + square(rest[3 + i] - beat.turning[i])
+        });
         // Its feet stay near the places below its hips. While one is on the ground, that moves over it, so on average, this is right.
         let (sin, cos) = beat.heading.sin_cos();
-        let mut feet = T::zero();
+        let (mut feet, mut missed) = (T::zero(), T::zero());
         for (g, home) in self.lump.homes.iter().enumerate() {
             let there = [home.x * cos - home.y * sin, home.x * sin + home.y * cos];
             for i in 0..2 {
-                feet += square(rest[6 + 2 * g + i] - pose.place[i] - there[i]);
+                let sole = rest[6 + 2 * g + i];
+                if let Some(place) = beat.places[g] {
+                    missed += square(sole - place[i]);
+                } else {
+                    feet += square(sole - pose.place[i] - there[i]);
+                }
             }
         }
         let Tastes {
             moving,
+            over,
             height: high,
             turn,
             turning,
             feet: far,
+            places,
             ..
         } = self.tastes;
         (speed * moving[0]
-            + square(rest[2]) * moving[1]
+            + square(rest[2] - beat.rising) * moving[1]
             + height * high
+            + away * over
             // For small angles, this is the square of the angle.
             + (T::one() - alike) * (8.0 * turn)
             + spins * turning
-            + feet * far)
+            + feet * far
+            + missed * places)
             * end
     }
 }
@@ -331,7 +390,7 @@ impl<const G: usize, const K: usize, const H: usize, const D: usize, const M: us
     }
 
     fn final_cost<T: Number<f64>>(&self, state: &Pair<Pose<T>, 6, SVector<T, K>, K>) -> T {
-        self.off(&self.beats[H - 1], state, self.tastes.end)
+        self.off(&self.end, state, self.tastes.end)
     }
 
     fn allowed(&self) -> impl Set<f64, M> {
@@ -374,20 +433,13 @@ impl<const G: usize, const K: usize, const D: usize, const M: usize, const H: us
         let lazy = (lump.inertia / lump.mass)
             .try_inverse()
             .expect("a robot that is hard to turn");
-        let beat = Beat {
-            stands: [1.0; G],
-            shares: [1.0 / G as f64; G],
-            moving: Vector2::zeros(),
-            heading: 0.0,
-            height: lump.height,
-            bends: false,
-        };
+        let beat = Beat::stands(lump.height);
         let ahead = Ahead {
             lump,
             friction: 0.4,
-            ground: 0.0,
             seconds,
             beats: [beat; H],
+            end: beat,
             tastes: TASTES,
             lazy,
         };
@@ -395,6 +447,11 @@ impl<const G: usize, const K: usize, const D: usize, const M: usize, const H: us
             planner: Ilqr::new(ahead, seconds).with_iterations(rounds),
             last: None,
         }
+    }
+
+    /// From now on, it thinks about each plan for so many rounds.
+    pub const fn think(&mut self, rounds: u32) {
+        self.planner.set_iterations(rounds);
     }
 
     /// What it plans with, to change what should happen.

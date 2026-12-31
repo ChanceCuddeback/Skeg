@@ -16,7 +16,7 @@
 //! - `plans`: it plans three steps ahead instead of one.
 //! - `exact`, `nearest`, `sparse`, `grid`, `route`, `tree`: that [`Planner`](skeg_body::steps::Planner) chooses where to step, so that no foot lands on an edge.
 //! - `motors`: it knows how strong its motors are at each speed, and does not ask them for more, see [`WholeBody::with_motors`].
-//! - `ahead`: another controller, which looks 0.8 s ahead with the momentum of the whole robot, see [`Stride`](skeg_body::stride::Stride). With `jogs`, it goes for an outing in which it walks and jogs.
+//! - `ahead`: another controller, which looks 0.8 s ahead with the momentum of the whole robot, see [`Stride`](skeg_body::stride::Stride). With `jogs`, it goes for an outing in which it walks and jogs. With `jumps`, `turns`, `climbs`, `hops-back`, `hops-up` or `drops`, it stands and leaps once: ahead, with a quarter turn, onto what is in front of it, back, as high as it can, or down from where it is.
 //! - `plan:NAME`: for `go2-leap`, which of the plans in `tests/reference/go2_jump.txt` a Go2 follows.
 
 use std::{
@@ -37,6 +37,7 @@ use skeg_body::{
 use ua_legs::{
     carry::{self, Carrier},
     choose::Chooser,
+    explore::Explorer,
     eye::{Eye, Map},
     fingers::{self, FINGERS, Picker},
     four_legs, g1, go2,
@@ -77,7 +78,12 @@ struct Machine<const N: usize, const F: usize> {
     eyes: [Eye<f64>; 2],
     /// Its shape, so that it does not take itself for ground.
     shape: Vec<Limb<f64>>,
+    /// Whether a foot that comes down has only landed if the ground has stopped it. Legs that swing hard feel like that to the motors, too. For robots that leap.
+    is_wary: bool,
 }
+
+/// A foot that is faster than this has not landed, in m/s.
+const STOPPED: f32 = 0.6;
 
 impl<const N: usize, const F: usize> Machine<N, F> {
     fn describe(&self) {
@@ -182,6 +188,7 @@ impl<const N: usize, const F: usize> Machine<N, F> {
         let mut last = None;
         let mut planned = [true; F];
         let mut last_effort = None;
+        let mut last_state: Option<State<f32, N>> = None;
         for line in stdin().lock().lines() {
             let line = line?;
             let is_other = ground
@@ -228,8 +235,18 @@ impl<const N: usize, const F: usize> Machine<N, F> {
             if switches.iter().any(|x| x.is_nan()) {
                 felt.standing = core::array::from_fn(|f| touched.standing[f]);
             }
+            if let Some(before) = last_state.filter(|_| self.is_wary) {
+                let mut now = before;
+                (now.positions, now.speeds.joints) = (felt.joints.positions, felt.joints.speeds);
+                felt.standing = core::array::from_fn(|f| {
+                    let foot = &self.feet[f];
+                    let (_, speed) = robot.moving_point(&now, foot.link, &foot.at.cast());
+                    felt.standing[f] && (planned[f] || speed.norm() < STOPPED)
+                });
+            }
             let touching = felt.standing;
             let state = sense.step(&felt, time).context("it feels nonsense")?;
+            last_state = Some(state);
             let pushes = touched.pushes.map(|push| state.pose.turn * push);
             ground.grips = pushes[F..].to_vec();
             let pushes = core::array::from_fn(|f| pushes[f]);
@@ -318,6 +335,10 @@ impl<T: Terrain<f32>> Terrain<f64> for Finer<'_, T> {
             height: spot.height.into(),
             up: spot.up.cast(),
         })
+    }
+
+    fn safe(&self, place: &Vector2<f64>, within: f64) -> Option<Vector2<f64>> {
+        Some(self.0.safe(&place.cast(), within as f32)?.cast())
     }
 }
 
@@ -439,6 +460,7 @@ fn main() -> anyhow::Result<()> {
             motors: g1::motors(),
             eyes: g1::eyes(),
             shape,
+            is_wary: has("ahead"),
         };
         let (mut control, limbs) = (g1::control::<f32>(friction), g1::limbs());
         if has("motors") {
@@ -557,8 +579,15 @@ fn main() -> anyhow::Result<()> {
             let whole = g1::robot();
             let mut strides = Box::new(g1::strides(&whole, friction));
             let control = g1::strider(&control);
-            let turning = RefCell::new(Vector3::zeros());
+            let turning = RefCell::new((Vector3::zeros(), None));
             let goes_out = has("jogs");
+            let leaps = ["jumps", "turns", "climbs", "hops-back", "hops-up", "drops"]
+                .iter()
+                .position(|x| has(x));
+            let leaps = leaps.map(|number| number + 2);
+            let mut has_leapt = false;
+            let mut explorer = has("explores").then(Explorer::default);
+            let mut is_leaping = false;
             return robot.run(
                 g1::sense(),
                 g1::touch(),
@@ -572,9 +601,17 @@ fn main() -> anyhow::Result<()> {
                             turning: 0.0,
                         },
                     };
+                    let explores = explorer.as_mut().filter(|_| now > 1.0).map(|explorer| {
+                        let time = f64::from(now);
+                        explorer.wants(time, &seen.state.pose, &Finer(ground), is_leaping)
+                    });
                     let wants = |later: f64| {
                         let then = f64::from(now) + later;
-                        if goes_out {
+                        if let Some(explores) = explores {
+                            explores
+                        } else if let Some(what) = leaps {
+                            g1::once(what, then, has_leapt)
+                        } else if goes_out {
                             g1::outing(then)
                         } else {
                             Want {
@@ -585,13 +622,16 @@ fn main() -> anyhow::Result<()> {
                     };
                     let time = Elapsed::seconds(f64::from(time.since_last));
                     let go = strides.step(&seen, wants, &Finer(ground), time)?;
+                    has_leapt |= go.leaps.is_some();
+                    is_leaping = go.leaps.is_some();
                     let (aim, turns) = go.cast();
-                    *turning.borrow_mut() = turns;
+                    *turning.borrow_mut() = (turns, go.leaps);
                     Some(aim)
                 },
                 |_, state, aim, friction| {
                     let control = believing(&control, friction);
-                    g1::effort_ahead(&control, &limbs, state, aim, &turning.borrow())
+                    let (turning, leaps) = &*turning.borrow();
+                    g1::effort_ahead(&control, &limbs, state, aim, turning, *leaps)
                 },
             );
         }
@@ -626,6 +666,7 @@ fn main() -> anyhow::Result<()> {
             motors: go2::motors(),
             eyes: go2::eyes(),
             shape: go2::shape().to_vec(),
+            is_wary: false,
         };
         let mut control = go2::control::<f32>(friction);
         if has("motors") {
@@ -682,6 +723,7 @@ fn main() -> anyhow::Result<()> {
         motors: four_legs::motors(),
         eyes: four_legs::eyes(),
         shape: four_legs::shape().to_vec(),
+        is_wary: false,
     };
     let mut control = four_legs::control::<f32>(friction);
     if has("motors") {

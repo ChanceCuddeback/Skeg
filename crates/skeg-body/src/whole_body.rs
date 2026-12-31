@@ -144,6 +144,8 @@ pub struct WholeBody<
     low: SVector<S, N>,
     high: SVector<S, N>,
     weights: Weights<S>,
+    /// The weight of each joint.
+    each: SVector<S, N>,
     /// Along which axes the center of mass counts instead of the base.
     of_center: [bool; 3],
     /// What pushes the robot besides the ground.
@@ -196,6 +198,7 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
                 joints: real(0.01),
                 feet: real(10.0),
             },
+            each: SVector::repeat(real(0.01)),
             of_center: [false; 3],
             others: Whole::zeros(),
         }
@@ -222,6 +225,24 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
             "a weight must be finite and above 0"
         );
         self.weights = weights;
+        self.each = SVector::repeat(joints);
+        self
+    }
+
+    /// Another weight for each joint, instead of the same one for all. So arms can stay where they are while legs do what a jump needs. Call it after [`with_weights`](Self::with_weights).
+    ///
+    /// # Panics
+    ///
+    /// If one is not finite and above 0.
+    #[must_use]
+    pub fn with_joints(mut self, weights: SVector<S, N>) -> Self {
+        assert!(
+            weights
+                .iter()
+                .all(|x| FloatCore::is_finite(*x) && *x > S::zero()),
+            "a weight must be finite and above 0"
+        );
+        self.each = weights;
         self
     }
 
@@ -351,7 +372,13 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
         let mut problem = Squares {
             effect: SMatrix::<S, J, U>::zeros(),
             demand: SVector::zeros(),
-            pull: SVector::repeat(self.weights.joints),
+            pull: SVector::from_fn(|i, _| {
+                if i < N {
+                    self.each[i]
+                } else {
+                    self.weights.joints
+                }
+            }),
             preferred: SVector::from_fn(|i, _| if i < N { wanted.joints[i] } else { S::zero() }),
             limited: SMatrix::<S, U, D>::zeros(),
             low: SVector::repeat(-<S as FloatCore>::infinity()),

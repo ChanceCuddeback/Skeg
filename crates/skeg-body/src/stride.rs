@@ -1,4 +1,4 @@
-//! Goes from one kind of move to the next, such as from standing to walking to running, and looks ahead across the change.
+//! Goes from one kind of move to the next, such as from standing to walking to jumping, and looks ahead across the change.
 
 use skeg::{
     Elapsed,
@@ -8,8 +8,9 @@ use skeg::{
 };
 
 use crate::{
-    Aim, Floating, Foot, Pose, Pull, Seen, State, Step, Terrain, Whole, Wish,
+    Aim, Floating, Foot, Leap, Pose, Pull, Seen, State, Step, Terrain, Whole, Wish,
     foresight::{Beat, Foresight, Lump, Outlook},
+    leap::Touch,
     walk::{heading, swing},
 };
 
@@ -30,11 +31,17 @@ const TIDY: f64 = 0.05;
 const SLOW: f64 = 0.15;
 /// A foot in the air never speeds up more than this, in m/s².
 const HASTY: f64 = 60.0;
+/// The same for a leap, where all feet are in the air at the same time and do not push the robot around.
+const QUICK: f64 = 200.0;
+/// So long after it lands, the shock is over, in s.
+const SHOCK: f64 = 0.03;
 /// How quickly it learns that it is always too fast or too slow, in 1/s, and the most that it corrects that by, in m/s. The model of the plan is never quite right.
 const LEARN: f64 = 1.0;
 const TRIM: f64 = 0.3;
 /// An error of the speed that is larger than this counts only like this, in m/s. It is from a start or a shove.
 const UNUSUAL: f64 = 0.1;
+/// How many rounds it thinks about each plan while it goes, and while it leaps. Everything changes so fast then that one is not enough.
+const ROUNDS: [u32; 2] = [1, 5];
 /// It shifts its weight for so long before it lifts the first foot, in s.
 const LEANS: f64 = 0.12;
 
@@ -87,6 +94,106 @@ impl<const G: usize> Rhythm<G> {
     }
 }
 
+/// One kind of move.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Move<const G: usize> {
+    /// It goes on and on, such as a walk.
+    Goes(Rhythm<G>),
+    /// It happens once, and again if somebody still wants it when the robot stands. It begins as soon as the robot stands still.
+    Leaps(Leap),
+}
+
+impl<const G: usize> Move<G> {
+    /// All of it, in s.
+    fn seconds(&self) -> f64 {
+        match self {
+            Self::Goes(rhythm) => rhythm.seconds,
+            Self::Leaps(leap) => leap.seconds(),
+        }
+    }
+
+    /// Whether a sole should be on the ground.
+    fn stands(&self, sole: usize, phase: f64) -> bool {
+        match self {
+            Self::Goes(rhythm) => rhythm.stands(sole, phase),
+            Self::Leaps(leap) => {
+                let ([off, on], time) = (leap.air(), phase * leap.seconds());
+                time < off || time >= on
+            }
+        }
+    }
+
+    /// For how long a sole has been in the air, and how long it will be in all, in s.
+    fn flown(&self, sole: usize, phase: f64) -> [f64; 2] {
+        match self {
+            Self::Goes(rhythm) => [
+                (rhythm.since(sole, phase) - rhythm.stays) * rhythm.seconds,
+                (1.0 - rhythm.stays) * rhythm.seconds,
+            ],
+            Self::Leaps(leap) => [phase * leap.seconds() - leap.air()[0], leap.flies],
+        }
+    }
+
+    /// How hard the ground pushes while there is any, as a part of the weight.
+    fn push(&self) -> f64 {
+        match self {
+            Self::Goes(rhythm) => 1.0 / rhythm.grounded(),
+            Self::Leaps(_) => 1.0,
+        }
+    }
+
+    /// The time goes on. A leap ends.
+    fn later(&self, phase: f64, seconds: f64) -> Option<f64> {
+        let next = phase + seconds / self.seconds();
+        match self {
+            Self::Goes(_) => Some(fraction(next)),
+            Self::Leaps(_) => (next < 1.0).then_some(next),
+        }
+    }
+
+    /// Whether the robot can go over from this to another one now.
+    fn fits(&self, other: &Self, phase: f64) -> bool {
+        match (self, other) {
+            (Self::Goes(own), Self::Goes(other)) => own.fits(other, phase),
+            _ => false,
+        }
+    }
+}
+
+/// What a robot should be like at one moment of a leap.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pictured {
+    /// How high its center of mass is, how fast it rises, and how hard all of the ground pushes, as a part of the weight.
+    height: f64,
+    rising: f64,
+    push: f64,
+    /// Over the ground, in the room.
+    over: Vector2<f64>,
+    moving: Vector2<f64>,
+    heading: f64,
+    turn: UnitQuaternion<f64>,
+    /// About its own axes, in rad/s.
+    spins: Vector3<f64>,
+}
+
+/// Where a leap began, and where it goes.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+struct Began<const G: usize> {
+    /// Where its center of mass is above usually, how high the ground is there and where it lands, and which way it looks.
+    middle: Vector2<f64>,
+    /// And where it really is.
+    center: Vector2<f64>,
+    level: f64,
+    lands: f64,
+    /// How far it goes over the ground, in the axes of the room.
+    way: Vector2<f64>,
+    heading: f64,
+    /// When it felt the ground again, and what it was like shortly after that.
+    touched: Option<(f64, Touch)>,
+    /// Where its center of mass was then, how fast it went over the ground, and where it has to be to stand on its feet.
+    comes: [Vector2<f64>; 3],
+}
+
 /// What somebody wants the robot to do at some time.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Want {
@@ -118,6 +225,10 @@ struct Memory<const G: usize> {
     age: Option<f64>,
     /// Where the plan wants each sole to land.
     goals: [Vector2<f64>; G],
+    /// How high the ground is below it.
+    level: f64,
+    /// The last leap.
+    began: Option<Began<G>>,
 }
 
 /// What to do now. From [`Stride::step`].
@@ -127,8 +238,10 @@ pub struct Go<const N: usize, const F: usize> {
     pub aim: Aim<f64, N, F>,
     /// How the ground should turn the whole robot about its center of mass, along the axes of the room, in N m.
     pub turning: Vector3<f64>,
-    /// Which soles should be on the ground, as a part of the feet.
+    /// Whether no foot should be on the ground.
     pub flies: bool,
+    /// If it is in the middle of a leap: how much it counts now that it turns as planned, from [`Leap::calm`].
+    pub leaps: Option<f64>,
 }
 
 impl<const N: usize, const F: usize> Go<N, F> {
@@ -182,7 +295,7 @@ pub struct Stride<
     feet: [Foot<f64>; F],
     /// Which sole each point belongs to.
     groups: [usize; F],
-    moves: [Rhythm<G>; W],
+    moves: [Move<G>; W],
     /// How hard the ground pushes in each of them while there is any, as a part of the weight.
     pushes: [f64; W],
     /// How it stands.
@@ -209,22 +322,27 @@ impl<
 > Stride<N, F, G, K, D, M, H, W>
 {
     /// `standing` is how it stands at rest: upright, and with all feet on the ground. `ahead` is how far it looks, in s.
+    /// The first move has to be one that goes on and on. The robot also uses it to catch itself.
     ///
     /// # Panics
     ///
-    /// If a sole has no points, or if the robot is not one that can stand.
+    /// If the first move is a leap, if a sole has no points, or if the robot is not one that can stand.
     #[must_use]
     pub fn new(
         robot: Floating<f64, N>,
         feet: [Foot<f64>; F],
         groups: [usize; F],
-        moves: [Rhythm<G>; W],
+        moves: [Move<G>; W],
         standing: &State<f64, N>,
         ahead: f64,
     ) -> Self {
         assert!(
             (0..G).all(|g| groups.contains(&g)) && groups.iter().all(|g| *g < G),
             "each sole needs some points"
+        );
+        assert!(
+            matches!(moves.first(), Some(Move::Goes(_))),
+            "it needs a way to walk"
         );
         let back = about_z(-heading(&standing.pose));
         let center = robot.center_of_mass(standing);
@@ -245,7 +363,7 @@ impl<
             feet,
             groups,
             moves,
-            pushes: moves.map(|x| 1.0 / x.grounded()),
+            pushes: moves.map(|x| x.push()),
             joints: standing.positions,
             corners,
             stiffness: 100.0,
@@ -262,6 +380,8 @@ impl<
                 trim: Vector2::zeros(),
                 age: None,
                 goals: [Vector2::zeros(); G],
+                level: 0.0,
+                began: None,
             },
         }
     }
@@ -303,8 +423,12 @@ impl<
         let mut goal = self.memory.heading.unwrap_or(looks) + now.wish.turning * dt;
         // If something turned it a lot, that is where it looks now.
         goal = looks + turned_by(goal - looks).clamp(-0.4, 0.4);
+        if let Some((leap, _)) = self.leaps() {
+            // Somersaults and turns in the air are what it wants.
+            goal = self.pictured(&leap, self.memory.phase).heading;
+        }
         self.memory.heading = Some(goal);
-        self.memory.trim = if self.memory.what.is_some() {
+        self.memory.trim = if self.memory.what.is_some() && self.leaps().is_none() {
             let slow = now.wish.moving - (about_z(-goal) * moving).xy();
             let slow = slow.map(|x| x.clamp(-UNUSUAL, UNUSUAL));
             (self.memory.trim + slow * (LEARN * dt)).map(|x| x.clamp(-TRIM, TRIM))
@@ -312,10 +436,14 @@ impl<
             Vector2::zeros()
         };
 
-        self.choose(&now, &center, &moving, &soles, looks);
+        self.choose(&now, &center, &moving, &soles, looks, ground);
         let speeds = middles(&self.groups, &feet.map(|(_, speed)| speed));
         self.go_on(&touching, &speeds, dt);
+        self.touch(&touching, &soles, &center, &moving);
         let stands: [bool; G] = core::array::from_fn(|g| self.stands(g));
+        let pictured = self
+            .leaps()
+            .map(|(leap, _)| (leap, self.pictured(&leap, self.memory.phase)));
 
         // How high the ground is below the feet that stand.
         let mut level = (0.0, 0.0);
@@ -325,8 +453,9 @@ impl<
         let level = if level.1 > 0.0 {
             level.0 / level.1
         } else {
-            self.planner.ahead().ground
+            self.memory.level
         };
+        self.memory.level = level;
 
         // Whoever knows the ground may be off as a whole. The feet that stand know better.
         let mut off = (0.0, 0.0);
@@ -356,11 +485,11 @@ impl<
         let bent = inertia.try_inverse()? * (state.pose.turn.inverse() * bent);
         // The planner needs a turn whose first number is not below 0, seen from where it should look.
         let own = state.pose.turn * UnitQuaternion::from_scaled_axis(bent);
-        let own = if (about_z(goal).inverse() * own).w < 0.0 {
-            UnitQuaternion::new_unchecked(-own.into_inner())
-        } else {
-            own
-        };
+        let upright = self.leaps().map_or_else(
+            || about_z(goal),
+            |(leap, _)| self.pictured(&leap, self.memory.phase).turn,
+        );
+        let own = near(own, &upright);
         let from: Outlook<K> = Pair(
             Pose {
                 place: center,
@@ -377,7 +506,15 @@ impl<
         if age.is_none_or(|age| age >= self.fresh) {
             let missing =
                 core::array::from_fn(|g| stands[g] && !touching[g] && !self.memory.stood[g]);
-            self.look_ahead(&wants, &missing, (level, &height), &center, goal, inertia);
+            self.look_ahead(
+                &wants,
+                &missing,
+                (level, &height),
+                &center,
+                (goal, upright),
+                inertia,
+            );
+            self.planner.think(ROUNDS[usize::from(pictured.is_some())]);
             self.planner
                 .step(&from, Elapsed::seconds(age.unwrap_or(0.0)))?;
             self.memory.age = Some(0.0);
@@ -403,7 +540,8 @@ impl<
             1.0
         };
         let count = stands.iter().filter(|x| **x).count();
-        let share = self.push() / count.max(1) as f64;
+        let push = pictured.map_or_else(|| self.push(), |(_, pictured)| pictured.push);
+        let share = push / count.max(1) as f64;
         let beat = Beat {
             stands: stands.map(|x| if x { 1.0 } else { 0.0 }),
             shares: stands.map(|x| if x { share } else { 0.0 }),
@@ -411,16 +549,23 @@ impl<
         };
         let pushes = self.planner.ahead().pushes(&beat, &from, input.as_slice());
 
-        let steps =
-            core::array::from_fn(|f| self.foot(f, &feet[f], &stands, height, looks, ground));
+        let steps = core::array::from_fn(|f| {
+            pictured.filter(|_| !stands[self.groups[f]]).map_or_else(
+                || self.foot(f, &feet[f], &stands, height, looks, ground),
+                |(leap, pictured)| self.tucked(f, &feet[f], &leap, &pictured, (&center, &moving)),
+            )
+        });
         let speeds = &state.speeds;
         let (spring, damper) = (self.stiffness, 2.0 * ComplexField::sqrt(self.stiffness));
         let upright = Pose {
             place: state.pose.place,
-            turn: about_z(goal),
+            turn: upright,
         };
         let off = skeg::manifold::Manifold::minus(&upright, &state.pose);
-        let wanted = state.pose.turn.inverse() * (Vector3::z() * now.wish.turning);
+        let wanted = pictured.map_or_else(
+            || state.pose.turn.inverse() * (Vector3::z() * now.wish.turning),
+            |(_, pictured)| pictured.spins,
+        );
         let aim = Aim {
             accelerations: Whole {
                 moving: pushes.moving,
@@ -439,6 +584,9 @@ impl<
             aim,
             turning: pushes.turning * mass,
             flies: count == 0,
+            leaps: self.leaps().map(|(leap, _)| {
+                leap.calm[usize::from(self.memory.phase * leap.seconds() >= leap.air()[1])]
+            }),
         })
     }
 
@@ -447,10 +595,100 @@ impl<
         self.memory.lost[sole] >= LOST[usize::from(self.memory.stood[sole])]
     }
 
-    fn rhythm(&self) -> Rhythm<G> {
+    fn does_now(&self) -> Move<G> {
         self.memory
             .what
-            .map_or(Rhythm::STANDS, |what| self.moves[what])
+            .map_or(Move::Goes(Rhythm::STANDS), |what| self.moves[what])
+    }
+
+    /// The leap that it does now.
+    fn leaps(&self) -> Option<(Leap, Began<G>)> {
+        match self.does_now() {
+            Move::Leaps(leap) => Some((leap, self.memory.began?)),
+            Move::Goes(_) => None,
+        }
+    }
+
+    /// The first move that goes on and on, if somebody wants a leap.
+    fn walk(&self, what: usize) -> usize {
+        match self.moves[what] {
+            Move::Goes(_) => what,
+            Move::Leaps(_) => 0,
+        }
+    }
+
+    /// Where a leap goes if it begins now. `None` as long as it does not know the ground there, or if that is no place for its feet.
+    fn begin(
+        leap: &Leap,
+        soles: &[Vector3<f64>; G],
+        center: Vector2<f64>,
+        heading: f64,
+        ground: &impl Terrain<f64>,
+    ) -> Option<Began<G>> {
+        let middle = soles.iter().sum::<Vector3<f64>>() / G as f64;
+        let to = middle.xy() + (about_z(heading) * leap.over.push(0.0)).xy();
+        let spot = |place: &Vector2<f64>| Some(ground.spot(place)?.height);
+        // Its feet know how high the ground is here, and its eyes how much higher it is there.
+        let off: Vector2<f64> = soles
+            .iter()
+            .filter_map(|sole| Some(sole.z - spot(&sole.xy())?))
+            .fold(Vector2::zeros(), |sum, off| sum + Vector2::new(off, 1.0));
+        let (to, lands) = if off.y > 0.0 {
+            let to = ground.safe(&to, leap.within)?;
+            (to, spot(&to)? + off.x / off.y)
+        } else {
+            // Whoever sees nothing believes that it goes on like below the feet.
+            (to, middle.z)
+        };
+        Some(Began {
+            middle: middle.xy(),
+            center,
+            level: middle.z,
+            lands,
+            way: to - middle.xy(),
+            heading,
+            touched: None,
+            comes: [Vector2::zeros(); 3],
+        })
+    }
+
+    /// What it should be like at some time of a leap.
+    fn pictured(&self, leap: &Leap, phase: f64) -> Pictured {
+        let lump = &self.planner.ahead().lump;
+        let began = self.memory.began.unwrap_or_default();
+        Self::picture(leap, &began, phase, lump.gravity, lump.height)
+    }
+
+    fn picture(leap: &Leap, began: &Began<G>, phase: f64, gravity: f64, height: f64) -> Pictured {
+        let (time, up) = (phase * leap.seconds(), began.lands - began.level);
+        let mut path = leap.path(time, up, gravity);
+        if let Some((_, touch)) = began.touched {
+            (path.above, path.rising, path.speeding) = leap.rests(time, up, &touch);
+        }
+        let way = began.way;
+        let (mut over, mut moving) = (began.center + way * path.part, way * path.pace);
+        if let Some((_, touch)) = began.touched {
+            let [from, speed, to] = began.comes;
+            for i in 0..2 {
+                (over[i], moving[i], _) = leap.slows(
+                    time - touch.time,
+                    touch.time,
+                    to[i] - from[i],
+                    speed[i],
+                    to[i],
+                );
+            }
+        }
+        Pictured {
+            height: began.level + height + path.above,
+            rising: path.rising,
+            push: f64::max(1.0 + path.speeding / gravity, 0.1),
+            over,
+            moving,
+            heading: began.heading + leap.turns.z * path.part,
+            turn: about_z(began.heading) * UnitQuaternion::from_scaled_axis(leap.turns * path.part),
+            spins: leap.turns * path.pace,
+        }
     }
 
     fn push(&self) -> f64 {
@@ -458,7 +696,7 @@ impl<
     }
 
     fn stands(&self, sole: usize) -> bool {
-        self.memory.early[sole] || self.rhythm().stands(sole, self.memory.phase)
+        self.memory.early[sole] || self.does_now().stands(sole, self.memory.phase)
     }
 
     /// Starts to move, goes over to another move, or stops.
@@ -469,28 +707,47 @@ impl<
         moving: &Vector3<f64>,
         soles: &[Vector3<f64>; G],
         looks: f64,
+        ground: &impl Terrain<f64>,
     ) {
+        if self.leaps().is_some() {
+            return;
+        }
         let ahead = self.planner.ahead();
         let lump = ahead.lump;
         let middle = soles.iter().sum::<Vector3<f64>>() / G as f64;
         // Where it would come to rest. (The capture point.)
         let rate = ComplexField::sqrt(lump.gravity / lump.height);
         let rest = about_z(-looks) * (center + moving / rate - middle);
-        let is_still = now.wish.moving.norm() < 1e-3 && now.wish.turning.abs() < 1e-3;
+        // Before a leap, it stops.
+        let leap = match self.moves[now.what] {
+            Move::Leaps(leap) => Some(leap),
+            Move::Goes(_) => None,
+        };
+        let is_still =
+            leap.is_some() || now.wish.moving.norm() < 1e-3 && now.wish.turning.abs() < 1e-3;
         let Some(what) = self.memory.what else {
             let is_calm = rest.x.abs() < lump.sole[0].max(0.03) && rest.y.abs() < 0.05;
             if is_still && is_calm {
+                if let Some(leap) = leap.filter(|_| moving.norm() < SLOW)
+                    && let Some(began) = Self::begin(&leap, soles, center.xy(), looks, ground)
+                {
+                    self.memory.began = Some(began);
+                    (self.memory.what, self.memory.phase) = (Some(now.what), 0.0);
+                }
                 return;
             }
+            let walk = self.walk(now.what);
+            let Move::Goes(rhythm) = self.moves[walk] else {
+                return;
+            };
             // The first foot to lift is the one that carries less.
-            let rhythm = self.moves[now.what];
             let lifts = (0..G)
                 .max_by(|a, b| {
                     let far = |g: usize| (soles[g] - center - moving / rate).xy().norm();
                     far(*a).total_cmp(&far(*b))
                 })
                 .unwrap_or(0);
-            self.memory.what = Some(now.what);
+            self.memory.what = Some(walk);
             // All feet stay on the ground until then, even if others would be in the air at that time of the move.
             self.memory.early = [true; G];
             self.memory.phase = fraction(
@@ -514,41 +771,98 @@ impl<
         {
             self.memory.what = None;
             self.memory.early = [false; G];
-        } else if self.moves[what].fits(&self.moves[now.what], self.memory.phase) {
-            self.memory.what = Some(now.what);
+        } else if self.moves[what].fits(&self.moves[self.walk(now.what)], self.memory.phase) {
+            self.memory.what = Some(self.walk(now.what));
         }
     }
 
     /// The time goes on.
     fn go_on(&mut self, touching: &[bool; G], speeds: &[Vector3<f64>; G], dt: f64) {
-        let rhythm = self.rhythm();
-        let next = fraction(self.memory.phase + dt * self.memory.rate / rhythm.seconds);
-        // Somebody has to stand. If a foot is late, the others wait for it, but only if there is always one on the ground.
-        let stays_down = rhythm.stays * G as f64 >= 1.0;
-        let waits = stays_down
-            && (0..G).any(|g| self.memory.lost[g] > 0.0 && !self.memory.stood[g])
-            && (0..G).any(|g| touching[g] && self.stands(g) && !rhythm.stands(g, next));
+        let does = self.does_now();
+        let next = does.later(self.memory.phase, dt * self.memory.rate);
+        let is_late = |g: usize| self.memory.lost[g] > 0.0 && !self.memory.stood[g];
+        // Somebody has to stand. If a foot is late, the others wait for it, but only if there is always one on the ground. A leap waits for the ground itself.
+        let waits = match does {
+            Move::Goes(rhythm) => {
+                let phase = next.unwrap_or(0.0);
+                rhythm.stays * G as f64 >= 1.0
+                    && (0..G).any(is_late)
+                    && (0..G).any(|g| touching[g] && self.stands(g) && !rhythm.stands(g, phase))
+            }
+            Move::Leaps(_) => (0..G).all(is_late),
+        };
         if self.memory.what.is_some() && !waits {
-            self.memory.phase = next;
+            if let Some(next) = next {
+                self.memory.phase = next;
+            } else {
+                // The leap is over.
+                (self.memory.what, self.memory.phase) = (None, 0.0);
+                self.memory.early = [false; G];
+            }
         }
+        let does = self.does_now();
         for g in 0..G {
-            let planned = rhythm.stands(g, self.memory.phase);
+            let planned = does.stands(g, self.memory.phase);
             if planned {
                 self.memory.early[g] = false;
             } else {
-                let part =
-                    (rhythm.since(g, self.memory.phase) - rhythm.stays) / (1.0 - rhythm.stays);
+                let [since, all] = does.flown(g, self.memory.phase);
+                let part = since / all;
                 if touching[g] && speeds[g].norm() < STOPPED && part > 1.0 - EARLY {
                     self.memory.early[g] = true;
                 }
             }
             self.memory.stood[g] = self.stands(g) && (touching[g] || self.memory.stood[g]);
-            self.memory.lost[g] = if touching[g] || !self.stands(g) {
+            // While it gathers for a leap, its feet are light for a moment, but they are still there.
+            let gathers = matches!(does, Move::Leaps(leap) if self.memory.phase * leap.seconds() < leap.air()[0]);
+            self.memory.lost[g] = if touching[g] || !self.stands(g) || gathers {
                 0.0
             } else {
                 self.memory.lost[g] + dt
             };
         }
+        // Whoever lands early in a leap has to push at once, so the time jumps there.
+        if let Move::Leaps(leap) = does
+            && self.memory.early.contains(&true)
+        {
+            self.memory.phase = leap.air()[1] / leap.seconds();
+            self.memory.early = [false; G];
+        }
+    }
+
+    /// When it lands, the ground stops a part of its body at once. So it comes to rest from there, and not from where the sketch would be. Whoever sticks to that would push less because it falls less.
+    fn touch(
+        &mut self,
+        touching: &[bool; G],
+        soles: &[Vector3<f64>; G],
+        center: &Vector3<f64>,
+        moving: &Vector3<f64>,
+    ) {
+        let Some((leap, mut began)) = self.leaps() else {
+            return;
+        };
+        let time = self.memory.phase * leap.seconds();
+        let first = began.touched.map_or(time, |(first, _)| first);
+        if time < leap.air()[1] || !touching.contains(&true) || time - first > SHOCK {
+            return;
+        }
+        let count = touching.iter().filter(|x| **x).count() as f64;
+        let sum: f64 = (0..G).filter(|g| touching[*g]).map(|g| soles[g].z).sum();
+        began.lands = sum / count;
+        let touch = Touch {
+            time,
+            above: center.z - began.level - self.planner.ahead().lump.height,
+            rising: moving.z,
+        };
+        began.touched = Some((first, touch));
+        let homes = self.planner.ahead().lump.homes;
+        let faces = about_z(began.heading + leap.turns.z);
+        let above: Vector2<f64> = (0..G)
+            .filter(|g| touching[*g])
+            .map(|g| soles[g].xy() - (faces * homes[g].push(0.0)).xy())
+            .sum();
+        began.comes = [center.xy(), moving.xy(), above / count];
+        self.memory.began = Some(began);
     }
 
     /// Tells the planner what should happen from now on.
@@ -558,7 +872,7 @@ impl<
         missing: &[bool; G],
         (level, height): (f64, impl Fn(&Vector2<f64>) -> f64),
         center: &Vector3<f64>,
-        heading: f64,
+        (heading, mut upright): (f64, UnitQuaternion<f64>),
         inertia: Matrix3<f64>,
     ) {
         let (what, mut phase) = (self.memory.what, self.memory.phase);
@@ -566,24 +880,39 @@ impl<
         let mut heading = heading;
         let seconds = self.planner.ahead().seconds;
         let part = seconds / PARTS as f64;
-        let above = self.planner.ahead().lump.height;
+        let lump = self.planner.ahead().lump;
         let mut place = center.xy();
         let mut now = what;
-        for k in 0..H {
+        // If it leaps: where to. After that, its soles are there.
+        let began = self.memory.began;
+        let mut landed = false;
+        // One more than there are steps, for how it should be at the end.
+        for k in 0..=H {
             let want = wants(k as f64 * seconds);
-            let mut beat = Beat {
-                stands: [0.0; G],
-                shares: [0.0; G],
-                moving: Vector2::zeros(),
-                heading: 0.0,
-                height: 0.0,
-                bends: now.is_some(),
+            let does = |now: Option<usize>| {
+                now.map_or(Move::Goes(Rhythm::STANDS), |what| self.moves[what])
+            };
+            let mut beat = Beat::stands(0.0);
+            (beat.stands, beat.shares) = ([0.0; G], [0.0; G]);
+            beat.bends = now.is_some();
+            // What it should be like when this step begins.
+            let leap = match does(now) {
+                Move::Leaps(leap) => began.map(|began| {
+                    let pictured = Self::picture(&leap, &began, phase, lump.gravity, lump.height);
+                    (leap, began, pictured)
+                }),
+                Move::Goes(_) => None,
             };
             for i in 0..PARTS {
-                let rhythm = now.map_or(Rhythm::STANDS, |what| self.moves[what]);
-                let push = now.map_or(1.0, |what| self.pushes[what]);
+                let doing = does(now);
+                let push = match (doing, began) {
+                    (Move::Leaps(leap), Some(began)) => {
+                        Self::picture(&leap, &began, phase, lump.gravity, lump.height).push
+                    }
+                    _ => now.map_or(1.0, |what| self.pushes[what]),
+                };
                 let down: [bool; G] = core::array::from_fn(|g| {
-                    let planned = rhythm.stands(g, phase);
+                    let planned = doing.stands(g, phase);
                     if planned {
                         early[g] = false;
                     }
@@ -596,23 +925,107 @@ impl<
                     beat.stands[g] += 1.0 / PARTS as f64;
                     beat.shares[g] += push / (count * PARTS) as f64;
                 }
-                phase = fraction(phase + part / rhythm.seconds);
-                heading += want.wish.turning * part;
+                if let Some(next) = doing.later(phase, part) {
+                    phase = next;
+                } else {
+                    (now, phase) = (None, 0.0);
+                }
+                if leap.is_none() {
+                    heading += want.wish.turning * part;
+                }
                 // It goes over to the next move as soon as that has the same feet on the ground.
-                if now.is_some_and(|what| self.moves[what].fits(&self.moves[want.what], phase)) {
-                    now = Some(want.what);
+                let next = self.walk(want.what);
+                if now.is_some_and(|what| self.moves[what].fits(&self.moves[next], phase)) {
+                    now = Some(next);
                 }
             }
-            beat.moving = (about_z(heading) * (want.wish.moving + self.memory.trim).push(0.0)).xy();
-            // Its center of mass goes along the ground.
-            place += beat.moving * seconds;
-            beat.height = height(&place) + above;
-            beat.heading = heading;
-            self.planner.ahead_mut().beats[k] = beat;
+            if let Some((leap, began, pictured)) = leap {
+                (heading, upright) = (pictured.heading, near(pictured.turn, &upright));
+                (beat.moving, beat.rising, beat.height) =
+                    (pictured.moving, pictured.rising, pictured.height);
+                beat.over = Some(pictured.over);
+                let turning = self.planner.ahead().lump.inertia * pictured.spins / lump.mass;
+                beat.turning = pictured.turn * turning;
+                // If it lands in this step or has landed before it.
+                landed |= now.is_none() || phase * leap.seconds() >= leap.air()[1];
+                beat.grounds = [if landed { began.lands } else { began.level }; G];
+                if landed {
+                    let to = began.middle + began.way;
+                    let mean = lump.homes.iter().sum::<Vector2<f64>>() / G as f64;
+                    let faces = about_z(began.heading + leap.turns.z);
+                    beat.places = lump
+                        .homes
+                        .map(|home| Some(to + (faces * (home - mean).push(0.0)).xy()));
+                }
+                place = began.middle + began.way;
+            } else {
+                upright = near(about_z(heading), &upright);
+                beat.moving =
+                    (about_z(heading) * (want.wish.moving + self.memory.trim).push(0.0)).xy();
+                // Its center of mass goes along the ground.
+                place += beat.moving * seconds;
+                let floor = if landed {
+                    began.map_or(level, |began| began.lands)
+                } else {
+                    height(&place)
+                };
+                beat.height = floor + lump.height;
+                beat.grounds = [if landed { floor } else { level }; G];
+            }
+            (beat.heading, beat.turn) = (heading, upright);
+            let ahead = self.planner.ahead_mut();
+            if k < H {
+                ahead.beats[k] = beat;
+            } else {
+                ahead.end = beat;
+            }
         }
-        let ahead = self.planner.ahead_mut();
-        ahead.ground = level;
-        ahead.turns_like(inertia);
+        self.planner.ahead_mut().turns_like(inertia);
+    }
+
+    /// A foot that leaps stays below the body, and its leg gets shorter for a while. When it lands, it is where the plan wants it.
+    fn tucked(
+        &self,
+        f: usize,
+        foot: &(Vector3<f64>, Vector3<f64>),
+        leap: &Leap,
+        pictured: &Pictured,
+        (center, moving): (&Vector3<f64>, &Vector3<f64>),
+    ) -> Step<f64> {
+        let g = self.groups[f];
+        let lump = &self.planner.ahead().lump;
+        let (since, all) = (
+            self.memory.phase * leap.seconds() - leap.air()[0],
+            leap.flies,
+        );
+        // Where the plan wants it, compared to where it would land below the body.
+        let there = center.xy() + moving.xy() * f64::max(all - since, 0.0);
+        let faces = about_z(
+            pictured.heading
+                + leap.turns.z * (1.0 - since / all).clamp(0.0, 1.0) * leap.flies
+                    / (leap.flies + f64::midpoint(leap.eases[0], leap.eases[1])),
+        );
+        let missed = self.memory.goals[g] - there - (faces * lump.homes[g].push(0.0)).xy();
+        // Where it is from the center of mass.
+        let at = |since: f64| {
+            let pictured = self.pictured(leap, (leap.air()[0] + since) / leap.seconds());
+            let long = leap.legs(since / all, lump.height) * lump.height;
+            let own = (lump.homes[g] + self.corners[f]).push(-long);
+            let x = (since / all).clamp(0.0, 1.0);
+            let aside = missed * (x * x * (3.0 - 2.0 * x));
+            pictured.turn * own + aside.push(0.0)
+        };
+        let h = 1e-3;
+        let [before, now, after] = [since - h, since, since + h].map(at);
+        let (speed, speeding) = (
+            (after - before) / (2.0 * h),
+            (after - now * 2.0 + before) / (h * h),
+        );
+        let quick = 25.0;
+        let way = speeding - Vector3::z() * lump.gravity
+            + (center + now - foot.0) * (quick * quick)
+            + (moving + speed - foot.1) * (2.0 * quick);
+        Step::Swings(way * (QUICK / way.norm().max(QUICK)))
     }
 
     fn foot(
@@ -634,9 +1047,11 @@ impl<
                 .map_or_else(Vector3::z, |spot| spot.up);
             return Step::Stands(up);
         }
-        let rhythm = self.rhythm();
-        let seconds = (1.0 - rhythm.stays) * rhythm.seconds;
-        let since = (rhythm.since(g, self.memory.phase) - rhythm.stays) * rhythm.seconds;
+        let does = self.does_now();
+        let lift = match does {
+            Move::Goes(rhythm) => rhythm.lift,
+            Move::Leaps(_) => 0.0,
+        };
         // It turns with the robot until it lands.
         let turning = self.memory.heading.unwrap_or(looks);
         let goal = self.memory.goals[g] + (about_z(turning) * self.corners[f].push(0.0)).xy();
@@ -646,9 +1061,10 @@ impl<
             &goal.push(height),
             false,
             None,
-            rhythm.lift,
+            lift,
             None,
-            [since, seconds].map(|x| x / self.memory.rate),
+            does.flown(g, self.memory.phase)
+                .map(|x| x / self.memory.rate),
         );
         // Late changes of mind would throw the leg around.
         Step::Swings(way * (HASTY / way.norm().max(HASTY)))
@@ -678,6 +1094,15 @@ fn middles<const F: usize, const G: usize>(
         }
         sum / count
     })
+}
+
+/// The same turn, with the sign of its numbers that is closer to another one.
+fn near(turn: UnitQuaternion<f64>, to: &UnitQuaternion<f64>) -> UnitQuaternion<f64> {
+    if turn.coords.dot(&to.coords) < 0.0 {
+        UnitQuaternion::new_unchecked(-turn.into_inner())
+    } else {
+        turn
+    }
 }
 
 fn about_z(angle: f64) -> UnitQuaternion<f64> {

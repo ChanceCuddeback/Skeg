@@ -9,10 +9,10 @@ use skeg::{
     real::{Real, real},
 };
 use skeg_body::{
-    Aim, Base, Effort, Feel, Floating, Foot, Found, Gait, Guess, HeightMap, Inertial, Joint, Limb,
-    Limbs, Link, Look, Motor, Noise, Pose, Posture, Pull, Reach, Sense, Sought, State, Touch, Walk,
-    Weights, Whole, WholeBody, Wish,
-    stride::{Rhythm, Stride, Want},
+    Aim, Base, Effort, Feel, Floating, Foot, Found, Gait, Guess, HeightMap, Inertial, Joint, Leap,
+    Limb, Limbs, Link, Look, Motor, Noise, Pose, Posture, Pull, Reach, Sense, Sought, State, Touch,
+    Walk, Weights, Whole, WholeBody, Wish,
+    stride::{Move, Rhythm, Stride, Want},
 };
 
 pub use crate::g1_links::{PARTS, Part};
@@ -441,23 +441,70 @@ pub fn walk_of<S: Real>(robot: &Floating<f64, JOINTS>) -> Walk<S, JOINTS, CORNER
 }
 
 /// It walks or jogs, and looks 0.8 s ahead. For a computer: it takes 500 KB and some ms for each plan.
-pub type Strides = Stride<JOINTS, CORNERS, 2, 10, 16, 17, 20, 2>;
+pub type Strides = Stride<JOINTS, CORNERS, 2, 10, 16, 17, 20, 8>;
 
-/// Its moves: 0 is a walk, and 1 is a jog, in which both feet are off the ground for a moment after each step.
-pub const MOVES: [Rhythm<2>; 2] = [
-    Rhythm {
+/// Its moves: 0 is a walk, and 1 is a jog, in which both feet are off the ground for a moment after each step. The others happen once: 2 is a jump ahead, 3 one with a quarter turn to the left, 4 one onto a box, if it sees one there, 5 one back, 6 one that is as high as it can, and 7 one down from a box.
+pub const MOVES: [Move<2>; 8] = [
+    Move::Goes(Rhythm {
         seconds: 0.7,
         lands: [0.0, 0.5],
         stays: 0.58,
         lift: 0.06,
-    },
-    Rhythm {
+    }),
+    Move::Goes(Rhythm {
         seconds: 0.6,
         lands: [0.0, 0.5],
         stays: 0.4,
         lift: 0.08,
-    },
+    }),
+    Move::Leaps(Leap {
+        over: Vector2::new(0.4, 0.0),
+        ..JUMP
+    }),
+    Move::Leaps(Leap {
+        turns: Vector3::new(0.0, 0.0, core::f64::consts::FRAC_PI_2),
+        ..JUMP
+    }),
+    Move::Leaps(Leap {
+        flies: 0.4,
+        over: Vector2::new(0.42, 0.0),
+        low: [0.08, 0.16],
+        tucks: 0.35,
+        ..JUMP
+    }),
+    Move::Leaps(Leap {
+        over: Vector2::new(-0.3, 0.0),
+        ..JUMP
+    }),
+    Move::Leaps(Leap {
+        flies: 0.5,
+        settles: 0.7,
+        ..JUMP
+    }),
+    Move::Leaps(Leap {
+        flies: 0.36,
+        over: Vector2::new(0.42, 0.0),
+        low: [0.08, 0.1],
+        tucks: 0.1,
+        calm: [20.0, 20.0],
+        ..JUMP
+    }),
 ];
+
+/// It jumps up on the spot.
+const JUMP: Leap = Leap {
+    leans: 0.0,
+    gathers: 0.4,
+    flies: 0.32,
+    settles: 0.6,
+    over: Vector2::new(0.0, 0.0),
+    within: 0.15,
+    turns: Vector3::new(0.0, 0.0, 0.0),
+    low: [0.08, 0.07],
+    tucks: 0.05,
+    eases: [0.3, 0.1],
+    calm: [50.0, 20.0],
+};
 
 /// The one that moves it with a look ahead.
 pub fn strides(robot: &Floating<f64, JOINTS>, friction: f64) -> Strides {
@@ -493,14 +540,22 @@ pub fn effort_ahead(
     state: &State<f32, JOINTS>,
     aim: &Aim<f32, JOINTS, CORNERS>,
     turning: &Vector3<f32>,
+    leaps: Option<f64>,
 ) -> Option<Effort<f32, JOINTS, CORNERS>> {
     let bounds = limbs.bounds::<JOINTS, NEAR>(control.robot(), state);
     let (turns, anyway) = control.robot().center_turns(state);
+    let weights = leaps.map_or(TURNS, |calm| [calm; 3]);
+    let control = &if leaps.is_some() {
+        // Its legs stretch as fast as they have to, whatever they look like while it stands.
+        control.with_joints(SVector::from_fn(|i, _| if i < 12 { 1e-3 } else { 0.3 }))
+    } else {
+        *control
+    };
     let pulls = core::array::from_fn::<_, 3, _>(|axis| {
-        (TURNS[axis] > 0.0).then(|| Pull {
+        (weights[axis] > 0.0).then(|| Pull {
             along: turns[axis],
             by: turning[axis] - anyway[axis],
-            weight: real::<f32>(TURNS[axis]) / control.robot().total_mass(),
+            weight: real::<f32>(weights[axis]) / control.robot().total_mass(),
         })
     });
     control.step_towards::<3, 33, NEAR, { 98 + NEAR }>(state, aim, &pulls, &bounds)
@@ -519,6 +574,17 @@ pub fn outing(time: f64) -> Want {
         what,
         wish: Wish {
             moving: Vector2::new(ahead, 0.0),
+            turning: 0.0,
+        },
+    }
+}
+
+/// It does this leap as soon as it can from 1 s on, until it `has` done it, and then stands.
+pub fn once(what: usize, time: f64, has: bool) -> Want {
+    Want {
+        what: if time >= 1.0 && !has { what } else { 0 },
+        wish: Wish {
+            moving: Vector2::zeros(),
             turning: 0.0,
         },
     }

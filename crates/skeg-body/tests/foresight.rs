@@ -22,7 +22,7 @@ const SECONDS: f64 = 0.05;
 type Task = Ahead<2, 10, STEPS>;
 type Planner = Foresight<2, 10, 16, 17, STEPS>;
 
-fn situation(answers: &Answers, case: usize) -> (Lump<2>, f64, [Beat<2>; STEPS], Outlook<10>) {
+fn situation(answers: &Answers, case: usize) -> (Lump<2>, [Beat<2>; STEPS], Outlook<10>) {
     let get = |name: &str| answers.case(name, case, CASES);
     let robot = get("robots");
     let lump = Lump {
@@ -42,9 +42,9 @@ fn situation(answers: &Answers, case: usize) -> (Lump<2>, f64, [Beat<2>; STEPS],
         stands: two("stands", k),
         shares: two("shares", k),
         moving: two("moving", k).into(),
-        heading: get("heading")[k],
-        height: ground + lump.height,
+        grounds: [ground; 2],
         bends: case >= 2,
+        ..Beat::stands(ground + lump.height).looking(get("heading")[k])
     });
     let start = get("starts");
     let from = Pair(
@@ -54,14 +54,14 @@ fn situation(answers: &Answers, case: usize) -> (Lump<2>, f64, [Beat<2>; STEPS],
         },
         SVector::from_column_slice(&start[6..16]),
     );
-    (lump, ground, beats, from)
+    (lump, beats, from)
 }
 
 fn prepared(answers: &Answers, case: usize, rounds: u32) -> (Planner, Outlook<10>) {
-    let (lump, ground, beats, from) = situation(answers, case);
+    let (lump, beats, from) = situation(answers, case);
     let mut planner = Planner::new(lump, SECONDS, rounds);
     let ahead = planner.ahead_mut();
-    (ahead.friction, ahead.ground, ahead.beats) = (0.5, ground, beats);
+    (ahead.friction, ahead.beats, ahead.end) = (0.5, beats, beats[STEPS - 1]);
     (planner, from)
 }
 

@@ -372,6 +372,11 @@ where
         self
     }
 
+    /// The same, for a planner that works already. Some moments need more thought than others.
+    pub const fn set_iterations(&mut self, most: u32) {
+        self.settings.iterations = most;
+    }
+
     /// Also uses how the model bends: its second derivatives. (That makes it DDP instead of iLQR.)
     ///
     /// The feedback is then exactly how the best input changes with the state, and it needs fewer rounds to

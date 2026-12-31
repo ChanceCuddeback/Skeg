@@ -3,10 +3,13 @@
     pip install mujoco==4.2.0 numpy
     cargo build --release -p ua-legs
     python py/mujoco_ahead.py [--count 8] [--from 9000] [--how feels,feels+ahead]
+    python py/mujoco_ahead.py --leaps [--count 8] [--from 9000]                             # it jumps, up and down, too, and explores a course of boxes
     MUJOCO_GL=egl python py/mujoco_ahead.py --film mujoco_menagerie/unitree_g1/g1.xml      # it walks, jogs and walks again, needs `ffmpeg`
 
 Each run has another seed: another robot (each of its parts is up to 5 % heavier or lighter than it believes, and so are its motors), another load of up to 2 kg, another way and other noise. A shove lasts for 0.1 s,
 while plates of up to 2 cm lie around. The jog takes 14 s: it walks with 0.5 m/s, jogs with 1 m/s for 4 s, walks again and stops.
+
+Boxes and edges it only knows from its own camera and lidar (`Sight`). On the course, each one is up to 15 cm closer or further away and 3 cm higher or lower, and nobody tells it when to jump.
 """
 import subprocess
 import sys
@@ -16,9 +19,37 @@ from pathlib import Path
 import numpy as np
 
 from mujoco_legs import ROOT, simulate, stays_up
+from mujoco_sight import Sight
 
 SHOVES = (300, 360, 450)
 GROUNDS = {"level": {}, "8° up": dict(slope=8), "10° down": dict(slope=-10), "12° up": dict(slope=12), "friction of 0.2": dict(friction=0.2), "snow, 3 cm": dict(friction=0.4, sink=0.03)}
+
+# What it does, how much higher the ground is 30 cm ahead, and how far it should come and turn, in m and degrees.
+LEAPS = {
+    "ahead": ("jumps", 0, 0.4, 0), "a quarter turn": ("turns", 0, 0, 90), "back": ("hops-back", 0, -0.3, 0), "as high as it can": ("hops-up", 0, 0, 0),
+    "up 20 cm": ("climbs", 0.2, None, 0), "up 30 cm": ("climbs", 0.3, None, 0), "down 10 cm": ("drops", -0.1, None, 0), "down 20 cm": ("drops", -0.2, None, 0), "down 30 cm": ("drops", -0.3, None, 0),
+}  # fmt: skip
+COURSE = [(1.2, 0.15), (2.8, 0), (4.4, 0.2), (6.0, 0)]
+
+
+def leap(job):
+    """Whether it stays up, how far its feet went, how far it turned, and for how long it flew."""
+    name, seed = job
+    how, rises, _, _ = LEAPS[name]
+    more = dict(stairs=[(0.3, rises)], edge=0.3, sight=Sight(seed=seed, foot=0.1)) if rises else dict(load=np.random.default_rng(seed).uniform(0, 2))
+    run = simulate(0.4, 0.6, "walk", [], 6, how=("looks+" if rises else "") + f"ahead+{how}", late=1, unlike=0.05, seed=seed, **more)
+    feet, (w, x, y, z) = run[:, 150:174].reshape(len(run), 8, 3).mean(axis=1), run[-1, 4:8]
+    flies = run[:, 126:150].reshape(len(run), 8, 3)[:, :, 2].sum(axis=1) < 1
+    calm = run[:, 0] < 3.5
+    return run[-1, 0] > 5.9 and run[-1, 3] > 0.6 + rises, feet[-1, 0] - feet[0, 0], np.degrees(np.arctan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))), flies[calm].sum() * 1e-3 * round((run[1, 0] - run[0, 0]) * 1e3)
+
+
+def explore(seed):
+    """How many of the edges it passed, and whether it still stands or walks."""
+    rng = np.random.default_rng(seed)
+    course = [(edge + rng.uniform(-0.15, 0.15), high + rng.uniform(-0.03, 0.03) if high else 0) for edge, high in COURSE]
+    run = simulate(0.4, 0.6, "walk", [], 45, how="looks+ahead+explores", late=1, unlike=0.05, seed=seed, stairs=course, edge=course[0][0], sight=Sight(seed=seed, foot=0.1))
+    return sum(run[-1, 1] > edge for edge, _ in course), run[-1, 0] > 44.9
 
 
 def judge(job):
@@ -69,6 +100,16 @@ if __name__ == "__main__":
     first, count = given("--from", 9000), given("--count", 8)
     if "--film" in sys.argv:
         sys.exit(print(film(given("--film", ""), first)))
+    if "--leaps" in sys.argv:
+        with Pool() as pool:
+            for name in LEAPS:
+                found = pool.map(leap, [(name, seed) for seed in range(first, first + count)], chunksize=1)
+                good = np.array([run[1:] for run in found if run[0]]).reshape(-1, 3)
+                more = f"feet {good[:, 0].mean():.2f} m ahead, turned by {good[:, 1].mean():.0f}°, {good[:, 2].mean():.2f} s in the air" if len(good) else ""
+                print(f"{name:>17}  {len(good)} of {len(found)}  {more}", flush=True)
+            found = pool.map(explore, range(first, first + count), chunksize=1)
+            print(f"{'course':>17}  {sum(passed == len(COURSE) and stays for passed, stays in found)} of {len(found)}  edges passed: {[int(passed) for passed, _ in found]}")
+        sys.exit()
     hows = given("--how", "feels,feels+ahead").split(",")
     with Pool() as pool:
         for what in ("jog", *SHOVES, *GROUNDS):
