@@ -161,24 +161,34 @@ struct Ledge {
     edge: f64,
     rises: f64,
     knows: bool,
+    /// How high it is in front of the edge, and how close to the edge no foot can stand.
+    level: f64,
+    bad: f64,
 }
+
+const LEDGE: Ledge = Ledge {
+    edge: 0.38,
+    rises: 0.2,
+    knows: true,
+    level: 0.0,
+    bad: 0.12,
+};
 
 impl Terrain<f64> for Ledge {
     fn spot(&self, place: &Vector2<f64>) -> Option<Spot<f64>> {
         let is_there = place.x > self.edge;
         (self.knows || !is_there).then(|| Spot {
-            height: if is_there { self.rises } else { 0.0 },
+            height: self.level + if is_there { self.rises } else { 0.0 },
             up: Vector3::z(),
         })
     }
 
     fn safe(&self, place: &Vector2<f64>, within: f64) -> Option<Vector2<f64>> {
-        // 12 cm to each side of the edge are no place for a foot.
         let off = place.x - self.edge;
-        let x = if off.abs() >= 0.12 {
+        let x = if off.abs() >= self.bad {
             place.x
         } else {
-            self.edge + 0.12_f64.copysign(off)
+            self.edge + self.bad.copysign(off)
         };
         let safe = Vector2::new(x, place.y);
         self.spot(&safe)
@@ -193,10 +203,14 @@ fn it_only_leaps_if_it_knows_where_it_lands() {
         what: 4,
         ..walks(Vector2::zeros(), 0.0)
     };
-    let edge = 0.33;
+    let edge = LEDGE.edge;
     for rises in [0.2, -0.2] {
         let [blind, sees] = [false, true].map(|knows| {
-            let ground = Ledge { edge, rises, knows };
+            let ground = Ledge {
+                rises,
+                knows,
+                ..LEDGE
+            };
             at_once(&g1::standing(), &ground, climbs, 0.0)
         });
         assert!(blind.0.leaps.is_none());
@@ -209,10 +223,18 @@ fn it_only_leaps_if_it_knows_where_it_lands() {
         let lands = last.places.map(|place| place.unwrap().x);
         println!("{lands:?}");
         assert!(
-            lands.iter().all(|x| (x - edge - 0.12).abs() < 0.03),
+            lands.iter().all(|x| (x - edge - 0.12).abs() < 0.01),
             "{lands:?}"
         );
     }
+    // It sees all of it, but there is no place for a foot.
+    let ground = Ledge { bad: 0.4, ..LEDGE };
+    assert!(
+        at_once(&g1::standing(), &ground, climbs, 0.0)
+            .0
+            .leaps
+            .is_none()
+    );
     // Whoever has no eyes believes that the ground goes on.
     assert!(
         at_once(&g1::standing(), &Unknown, climbs, 0.0)
@@ -220,6 +242,50 @@ fn it_only_leaps_if_it_knows_where_it_lands() {
             .leaps
             .is_some()
     );
+}
+
+/// It leaps, but its body does not move at all, and its feet say that. What it does and plans after some time.
+fn leaps_in_its_mind(seconds: f64, touches: bool) -> (Go<29, 8>, Box<g1::Strides>) {
+    let mut strides = Box::new(g1::strides(&g1::robot(), 0.4));
+    let mut go = None;
+    for k in 0..=(seconds / STEP) as u32 {
+        let seen = Seen {
+            state: g1::standing(),
+            touching: [touches || k == 0; 8],
+            wish: STAYS,
+        };
+        let wants = |_| Want {
+            what: 2,
+            ..walks(Vector2::zeros(), 0.0)
+        };
+        go = strides.step(&seen, wants, &Unknown, Elapsed::seconds(STEP));
+    }
+    (go.unwrap(), strides)
+}
+
+#[test]
+fn it_keeps_light_feet_on_the_ground_until_it_leaves() {
+    // It gathers for 0.4 s, and may stretch that a bit.
+    let (go, _) = leaps_in_its_mind(0.25, false);
+    assert!(go.leaps.is_some());
+    assert!(
+        go.aim
+            .feet
+            .iter()
+            .all(|foot| matches!(foot, Step::Stands(_)))
+    );
+}
+
+#[test]
+fn it_comes_to_rest_from_where_it_really_landed() {
+    let high: f64 = g1::robot().center_of_mass(&g1::standing()).z;
+    // By then, it would have landed 7 cm lower and would still go down fast. But it stands.
+    let (go, mut strides) = leaps_in_its_mind(0.75, true);
+    assert!(go.leaps.is_some());
+    let beat = strides.planner_mut().ahead().beats[0];
+    println!("{} {high} {}", beat.height, beat.rising);
+    assert!((beat.height - high).abs() < 0.02, "{}", beat.height);
+    assert!(beat.rising.abs() < 0.1, "{}", beat.rising);
 }
 
 #[test]
@@ -230,6 +296,8 @@ fn it_finds_edges() {
         edge: 0.5,
         rises,
         knows,
+        level: 0.3,
+        ..LEDGE
     };
     let brink = look(&ground(-0.2, true), 0.0).unwrap();
     let [next, rises] = brink.next.unwrap();
@@ -255,6 +323,7 @@ fn an_explorer_goes_to_the_edge_and_leaps_there() {
             edge: 1.0,
             rises,
             knows,
+            ..LEDGE
         };
         let mut explorer = Explorer::default();
         let mut want = None;
