@@ -432,6 +432,31 @@ Both have the same new code here. What Atlas taught us helped the G1, too: on th
 
 These numbers are our guesses, as nobody published them: the inertia and the stiction of its motors, how their torque falls with speed, where its IMU is, and the noise of its camera.
 
+### Against real robots
+
+Until now, we only compared simulations with each other. Three groups published what their sensors measured, so we could check ourselves:
+
+- **[A real G1](real/G1.md)** (NVIDIA): its joints stick with 0.3 to 1.7 N m, and not with 0.3. With that, our simulation is two to three times closer to it where its knees and ankles are, in recordings that we did not fit. It also has a battery of 2.5 kg that our description leaves out.
+- **[29 landings of a real Cassie](real/LANDINGS.md)** (University of Pennsylvania): our ground was too soft. About 2.5 times the damping fits better.
+- **[A real ANYmal D](real/ANYMAL.md)** (ETH Zürich): our estimators know its speed to about 2 cm/s in snow and on stairs, from its own sensors alone.
+
+This made the simulation harder for our robots. Then the G1 learned [how much its own joints rub](real/G1.md#with-its-friction-known). Both robots again, on the harder ground (`--from 9500` for walks, and `--from 10000` for the leaps of the G1 and 9900 for those of Atlas):
+
+| | G1 | Atlas |
+|---|---|---|
+| Shoves like 300, 360 and 450 N for a G1 | 23, 20 and 17 of 24 | 20, 17 and 13 of 24 |
+| Level ground, ice | 8 and 8 of 8 | 8 and 7 of 8 |
+| 8° up, 12° up, 10° down | 8, 8 and 8 of 8 | 4, 4 and 8 of 8 |
+| Snow of 3 cm | 0 of 8 | 0 of 8 |
+| Jog | 8 of 8, 1.00 m/s | 5 of 8, 0.85 m/s |
+| Ahead, a quarter turn, back | 16, 16 and 16 of 16 | 14, 12 and 16 of 16 |
+| As high as it can | 15 of 16 | 16 of 16 |
+| Onto a box of 20 cm, and of 30 cm | 12 and 6 of 16 | 12 and 0 of 16 |
+| Down from 10, 20 and 30 cm | 10, 11 and 12 of 16 | 12, 9 and 10 of 16 |
+| The course | 2 of 16 | 0 of 16 |
+
+**Only `py/mujoco_ahead.py` has the harder ground,** and only these counts have the real G1. All older numbers in this repo, for example for stairs and for carrying things, are from the lighter robot with joints that hardly stick. Nobody published such measurements for Atlas, so its motors are still guesses.
+
 ## What to do next
 
 - **Part 4,** slopes from formulas instead of numbers that carry them. It would make plans several times faster. The slopes that there are now make it easy to test.

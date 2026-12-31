@@ -70,10 +70,22 @@ That is the tree of its links alone. **`skeg-body` cannot have closed loops or s
 
 ## What we would change
 
-- **For leaps: `solref="0.008 1"` for floor and feet** instead of 0.02. It is one number, it needs no smaller steps (MuJoCo wants at least twice the step, so 0.002), and feet sink in by 8 instead of 22 mm. Anything from 0.006 to 0.012 is about as good. We did not change it, and did not try what our robots do on it.
+- **For leaps: `solref="0.008 1"` for floor and feet** instead of 0.02. It is one number, it needs no smaller steps (MuJoCo wants at least twice the step, so 0.002), and feet sink in by 8 instead of 22 mm. Anything from 0.006 to 0.012 is about as good. `py/mujoco_ahead.py` has that now, see [below](#our-robots-on-the-harder-ground). All other simulations still have the soft ground.
 - **Expect harder pushes.** The hardest one is about 27 % higher on such a ground. Leaps and landings that were tuned on the soft one should be counted again.
 - **For walking, there is no evidence here.** A foot that comes down with 0.3 m/s sinks in by about 2.5 mm today, if that grows with the speed as in the table.
 - **Friction and `solimp` can stay.** With other values of `solimp`, up to 0.999, the loss changed by at most 0.4. (That was a separate try, and the script does not repeat it.)
+
+## Our robots on the harder ground
+
+Eight of the same runs each, with `solref` of 0.02 and of 0.008 s, before anything else changed:
+
+| | Soft | Harder |
+|---|---|---|
+| G1 ahead, onto 30 cm, down 30 cm | 8, 8 and 7 of 8 | 8, 8 and 6 of 8 |
+| G1, a shove of 360 N | 4 of 8 | 7 of 8 |
+| Atlas onto 20 cm, down 20 cm | 7 and 6 of 8 | 7 and 2 of 8 |
+
+The hardest push of a leap down from 30 cm goes from 3500 to 7900 N for the G1. For Atlas, 2 of 8 was partly bad luck: on 8 other runs, it was 7 of 8. [MULTIBODY.md](../MULTIBODY.md) has the full counts.
 
 ## What is unsure
 
