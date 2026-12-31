@@ -388,6 +388,50 @@ On the course, nobody tells it when to jump ([`explore`](../examples/ua-legs/src
 
 **What limits it:** it lands with its trunk 30° to 50° ahead, because its legs swing forward in the air. The motor of its waist (50 N m) cannot stop that, and when the trunk gets up again, the rest goes back. That is why it falls off boxes backwards. A plan that only knows one stiff body cannot see that. Atlas took such leaps from plans of the whole body that were made before.
 
+### The big Atlas, with the same controller
+
+This is the Atlas of the DARPA Robotics Challenge of 2015: 1.9 m, 175 kg, hydraulic, 30 joints. [`atlas.rs`](../examples/ua-legs/src/atlas.rs) has its motors, feet, eyes and numbers, `py/atlas_links.py` reads the rest from the description that MIT published, and Drake finds the same forces for it as we do. The
+smaller Atlas that did somersaults (since 2016) is another robot, and nobody published its numbers.
+
+Everything else is the code of the G1: the plan, the whole-body controller, the estimator, the map and the explorer. Shoves and loads are 5.25 times as large, like its weight. New runs for both, each with its own sensors (`python py/mujoco_ahead.py --robot atlas --from 9500`, and `--leaps --count 16 --from 9700`):
+
+| | Atlas, the usual walk | Atlas, with a look ahead | G1, with a look ahead |
+|---|---|---|---|
+| Shoves like 300, 360 and 450 N for a G1 | 9, 5 and 2 of 24 | 18, 11 and 6 of 24 | 22, 19 and 17 of 24 |
+| Level ground | 5 of 8 | 8 of 8 | 8 of 8 |
+| 8° up, 12° up, 10° down | 2, 2 and 0 of 8 | 6, 4 and 5 of 8 | 8, 7 and 8 of 8 |
+| Ice everywhere (friction 0.2) | 2 of 8 | 8 of 8 | 8 of 8 |
+| Snow of 3 cm | 0 of 8 | 0 of 8 | 1 of 8 |
+| Jog | cannot | 6 of 8, 0.93 m/s | 8 of 8, 0.94 m/s |
+
+| Leaps | Atlas | G1 |
+|---|---|---|
+| Ahead, a quarter turn, back | 15, 11 and 16 of 16 | 16, 16 and 16 of 16 |
+| As high as it can | 16 of 16, 0.48 s in the air | 13 of 16, 0.47 s in the air |
+| Onto a box of 20 cm, and of 30 cm | 10 and 0 of 16 | 14 and 11 of 16 |
+| Down from 10, 20 and 30 cm | 4, 16 and 14 of 16 | 13, 13 and 6 of 16 |
+| The course | 0 of 16 | 4 of 16 |
+
+The G1's numbers for leaps are those of the section before, from the code before the changes below; its course is new. In 60 more of its leaps with the new code (12 each from and onto boxes), 43 worked, and 57 of 80 before.
+
+**What we learned:**
+
+- **The look ahead matters more for a heavy robot.** The usual walk has numbers that fit a G1, and we did not tune it for Atlas, so that comparison is not quite fair. The new one got its own weights for how the body turns and for its leaps.
+- **How light a foot can feel depends on the robot.** With 200 N as the least that counts as ground, a leg that felt for the floor could not press hard enough to believe in it. With 90 N, 16 of 16 walks on level ground stayed up instead of about 5 of 8.
+- **An edge is no slope.** In a map, a cell on an edge has a height between both sides. The robot leaned as if it were a slope, and put feet on it. Now a foot goes to the closest place where a whole sole fits, and heights only count from such places.
+- **A guess is not knowledge.** The map begins with a guess of level ground around the feet. That counted as known, and Atlas jumped before its eyes had seen the floor.
+- **To get faster is no mistake of the plan.** The controller learns how much slower than its wish it goes. It must not learn that while the wish has just changed.
+- **The explorer believed in every edge,** also in one wrong cell and in edges behind it.
+
+**What limits it:**
+
+- **Its knees, for a box of 30 cm.** They need all of their torque (890 N m) and all of their speed (12 rad/s) at the same time.
+- **Its waist.** It turns with only 106 N m, and it lands with its trunk far ahead, like the G1.
+- **A step down of 10 cm** goes worse than one of 20 cm. Other weights for the landing did not change that (4 or 5 of 8), and we do not know why yet.
+- **Edge after edge.** On the course, it gets onto the first box in 16 of 16 runs, down from it in 12, onto the second one in 2, and never down from that. One leap may work in most runs, but four in a row, with walks between them, rarely do.
+
+These numbers are our guesses, as nobody published them: the inertia and the stiction of its motors, how their torque falls with speed, where its IMU is, and the noise of its camera.
+
 ## What to do next
 
 - **Part 4,** slopes from formulas instead of numbers that carry them. It would make plans several times faster. The slopes that there are now make it easy to test.

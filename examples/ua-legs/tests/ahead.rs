@@ -244,6 +244,49 @@ fn it_only_leaps_if_it_knows_where_it_lands() {
     );
 }
 
+#[test]
+fn it_lands_straight_ahead_or_waits() {
+    /// Level ground with a bad strip straight ahead up to there, and good ground right beside it.
+    struct Strip(f64);
+    impl Terrain<f64> for Strip {
+        fn spot(&self, _: &Vector2<f64>) -> Option<Spot<f64>> {
+            Some(Spot {
+                height: 0.0,
+                up: Vector3::z(),
+            })
+        }
+        fn safe(&self, place: &Vector2<f64>, within: f64) -> Option<Vector2<f64>> {
+            if place.x < 0.2 || place.x > self.0 || place.y.abs() > 0.02 {
+                Some(*place)
+            } else {
+                (within > 0.05).then(|| Vector2::new(place.x, 0.03))
+            }
+        }
+    }
+    let jumps = Want {
+        what: 2,
+        ..walks(Vector2::zeros(), 0.0)
+    };
+    let lands = |until: f64| {
+        let (go, mut strides) = at_once(&g1::standing(), &Strip(until), jumps, 0.0);
+        let places = strides.planner_mut().ahead().beats[19].places;
+        go.leaps.map(|_| {
+            places
+                .iter()
+                .fold(Vector2::zeros(), |sum, place| sum + place.unwrap())
+                / places.len() as f64
+        })
+    };
+    let usual = lands(0.0).unwrap();
+    let further = lands(usual.x + 0.05).unwrap();
+    assert!(further.y.abs() < 1e-6, "{further}");
+    assert!(
+        (0.05..0.08).contains(&(further.x - usual.x)),
+        "{usual} {further}"
+    );
+    assert!(lands(usual.x + 0.5).is_none());
+}
+
 /// It leaps, but its body does not move at all, and its feet say that. What it does and plans after some time.
 fn leaps_in_its_mind(seconds: f64, touches: bool) -> (Go<29, 8>, Box<g1::Strides>) {
     let mut strides = Box::new(g1::strides(&g1::robot(), 0.4));
@@ -657,4 +700,5 @@ fn an_explorer_is_not_fooled_by_specks_and_passed_edges() {
     assert!(speed(&ground, 0.95) < 0.0);
     // It just got up there, so that edge does not matter any more.
     assert!((speed(&ground, 1.2) - 0.4).abs() < 1e-9);
+    assert!((speed(&ground, 1.15) - 0.4).abs() < 1e-9);
 }
