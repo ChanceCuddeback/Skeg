@@ -1,11 +1,11 @@
-//! A humanoid that you can buy: the G1 of Unitree, with 29 joints and 33 kg.
+//! A humanoid that you can buy: the G1 of Unitree, with 29 joints and 36 kg.
 //!
 //! Nothing here is about how it keeps its balance. This only says what the robot is, how it stands, and how it should walk, and `skeg-body` does the rest, with the same code as for the robot with
 //! [four legs](crate::four_legs).
 
 use num_traits::float::FloatCore;
 use skeg::{
-    nalgebra::{ComplexField, SVector, UnitQuaternion, Vector2, Vector3},
+    nalgebra::{ComplexField, Matrix3, SVector, UnitQuaternion, Vector2, Vector3},
     real::{Real, real},
 };
 use skeg_body::{
@@ -18,7 +18,7 @@ use skeg_body::{
 use crate::{
     explore::Limits,
     eye::{Eye, Map},
-    g1_links::{LIMBS, PAIRS, PELVIS, REST, ROTOR},
+    g1_links::{LIMBS, PAIRS, PELVIS, REST},
     humanoid::{self, limb},
     jump::Jump,
     motors,
@@ -32,31 +32,91 @@ pub use crate::{
 const CIRCLE: f64 = core::f64::consts::TAU / 3.0;
 /// How far the middle of a hand is from the last joint of its arm, in m.
 const HAND: f64 = 0.03;
-/// The motors that it really has. Its controller does not know that they get weaker if they turn fast.
-///
+/// Which motors move a joint.
+#[derive(Clone, Copy)]
+enum Kind {
+    /// `N7520_14p3`
+    Large,
+    /// `N7520_22p5`
+    Larger,
+    /// `N5020_16`
+    Small,
+    /// Two of these that move two joints together.
+    Two,
+    /// `W4010_25`
+    Smallest,
+}
+
 /// Which joint has which one is from `UNITREE_G1_29DOF_MIMIC_CFG` in `unitree.py`, next to the file in [`motors`](mod@crate::motors). The ankles and the waist, but for its yaw, have two small ones for each joint.
-pub fn motors() -> [Motor<f64>; JOINTS] {
+fn kinds() -> [Kind; JOINTS] {
     PARTS.map(|part| {
         let name = part.name;
         let is = |ends: &[&str]| ends.iter().any(|end| name.ends_with(end));
         if is(&["hip roll", "knee"]) {
-            motors::n7520_22()
+            Kind::Larger
         } else if is(&["hip pitch", "hip yaw", "waist yaw"]) {
-            motors::n7520_14()
+            Kind::Large
         } else if is(&["wrist pitch", "wrist yaw"]) {
-            motors::w4010()
+            Kind::Smallest
         } else if is(&["ankle pitch", "ankle roll", "waist roll", "waist pitch"]) {
-            motors::n5020().together(2.0)
+            Kind::Two
         } else {
-            motors::n5020()
+            Kind::Small
         }
     })
 }
 
+/// The motors that it really has. Its controller does not know that they get weaker if they turn fast.
+pub fn motors() -> [Motor<f64>; JOINTS] {
+    kinds().map(|kind| match kind {
+        Kind::Large => motors::n7520_14(),
+        Kind::Larger => motors::n7520_22(),
+        Kind::Small => motors::n5020(),
+        Kind::Two => motors::n5020().together(2.0),
+        Kind::Smallest => motors::w4010(),
+    })
+}
+
+/// What its motors add to the inertia of each joint, in kg m². These are the numbers of the maker. Recordings of a real G1 fit them, but they would also fit half or twice as much, see `docs/real/G1.md`.
+pub fn rotors() -> [f64; JOINTS] {
+    kinds().map(|kind| match kind {
+        Kind::Large => motors::ROTOR_N7520_14,
+        Kind::Larger => motors::ROTOR_N7520_22,
+        Kind::Small => motors::ROTOR_N5020,
+        Kind::Two => 2.0 * motors::ROTOR_N5020,
+        Kind::Smallest => motors::ROTOR_W4010,
+    })
+}
+
+/// Friction in each joint, in N m. Its controller does not know about it.
+///
+/// The legs are from recordings of a real G1 (`py/g1_motors_real.py`), and so are the shoulders and the elbows. Nobody recorded the waist, so it has the numbers of joints with the same motors. The wrists are a guess.
+pub fn sticky() -> [f64; JOINTS] {
+    const LEG: [f64; 6] = [1.22, 1.35, 0.73, 1.71, 0.73, 0.31];
+    const WAIST: [f64; 3] = [LEG[2], LEG[5], LEG[4]];
+    const ARM: [f64; 7] = [0.72, 0.66, 0.33, 0.63, 0.3, 0.3, 0.3];
+    core::array::from_fn(|i| match i {
+        0..12 => LEG[i % 6],
+        12..15 => WAIST[i - 12],
+        _ => ARM[(i - 15) % 7],
+    })
+}
+
+/// Joints that share two motors: the ankles and the waist. For the first joint of each pair (pitch), both push in the same direction, and for the second one (roll) against each other. So while one of them turns, the friction of the
+/// motors does not hold the other one.
+pub const SHARED: [[usize; 2]; 3] = [[4, 5], [10, 11], [14, 13]];
+
+/// Its battery: 2.5 kg that somebody weighed (J. Kang and others, *PRIME*, 2026, [arXiv 2605.17681](https://arxiv.org/abs/2605.17681)). The description of the maker does not seem to have it, see `docs/real/G1.md`.
+///
+/// It is 12 cm long, 8 cm wide and 18 cm high. It goes into the side of the chest, and where exactly is a guess: here, it is in the middle, 17 cm above the waist.
+const BATTERY: (f64, [f64; 3], [f64; 3]) = (2.496, [0.0, -0.17, 0.0], [0.12, 0.18, 0.08]);
+/// The link that has the battery: the chest. Its x points ahead and its y down.
+const CHEST: usize = 14;
+
 /// Where the gyroscope and the accelerometer are in its pelvis, in m.
 pub const SENSOR: [f64; 3] = [0.04525, 0.0, -0.08339];
 
-/// All of it, as Unitree describes it.
+/// All of it, as Unitree describes it, with the inertia of its motors and with its battery.
 ///
 /// # Panics
 ///
@@ -71,7 +131,27 @@ pub fn robot() -> Floating<f64, JOINTS> {
 ///
 /// If these are numbers that no robot has.
 pub fn robot_of(parts: &[Part; JOINTS]) -> Floating<f64, JOINTS> {
-    humanoid::robot(PELVIS, parts, ROTOR)
+    let robot = without_battery(parts);
+    let mut links = *robot.tree().links();
+    let (mass, center, [ahead, high, wide]) = BATTERY;
+    // A block that weighs the same everywhere.
+    let turning = Vector3::new(
+        high * high + wide * wide,
+        ahead * ahead + wide * wide,
+        ahead * ahead + high * high,
+    );
+    let inertia = Matrix3::from_diagonal(&(turning * mass / 12.0));
+    links[CHEST] = links[CHEST].with_load(mass, &center.into(), &inertia);
+    Floating::new(*robot.base(), links).expect("numbers that a robot can have")
+}
+
+/// The same without its battery, for a controller that does not know about it.
+///
+/// # Panics
+///
+/// If these are numbers that no robot has.
+pub fn without_battery(parts: &[Part; JOINTS]) -> Floating<f64, JOINTS> {
+    humanoid::robot(PELVIS, parts, &rotors())
 }
 
 /// The corners of its soles: first the left foot, and first the heel. The soles are 17 cm long and 6 cm wide, and it keeps away from their edges by 5 mm.
@@ -355,6 +435,11 @@ pub fn map() -> Map {
 
 /// How it feels what the ground is like. At first, it believes that it is as slippery as that, and it never believes in more.
 pub fn feel<S: Real>(friction: f64) -> Feel<S, JOINTS, CORNERS> {
+    feel_of(&robot(), friction)
+}
+
+/// The same for a robot with other parts.
+pub fn feel_of<S: Real>(robot: &Floating<f64, JOINTS>, friction: f64) -> Feel<S, JOINTS, CORNERS> {
     let guess = Guess {
         friction: real(friction),
         slip: real(0.1),
@@ -362,7 +447,7 @@ pub fn feel<S: Real>(friction: f64) -> Feel<S, JOINTS, CORNERS> {
         steep: real(0.1),
         bends: real(0.1),
     };
-    Feel::new(robot().cast(), feet(1.0), guess)
+    Feel::new(robot.cast(), feet(1.0), guess)
 }
 
 /// How it takes steps.

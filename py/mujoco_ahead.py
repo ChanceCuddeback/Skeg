@@ -115,7 +115,10 @@ if __name__ == "__main__":
                 found = pool.map(leap, [(name, seed) for seed in range(first, first + count)], chunksize=1)
                 good = np.array([run[1:] for run in found if run[0]]).reshape(-1, 3)
                 more = f"feet {good[:, 0].mean():.2f} m ahead, turned by {good[:, 1].mean():.0f}°, {good[:, 2].mean():.2f} s in the air" if len(good) else ""
-                print(f"{name:>17}  {len(good)} of {len(found)}  {more}", flush=True)
+                # Whoever stumbles on after it landed stays up, too.
+                _, _, ahead, turns = LEAPS[name]
+                its = f", {sum(abs(good[:, 0] - ahead) + abs(good[:, 1] - turns) / 100 < 0.15)} of them end where they should" if ahead is not None and len(good) else ""
+                print(f"{name:>17}  {len(good)} of {len(found)}  {more}{its}", flush=True)
             found = pool.map(explore, range(first, first + count), chunksize=1)
             print(f"{'course':>17}  {sum(passed == len(COURSE) and stays for passed, stays in found)} of {len(found)}  edges passed: {[int(passed) for passed, _ in found]}")
         sys.exit()

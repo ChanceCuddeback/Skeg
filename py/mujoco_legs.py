@@ -65,7 +65,12 @@ class Controller:
         self.links, self.base, self.feet, self.ends, self.start = (self.read(name) for name in ("links", "base", "feet", "ends", "start"))
         self.radius, self.sticky, *more = self.read("more")
         # For each motor: how hard it pushes and brakes, up to which speed, and the speed where nothing is left. A controller by somebody else may not say that.
-        self.sensor, self.motors = more[:3], np.reshape(more[3:], (-1, 4))
+        n = len(self.links) // 25
+        self.sensor, self.motors, more = more[:3], np.reshape(more[3 : 3 + 4 * n], (-1, 4)), more[3 + 4 * n :]
+        # If somebody measured it, the friction of each joint. And joints that share two motors, two by two.
+        self.pairs = np.reshape(more[n:], (-1, 2)).astype(int)
+        if more:
+            self.sticky = np.array(more[:n])
         self.feet = self.feet.reshape(-1, 4)
 
     def read(self, name):
@@ -223,7 +228,7 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, h
     if stage:
         world += stage.world
         snow += stage.things
-    robot = Robot(control.links, control.base, [0, 0, -9.81], extra=shapes, world=world, ends=control.ends.reshape(-1, 2), sticky=control.sticky, assets=assets, after=snow, through=THROUGH.get(what, ()), sensors='<gyro site="sensor"/><accelerometer site="sensor"/>',
+    robot = Robot(control.links, control.base, [0, 0, -9.81], extra=shapes, world=world, ends=control.ends.reshape(-1, 2), sticky=control.sticky, pairs=control.pairs, assets=assets, after=snow, through=THROUGH.get(what, ()), sensors='<gyro site="sensor"/><accelerometer site="sensor"/>',
                   options=f'timestep="{STEP}" cone="elliptic" impratio="10" integrator="implicitfast"')
     model, data = robot.model, robot.data
     own = np.random.default_rng(seed)

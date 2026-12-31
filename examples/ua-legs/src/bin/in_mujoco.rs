@@ -15,6 +15,7 @@
 //! - `sees`: the same, but the map does not change how it walks. With `sees-only`, its feet do not correct the map.
 //! - `plans`: it plans three steps ahead instead of one.
 //! - `exact`, `nearest`, `sparse`, `grid`, `route`, `tree`: that [`Planner`](skeg_body::steps::Planner) chooses where to step, so that no foot lands on an edge.
+//! - `unweighed`: a humanoid that walks does not know that its battery is there, see [`g1::without_battery`].
 //! - `motors`: it knows how strong its motors are at each speed, and does not ask them for more, see [`WholeBody::with_motors`].
 //! - `ahead`: another controller, which looks 0.8 s ahead with the momentum of the whole robot, see [`Stride`](skeg_body::stride::Stride). With `jogs`, it goes for an outing in which it walks and jogs. With `jumps`, `turns`, `climbs`, `hops-back`, `hops-up` or `drops`, it stands and leaps once: ahead, with a quarter turn, onto what is in front of it, back, as high as it can, or down from where it is.
 //! - `plan:NAME`: for `go2-leap`, which of the plans in `tests/reference/go2_jump.txt` a Go2 follows.
@@ -62,6 +63,14 @@ impl<const N: usize, const F: usize, T> Plan<N, F> for T where
 {
 }
 
+/// What is known about the friction in its joints.
+enum Sticky<const N: usize> {
+    /// The same for all, as a guess.
+    Guess(f64),
+    /// Somebody measured each joint. The pairs share two motors, as in [`g1::SHARED`].
+    Known([f64; N], Vec<[usize; 2]>),
+}
+
 /// What the simulation has to know about a robot.
 struct Machine<const N: usize, const F: usize> {
     robot: Floating<f64, N>,
@@ -73,7 +82,7 @@ struct Machine<const N: usize, const F: usize> {
     /// Where its gyroscope and its accelerometer are on the base.
     sensor: [f64; 3],
     /// Friction in each joint, in N m. The controller does not know about it.
-    sticky: f64,
+    sticky: Sticky<N>,
     /// What its motors can really do. The controller does not know about that either.
     motors: [Motor<f64>; N],
     eyes: [Eye<f64>; 2],
@@ -124,12 +133,20 @@ impl<const N: usize, const F: usize> Machine<N, F> {
                 .chain(start.positions.iter())
                 .copied(),
         );
+        let (guess, known) = match &self.sticky {
+            Sticky::Guess(guess) => (*guess, vec![]),
+            Sticky::Known(each, pairs) => {
+                let pairs = pairs.iter().flatten().map(|joint| *joint as f64);
+                (0.0, each.iter().copied().chain(pairs).collect())
+            }
+        };
         write(
             "more",
-            [self.radius, self.sticky]
+            [self.radius, guess]
                 .into_iter()
                 .chain(self.sensor)
-                .chain(self.motors.iter().flat_map(Motor::numbers)),
+                .chain(self.motors.iter().flat_map(Motor::numbers))
+                .chain(known),
         );
     }
 
@@ -536,20 +553,26 @@ fn main() -> anyhow::Result<()> {
             ends: g1::PARTS.map(|part| part.ends),
             start: g1::standing(),
             sensor: g1::SENSOR,
-            sticky: 0.3,
+            sticky: Sticky::Known(g1::sticky(), g1::SHARED.to_vec()),
             motors: g1::motors(),
             eyes: g1::eyes(),
             shape,
             is_wary: has("ahead"),
         };
-        let (mut control, limbs) = (g1::control::<f32>(friction), g1::limbs());
+        // What it believes that it is.
+        let body = if has("unweighed") {
+            g1::without_battery(&g1::PARTS)
+        } else {
+            g1::robot()
+        };
+        let (mut control, limbs) = (g1::control_of::<f32>(&body, friction), g1::limbs());
         if has("motors") {
             control = control.with_motors(robot.motors.map(|motor| motor.cast()));
         }
         let ground = Ground {
             watch: watches.then(|| robot.watch(g1::map(), !has("sees-only"))),
             looks: has("looks"),
-            feel: feels.then(|| g1::feel(friction)),
+            feel: feels.then(|| g1::feel_of(&body, friction)),
             stands: [None; _],
             grips: vec![],
             fingers: vec![],
@@ -658,8 +681,8 @@ fn main() -> anyhow::Result<()> {
         if has("ahead") {
             return strides_on(
                 &robot,
-                (g1::sense(), g1::touch(), ground),
-                g1::strides(&g1::robot(), friction),
+                (g1::sense_of(&body), g1::touch_of(&body), ground),
+                g1::strides(&body, friction),
                 (&how, g1::LIMITS),
                 |state, aim, friction, turning, leaps| {
                     let control = believing(&g1::strider(&control), friction);
@@ -670,10 +693,14 @@ fn main() -> anyhow::Result<()> {
         // Whoever chooses where to step may have to get up high stairs.
         let climbs = chooser.is_some();
         return robot.run(
-            g1::sense(),
-            g1::touch(),
+            g1::sense_of(&body),
+            g1::touch_of(&body),
             ground,
-            walks(planning(g1::walk(), has("plans")), chooser, g1::stroll),
+            walks(
+                planning(g1::walk_of(&body), has("plans")),
+                chooser,
+                g1::stroll,
+            ),
             |_, state, aim, friction| {
                 let control = believing(&control, friction);
                 if is_careless {
@@ -694,7 +721,7 @@ fn main() -> anyhow::Result<()> {
             ends: atlas::PARTS.map(|part| part.ends),
             start: atlas::standing(),
             sensor: atlas::SENSOR,
-            sticky: atlas::STICKY,
+            sticky: Sticky::Guess(atlas::STICKY),
             motors: atlas::motors(),
             eyes: atlas::eyes(),
             shape: atlas::shape().to_vec(),
@@ -749,7 +776,7 @@ fn main() -> anyhow::Result<()> {
             ends: go2::ends(),
             start: go2::standing(),
             sensor: go2::sensor().place.into(),
-            sticky: go2::STICKY,
+            sticky: Sticky::Guess(go2::STICKY),
             motors: go2::motors(),
             eyes: go2::eyes(),
             shape: go2::shape().to_vec(),
@@ -806,7 +833,7 @@ fn main() -> anyhow::Result<()> {
         ends: core::array::from_fn(|i| four_legs::ENDS[i % 3]),
         start: four_legs::standing(),
         sensor: [0.02, 0.0, 0.03],
-        sticky: 0.0,
+        sticky: Sticky::Guess(0.0),
         motors: four_legs::motors(),
         eyes: four_legs::eyes(),
         shape: four_legs::shape().to_vec(),
