@@ -1,4 +1,4 @@
-//! What our estimators think of the sensors of a real ANYmal D.
+//! What our estimators think of the sensors of a real `ANYmal` D.
 //!
 //! `py/anymal_real.py` starts this, and gives it one line for each step: the time in s, then angles, speeds and torques of the 12 joints, the gyroscope and the accelerometer. It answers with where the robot is, how it is turned (w first),
 //! how fast it moves in the axes of its room, how hard each foot is pushed up, which feet stand (1 or 0), and what it thinks that the gyroscope says at rest.

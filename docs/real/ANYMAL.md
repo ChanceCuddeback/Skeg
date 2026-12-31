@@ -29,6 +29,8 @@ For comparison: somebody who always guesses the average speed is off by 0.17 to 
 
 **PIL-2 is the fair one.** We had already seen SNOW-1 and SPX-1 when we changed the numbers. PIL-2 came after that, and nothing was changed for it. There, the new numbers are better after 10 m, but worse for the whole path, so over long ways, it is not clear that they help.
 
+`--try` has nine pairs of numbers for SNOW-1 and SPX-1. With a `slip` of 0.1 instead of 0.05, both drift a bit less (2.6 and 0.9 %), but in snow, the speed is off by twice as much. So we left that one as it is.
+
 ## Which feet stand
 
 `Touch` agrees with the robot's own estimator for 92 to 96 % of the steps and feet, and on how hard the ground pushes each foot, nearly completely (correlation 0.98 to 0.99). At rest, it finds a robot of 64.5 to 65.9 kg, and the robot itself 64.2 to 64.9 kg. **Those are not measurements.** Nobody measured either one, there are no switches or scales in the feet.

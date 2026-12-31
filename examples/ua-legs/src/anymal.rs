@@ -1,6 +1,6 @@
-//! What an ANYmal D feels, a real robot with four legs and 57 kg, for our own estimators. See `docs/real/ANYMAL.md`.
+//! What an `ANYmal` D feels, a real robot with four legs and 57 kg, for our own estimators. See `docs/real/ANYMAL.md`.
 //!
-//! The robot comes from the simplified description that its maker, ANYbotics, publishes. Nobody steers it here: `anymal_real` only listens to what somebody recorded.
+//! The robot comes from the simplified description that its maker, `ANYbotics`, publishes. Nobody steers it here: `anymal_real` only listens to what somebody recorded.
 
 use skeg::{
     Controller, Elapsed,
@@ -35,7 +35,7 @@ fn part(robot: &Robot, name: &str) -> Part {
     robot.part(name).expect("the file has it").clone()
 }
 
-/// All of it, as ANYbotics describes it, without what it carries.
+/// All of it, as `ANYbotics` describes it, without what it carries.
 ///
 /// Its motors move the joints through springs, and the torques are measured behind them. So they say nothing about the rotors, and those are not here.
 ///
@@ -46,7 +46,7 @@ pub fn robot() -> Floating<f64, JOINTS> {
     file().floating().expect("12 joints")
 }
 
-/// What ANYbotics calls each joint, in our order.
+/// What `ANYbotics` calls each joint, in our order.
 pub fn names() -> Vec<String> {
     let robot = file();
     robot

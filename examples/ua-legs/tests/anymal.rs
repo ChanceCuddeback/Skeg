@@ -1,4 +1,4 @@
-//! What our estimators make of a real ANYmal D that starts to walk. `py/anymal_real.py --write` took 4 s from a recording of ETH Zürich, and satellites say how fast it really was.
+//! What our estimators make of a real `ANYmal` D that starts to walk. `py/anymal_real.py --write` took 4 s from a recording of ETH Zürich, and satellites say how fast it really was.
 
 use skeg::{Elapsed, nalgebra::Vector3};
 use ua_legs::anymal::{FEELS, FEET, Feeler, names, robot};
