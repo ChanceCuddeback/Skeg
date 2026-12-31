@@ -673,7 +673,17 @@ impl<
             .filter_map(|sole| Some(sole.z - spot(&sole.xy())?))
             .fold(Vector2::zeros(), |sum, off| sum + Vector2::new(off, 1.0));
         let (to, lands) = if off.y > 0.0 {
-            let to = ground.safe(&to, leap.within)?;
+            // It lands straight ahead, or it waits until it knows more. To the side, it would have to catch itself, and much less far is still on this side of an edge.
+            let to = if let Some(ahead) = (to - middle.xy()).try_normalize(1e-3) {
+                let (more, less) = ((leap.within / RING) as u32, 2);
+                (0..=more)
+                    .map(f64::from)
+                    .chain((1..=less).map(|k| -f64::from(k)))
+                    .map(|k| to + ahead * (RING * k))
+                    .find(|place| ground.safe(place, 0.0).is_some())?
+            } else {
+                ground.safe(&to, leap.within)?
+            };
             (to, spot(&to)? + off.x / off.y)
         } else {
             // Whoever sees nothing believes that it goes on like below the feet.
