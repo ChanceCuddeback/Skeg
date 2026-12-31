@@ -155,6 +155,9 @@ pub fn sense<S: Real>() -> Sense<S, JOINTS, CORNERS> {
     Sense::new(robot().cast(), feet(1.0), inertial(), real(0.1))
 }
 
+/// A foot that carries more than this stands, in N. That has to be clearly less than what a leg of 18 kg pushes while it looks for the ground, or it never notices that it has found it.
+const LIGHT: f64 = 90.0;
+
 /// How it knows which feet stand if they have no switches.
 pub fn touch<S: Real>() -> Touch<S, JOINTS, CORNERS, 24> {
     let noise = Noise {
@@ -166,7 +169,7 @@ pub fn touch<S: Real>() -> Touch<S, JOINTS, CORNERS, 24> {
         feet(1.0),
         inertial(),
         noise,
-        real(200.0),
+        real(LIGHT),
         real(0.008),
     )
 }
