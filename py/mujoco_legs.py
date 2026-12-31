@@ -51,6 +51,10 @@ EDGE = 0.4
 # How many stairs there are. Behind them, it is level.
 STAIRS = 12
 SECONDS, EVERY, STEP = 10.5, 2, 0.001
+# How long the ground gives way, in s (`solref`). This is MuJoCo's own number. For a robot that lands from a jump, it is too soft: `docs/real/LANDINGS.md` finds 0.008, and `mujoco_ahead.py` has that.
+GROUND = 0.02
+# If somebody measured the friction in its joints: so much more or less can it be on the day of the test.
+RUBS = 0.2
 # Robots that are not the G1, although they have flat feet: whose shapes they have.
 BIG = dict(atlas="atlas")
 # The shapes of its hips are inside of that of its pelvis. The description also lets them go through each other.
@@ -239,6 +243,14 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, h
     model.body_mass[parts] *= scales
     model.body_inertia[parts] *= scales[:, None]
     strength = other.uniform(1 - unlike, 1 + unlike, size=n)
+    if unlike > 0 and np.ndim(control.sticky) > 0:
+        # The robot measured how much its joints rub, but that changes with the load and the cold.
+        rubs = np.random.default_rng([seed, 2]).uniform(1 - RUBS, 1 + RUBS, size=n)
+        model.dof_frictionloss[robot.order[6:]] *= rubs
+        for a, b in control.pairs:
+            for way in (1, -1):
+                model.tendon_frictionloss[model.tendon(f"motor{a}_{b}_{way}").id] *= rubs[a]
+    model.geom_solref[model.geom_solref[:, 0] == 0.02, 0] = GROUND
     # In N m. A robot that is five times as heavy has motors that are as many times stronger, and so is their noise.
     rough_motors = 1.6 if what in BIG else 0.3
     mujoco.mj_setConst(model, data)

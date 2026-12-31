@@ -15,6 +15,7 @@
 //! - `sees`: the same, but the map does not change how it walks. With `sees-only`, its feet do not correct the map.
 //! - `plans`: it plans three steps ahead instead of one.
 //! - `exact`, `nearest`, `sparse`, `grid`, `route`, `tree`: that [`Planner`](skeg_body::steps::Planner) chooses where to step, so that no foot lands on an edge.
+//! - `unoiled`: a G1 does not know how much its joints rub, see [`Rub`].
 //! - `unweighed`: a humanoid that walks does not know that its battery is there, see [`g1::without_battery`].
 //! - `motors`: it knows how strong its motors are at each speed, and does not ask them for more, see [`WholeBody::with_motors`].
 //! - `ahead`: another controller, which looks 0.8 s ahead with the momentum of the whole robot, see [`Stride`](skeg_body::stride::Stride). With `jogs`, it goes for an outing in which it walks and jogs. With `jumps`, `turns`, `climbs`, `hops-back`, `hops-up` or `drops`, it stands and leaps once: ahead, with a quarter turn, onto what is in front of it, back, as high as it can, or down from where it is.
@@ -31,7 +32,7 @@ use skeg::{
     nalgebra::{SVector, Vector2, Vector3},
 };
 use skeg_body::{
-    Aim, Effort, Feel, Felt, Floating, Foot, Footing, Joints, Limb, Motor, Seen, Sense, Spot,
+    Aim, Effort, Feel, Felt, Floating, Foot, Footing, Joints, Limb, Motor, Rub, Seen, Sense, Spot,
     State, Step, Strained, Terrain, Touch, Trodden, Walk, WholeBody, Wish, steps::Region,
     stride::Want,
 };
@@ -71,6 +72,9 @@ enum Sticky<const N: usize> {
     Known([f64; N], Vec<[usize; 2]>),
 }
 
+/// Slower than that, in rad/s, a joint may just as well rest.
+const SLOW: f32 = 0.2;
+
 /// What the simulation has to know about a robot.
 struct Machine<const N: usize, const F: usize> {
     robot: Floating<f64, N>,
@@ -81,8 +85,10 @@ struct Machine<const N: usize, const F: usize> {
     start: State<f64, N>,
     /// Where its gyroscope and its accelerometer are on the base.
     sensor: [f64; 3],
-    /// Friction in each joint, in N m. The controller does not know about it.
+    /// Friction in each joint, in N m.
     sticky: Sticky<N>,
+    /// How much of that the robot knows about itself.
+    rub: Rub<f32, N>,
     /// What its motors can really do. The controller does not know about that either.
     motors: [Motor<f64>; N],
     eyes: [Eye<f64>; 2],
@@ -246,7 +252,8 @@ impl<const N: usize, const F: usize> Machine<N, F> {
                     joints: felt.joints,
                     standing: [false; T],
                 },
-                torques: SVector::from_column_slice(torques),
+                // What arrives at the joints, and not what the motors give.
+                torques: SVector::from_column_slice(torques) - self.rub.takes(&felt.joints.speeds),
                 planned: core::array::from_fn(|f| f < F && planned[f]),
             };
             let touched = touch.step(&strained, time).context("it feels nonsense")?;
@@ -299,8 +306,8 @@ impl<const N: usize, const F: usize> Machine<N, F> {
             planned = aim.feet.map(|step| matches!(step, Step::Stands(_)));
             let answers = effort.pushes.iter().flat_map(|push| push.iter().copied());
             let turn = state.pose.turn;
-            let answer = effort
-                .torques
+            let torques = effort.torques + self.rub.takes(&felt.joints.speeds);
+            let answer = torques
                 .iter()
                 .copied()
                 .chain(answers)
@@ -554,6 +561,11 @@ fn main() -> anyhow::Result<()> {
             start: g1::standing(),
             sensor: g1::SENSOR,
             sticky: Sticky::Known(g1::sticky(), g1::SHARED.to_vec()),
+            rub: if has("unoiled") {
+                Rub::none()
+            } else {
+                Rub::new(g1::sticky().map(|x| x as f32), SLOW)
+            },
             motors: g1::motors(),
             eyes: g1::eyes(),
             shape,
@@ -722,6 +734,7 @@ fn main() -> anyhow::Result<()> {
             start: atlas::standing(),
             sensor: atlas::SENSOR,
             sticky: Sticky::Guess(atlas::STICKY),
+            rub: Rub::none(),
             motors: atlas::motors(),
             eyes: atlas::eyes(),
             shape: atlas::shape().to_vec(),
@@ -777,6 +790,7 @@ fn main() -> anyhow::Result<()> {
             start: go2::standing(),
             sensor: go2::sensor().place.into(),
             sticky: Sticky::Guess(go2::STICKY),
+            rub: Rub::none(),
             motors: go2::motors(),
             eyes: go2::eyes(),
             shape: go2::shape().to_vec(),
@@ -834,6 +848,7 @@ fn main() -> anyhow::Result<()> {
         start: four_legs::standing(),
         sensor: [0.02, 0.0, 0.03],
         sticky: Sticky::Guess(0.0),
+        rub: Rub::none(),
         motors: four_legs::motors(),
         eyes: four_legs::eyes(),
         shape: four_legs::shape().to_vec(),

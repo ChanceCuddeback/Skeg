@@ -20,9 +20,12 @@ from pathlib import Path
 
 import numpy as np
 
+import mujoco_legs
 from mujoco_legs import ROOT, simulate, stays_up
 from mujoco_sight import Sight
 
+# As hard as the ground was for a real robot that landed, see `docs/real/LANDINGS.md`. `--ground 0.02` is the soft one of MuJoCo.
+mujoco_legs.GROUND = float(sys.argv[sys.argv.index("--ground") + 1]) if "--ground" in sys.argv else 0.008
 SHOVES = (300, 360, 450)
 GROUNDS = {"level": {}, "8° up": dict(slope=8), "10° down": dict(slope=-10), "12° up": dict(slope=12), "friction of 0.2": dict(friction=0.2), "snow, 3 cm": dict(friction=0.4, sink=0.03)}
 

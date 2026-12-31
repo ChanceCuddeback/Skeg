@@ -66,7 +66,7 @@ impl<S: Real, const N: usize> Rub<S, N> {
     #[must_use]
     pub fn takes(&self, speeds: &SVector<S, N>) -> SVector<S, N> {
         self.most
-            .zip_map(speeds, |most, speed| most * (speed / self.slow).tanh())
+            .zip_map(speeds, |most, speed| most * ComplexField::tanh(speed / self.slow))
     }
 }
 
