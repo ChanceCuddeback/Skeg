@@ -302,7 +302,7 @@ fn who_sees_stones_lifts_its_feet_higher() {
         worlds.tell([0.5, 0.0, 0.0]);
         worlds.start().unwrap();
         let (nothing, mut out) = (vec![0.0; 32 * worlds.does()], Batch::default());
-        let mut most = vec![0.0_f32; 32];
+        let mut most = [0.0_f32; 32];
         for _ in 0..40 {
             worlds.step(&nothing, &mut out).unwrap();
             for (most, place) in most.iter_mut().zip(worlds.moved().places.chunks(36)) {

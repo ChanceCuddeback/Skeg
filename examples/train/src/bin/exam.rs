@@ -105,7 +105,9 @@ fn main() -> anyhow::Result<()> {
         "{:<12} told: ahead, left, turning    does                     off by (RMS)         fell         on edges",
         "ground"
     );
-    if place != "level" {
+    if place == "level" {
+        exam("level", None, &TOLD)?;
+    } else {
         let kinds = Kind::ALL.into_iter();
         let kinds =
             kinds.filter(|kind| place == "rough" || place == format!("{kind:?}").to_lowercase());
@@ -115,8 +117,6 @@ fn main() -> anyhow::Result<()> {
                 exam(&name, Some(Ground::only(kind, *hard, seed)), &ROUGH)?;
             }
         }
-    } else {
-        exam("level", None, &TOLD)?;
     }
     if let Some(to) = to {
         std::fs::write(&to, lines)?;
