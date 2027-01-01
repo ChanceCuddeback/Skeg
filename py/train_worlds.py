@@ -33,6 +33,12 @@ OPTIONS = words.parse_args()
 SAYS = os.fdopen(os.dup(1), "wb", buffering=0)
 os.dup2(2, 1)
 HEARS = sys.stdin.buffer
+if os.name == "nt":
+    # Windows would turn some bytes into line ends.
+    import msvcrt
+
+    for stream in (SAYS, HEARS):
+        msvcrt.setmode(stream.fileno(), os.O_BINARY)
 
 
 def varied(model, count):
