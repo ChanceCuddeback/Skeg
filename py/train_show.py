@@ -56,7 +56,7 @@ def main():
         other.vis.global_.offwidth, other.vis.global_.offheight = 960, 720
         robot = other
     # From so far away one sees all of it. Its back is its first body.
-    far, back = (3.0 if rows[0, 2] > 0.5 else 1.8), 1
+    far, back = (2.3 if rows[0, 2] > 0.5 else 1.8), 1
     data = mujoco.MjData(robot)
 
     def put(row):
@@ -86,6 +86,9 @@ def main():
         for row in rows[::2]:
             put(row)
             pen.update_scene(data, eye)
+            # Without a graphics card, the shadows of a robot with its real shape take longer than all the rest.
+            for flag in (mujoco.mjtRndFlag.mjRND_SHADOW, mujoco.mjtRndFlag.mjRND_REFLECTION):
+                pen.scene.flags[flag] = not words.look
             picture = Image.fromarray(pen.render())
             ahead, left, turning = row[robot.nq :]
             ImageDraw.Draw(picture).text((24, 20), f"told: {ahead:+.1f} m/s ahead, {left:+.1f} m/s left, {turning:+.1f} rad/s turning", font=font, fill="white")
