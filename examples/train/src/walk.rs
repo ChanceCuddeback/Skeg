@@ -57,6 +57,9 @@ const UNDER: [[f32; 2]; 4] = [[0.08, 0.03], [0.08, -0.03], [-0.08, 0.03], [-0.08
 /// What a foot in the air can get caught on: below it, and ahead of it.
 const AHEAD: [[f32; 2]; 4] = [[0.0, 0.0], [0.08, 0.0], [0.14, 0.0], [0.2, 0.0]];
 
+/// On ground that goes up and down by the second number of m or more, it lifts its feet higher by that part, if it sees that. Below the first one, it does nothing about it.
+const HIGHER: (f32, [f32; 2]) = (0.7, [0.04, 0.12]);
+
 /// A leg with six joints lifts its foot like that (a reference motion): hip, knee and ankle, and how far each bends, in rad. To find that by chance takes them very long.
 const BENDS: [(usize, f32); 3] = [(0, -0.3), (3, 0.6), (4, -0.3)];
 
@@ -430,10 +433,20 @@ impl Walk {
     }
 
     /// How far the joints of a leg bend at this time of its beat, see [`BENDS`]: all the way in the middle of its swing, and not at all while it stands.
-    fn bends(leg: usize, beat: f32) -> [(usize, f32); 3] {
+    fn bends(leg: usize, beat: f32, lifts: f32) -> [(usize, f32); 3] {
         let swings = (beat - STANDS).max(0.0) / (1.0 - STANDS);
         let part = (core::f32::consts::PI * swings).sin();
-        BENDS.map(|(k, most)| (6 * leg + k, part * most))
+        BENDS.map(|(k, most)| (6 * leg + k, part * most * lifts))
+    }
+
+    /// How much higher than usual a robot lifts its feet, because it sees rough ground. 1 if it sees nothing like that.
+    fn lifts(&self, i: usize) -> f32 {
+        let Some(sight) = self.sights.get(i).filter(|_| !self.is_shut) else {
+            return 1.0;
+        };
+        let rough = sight.rough(self.robots.machine().stands[2]);
+        // So much, it also sees on level ground.
+        1.0 + HIGHER.0 * ((rough - HIGHER.1[0]) / (HIGHER.1[1] - HIGHER.1[0])).clamp(0.0, 1.0)
     }
 
     /// Whether it is told to go anywhere.
@@ -556,7 +569,7 @@ impl Walk {
             // Where each sole is, and how it moves.
             let soles = &self.moved.feet[i * machine.feels + machine.feet..];
             let (soles, _) = soles.as_chunks::<6>();
-            let mut steps = 0.0;
+            let (mut steps, lifts) = (0.0, self.lifts(i));
             let pushes: Vec<f32> = self.moved.feet[i * machine.feels..][..machine.feet]
                 .chunks(self.manner.points)
                 .map(|points| points.iter().sum())
@@ -581,7 +594,7 @@ impl Walk {
                     let high = sole[2] - self.around(place, sole, &AHEAD)[1];
                     steps += 0.3 * (high / LIFTS).clamp(0.0, 1.0);
                     // And it bends about as it should.
-                    let off = Self::bends(leg, beat)
+                    let off = Self::bends(leg, beat, lifts)
                         .map(|(k, bends)| joints[k] - machine.stands[7 + k] - bends);
                     steps += 0.6 * (-2.0 * squares(&mut off.into_iter()).sqrt()).exp();
                 }
@@ -721,9 +734,10 @@ impl Worlds for Walk {
             .enumerate()
         {
             if let Some(beats) = self.beats(i).filter(|_| self.walks(i)) {
+                let lifts = self.lifts(i);
                 // It marches on the spot by itself. It learns what it takes not to fall then, and to get anywhere.
                 for (leg, beat) in beats.into_iter().enumerate() {
-                    for (k, bends) in Self::bends(leg, beat) {
+                    for (k, bends) in Self::bends(leg, beat, lifts) {
                         goals[k] += bends;
                     }
                     // That foot comes down at the start of its beat, ahead of it, and the arm is behind it then.

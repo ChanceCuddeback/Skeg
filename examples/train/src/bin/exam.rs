@@ -4,7 +4,7 @@
 //! cargo run --release -p skeg-train --bin exam -- go2 output/go2/policy.txt
 //! ```
 //!
-//! With `--ground rough`, they walk on each kind of rough ground, half as hard as the hardest of their course, and on the hardest. With the name of a kind, such as `stones`, they only walk on that.
+//! With `--ground rough`, they walk on each kind of rough ground, half as hard as the hardest of their course, and on the hardest. With the name of a kind, such as `stones`, they only walk on that. `--hard 1.5` takes ground that is harder than all of the course.
 //!
 //! `--eyes lidar` is for those that learned with one, and with `--eyes shut`, those see nothing.
 //!
@@ -38,7 +38,7 @@ fn main() -> anyhow::Result<()> {
     let policy = Policy::load(words.next().context("which policy?")?)?;
     let (mut count, mut seed, mut to) = (100, 1000, None);
     let (mut engine, mut card) = ("cores".to_owned(), "cuda:0".to_owned());
-    let mut place = "level".to_owned();
+    let (mut place, mut hards) = ("level".to_owned(), vec![0.5, 1.0]);
     let mut eyes = "none".to_owned();
     while let Some(word) = words.next() {
         let value = words
@@ -50,6 +50,10 @@ fn main() -> anyhow::Result<()> {
             "--engine" => engine = value,
             "--device" => card = value,
             "--ground" => place = value,
+            "--hard" => {
+                let all: Result<_, _> = value.split(',').map(str::parse).collect();
+                hards = all?;
+            }
             "--eyes" => eyes = value,
             "--to" => to = Some(value),
             _ => bail!("nobody knows {word}"),
@@ -102,9 +106,9 @@ fn main() -> anyhow::Result<()> {
         let kinds =
             kinds.filter(|kind| place == "rough" || place == format!("{kind:?}").to_lowercase());
         for kind in kinds {
-            for hard in [0.5, 1.0] {
+            for hard in &hards {
                 let name = format!("{kind:?} {:.0} %", 100.0 * hard).to_lowercase();
-                exam(&name, Some(Ground::only(kind, hard, seed)), &ROUGH)?;
+                exam(&name, Some(Ground::only(kind, *hard, seed)), &ROUGH)?;
             }
         }
     } else {

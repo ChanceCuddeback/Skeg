@@ -55,7 +55,7 @@ impl Ground {
         })
     }
 
-    /// The same everywhere, for an exam. `hard` is from 0 (level) to 1 (the hardest of a course).
+    /// The same everywhere, for an exam. `hard` is from 0 (level) to 1 (the hardest of a course), or more.
     #[must_use]
     pub fn only(kind: Kind, hard: f32, seed: u64) -> Self {
         Self::new([7, 7], seed, |_| (kind, hard))

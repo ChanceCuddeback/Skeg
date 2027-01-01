@@ -209,6 +209,17 @@ impl Sight {
         }
     }
 
+    /// How much the ground around it goes up and down in what it sees, in m. `high` is as for [`Self::sees`].
+    pub(crate) fn rough(&self, high: f32) -> f32 {
+        let mut seen = Vec::with_capacity(SEES);
+        // Where it knows nothing, it expects the ground below its feet.
+        self.sees(high, &mut seen);
+        let ends = seen
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(a, b), x| (a.min(*x), b.max(*x)));
+        ends.1 - ends.0
+    }
+
     /// The same places in the room, if the robot is there.
     #[cfg(test)]
     fn asks(at: &At) -> impl Iterator<Item = Vector2<f32>> {
