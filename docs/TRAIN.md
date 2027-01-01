@@ -118,7 +118,7 @@ With 1024 robots and a small network on two cores (`--engine cores --count 1024 
 
 **What is still weak:** large stones and steep hills. Up a steep hill, it gets slower (0.35 m/s instead of 0.5). Its left arm swings about twice as far as its right one: nothing tells it that both sides are the same.
 
-**Our first run was made before three things changed:** its arms did not swing by themselves, twisting was free, and turning counted in each moment. Only the second one has those. So the first command above is a bit better than what we did, and nobody has run all of it yet.
+**Our first run was made before three things changed:** its arms did not swing by themselves, twisting was free, and turning counted in each moment. Only the second one has those. So the first command above is not quite what we did. We tried its first 300 rounds from nothing: after 7 million steps, most of them stayed up and the first ones went on to harder ground, about 40 rounds later than in our first run. Nobody has run all of it yet.
 
 **What we learned on the way:**
 
