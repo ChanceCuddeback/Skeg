@@ -377,8 +377,10 @@ def varied(seed, friction=0.6, slope=0.0, stairs=None, sink=0.0):
 
 
 def is_upright(run):
-    """Whether it never leaned over by more than 60°. Its height alone does not tell: a robot that lies on its hands may have its pelvis nearly as high as one that stands."""
-    return bool((1 - 2 * (run[:, 5] ** 2 + run[:, 6] ** 2)).min() > 0.5)
+    """Whether it leans over by less than 45° in the last half second. Its height alone does not tell: a robot that lies on its hands may have its pelvis nearly as high as one that stands.
+    Before that, it may lean as far as it wants: after a leap down, a G1 can lean over by 65° and still catch itself."""
+    end = run[run[:, 0] > run[-1, 0] - 0.5]
+    return bool((1 - 2 * (end[:, 5] ** 2 + end[:, 6] ** 2)).min() > 0.7)
 
 
 def stays_up(job):
