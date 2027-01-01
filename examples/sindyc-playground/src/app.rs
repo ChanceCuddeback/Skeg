@@ -10,15 +10,16 @@ use egui_plot::{
 };
 
 use crate::{
-    ball::{DT, SECRET, height},
+    ball::{DT, Terms, World},
     control::STEP,
-    learn::{Found, Method},
+    learn::{Found, Kind, Method},
     lesson::LESSONS,
     story::{CONTROL, FAR, MOST, Phase, Recording, Story, TEST},
 };
 
 const BLUE: Color32 = Color32::from_rgb(70, 150, 230);
 const ORANGE: Color32 = Color32::from_rgb(230, 130, 40);
+const PURPLE: Color32 = Color32::from_rgb(190, 90, 200);
 const GREEN: Color32 = Color32::from_rgb(20, 170, 125);
 const GRAY: Color32 = Color32::from_rgb(140, 140, 140);
 const RED: Color32 = Color32::from_rgb(220, 70, 60);
@@ -30,6 +31,10 @@ const SIZES: (f64, f64) = (-3.5, 1.2);
 const THRESHOLDS: RangeInclusive<f64> = 0.001..=3.0;
 /// Above this, the terms cannot be told apart.
 const CONFUSED: f64 = 1e7;
+/// The smallest and the largest error of a guess in the plot, as powers of 10.
+const ERRORS: (f64, f64) = (-3.0, 2.0);
+/// If the best guess is worse than this, none is right.
+const HOPELESS: f64 = 0.5;
 /// A plot has room for the names of this many terms.
 const NAMED: usize = 20;
 
@@ -109,7 +114,7 @@ impl SindycApp {
     // ---------------------------------------------------------------- controls
 
     fn controls(&mut self, ui: &mut egui::Ui) {
-        ui.heading("SINDYc playground");
+        ui.heading("SINDy playground");
         self.lesson_ui(ui);
         ui.separator();
         self.time_ui(ui);
@@ -156,7 +161,7 @@ impl SindycApp {
                 &mut self.shows_truth,
                 RichText::new("the answer").color(GREEN),
             )
-            .on_hover_text("What the ball really does. SINDYc never sees it.");
+            .on_hover_text("What the ball really does. The method never sees it.");
         });
         ui.add(
             egui::Slider::new(&mut self.speed, 0.5..=10.0)
@@ -178,9 +183,16 @@ impl SindycApp {
         )
         .on_hover_text("Or drag the red line.");
         ui.horizontal(|ui| {
-            ui.checkbox(&mut method.knows_push, "knows the push u");
+            for (kind, name, what) in [
+                (Kind::Sindy, "SINDy", "A sum of terms with x and v."),
+                (Kind::Sindyc, "SINDYc", "Also terms with the push u."),
+                (Kind::SindyPi, "SINDy-PI", "Also a fraction of two sums."),
+            ] {
+                ui.selectable_value(&mut method.kind, kind, name)
+                    .on_hover_text(what);
+            }
             ui.separator();
-            ui.label("powers up to");
+            ui.label("powers to");
             for order in 1..=4 {
                 ui.selectable_value(&mut method.order, order, order.to_string());
             }
@@ -188,7 +200,12 @@ impl SindycApp {
         self.look_again(method);
 
         let mut recording = self.recording;
-        ui.strong("Recording");
+        ui.horizontal(|ui| {
+            ui.strong("Recording");
+            ui.label("of a ball with a hill of");
+            ui.selectable_value(&mut recording.world, World::Ground, "ground");
+            ui.selectable_value(&mut recording.world, World::Magnet, "magnet");
+        });
         ui.add(
             egui::Slider::new(&mut recording.seconds, 5.0..=60.0)
                 .step_by(1.0)
@@ -236,16 +253,26 @@ impl SindycApp {
         let wide = f64::from(rect.width()) / (2.0 * EDGE);
         // Steeper than it is, or one would hardly see the hill.
         let tall = f64::from(rect.height()) * 1.05;
+        let world = self.story.recording().world;
         let at = |x: f64| {
             Pos2::new(
                 rect.center().x + (x * wide) as f32,
-                rect.bottom() - 14.0 - ((height(x) + 0.25) * tall) as f32,
+                rect.bottom() - 14.0 - ((world.height(x) + 0.25) * tall) as f32,
             )
         };
         let ground: Vec<Pos2> = (-100..=100)
             .map(|k| at(f64::from(k) * EDGE / 100.0))
             .collect();
         painter.add(egui::Shape::line(ground, Stroke::new(3.0, GRAY)));
+
+        if world == World::Magnet {
+            let size = Vec2::new(34.0, 14.0);
+            for (side, color) in [(-0.5, RED), (0.5, BLUE)] {
+                let middle = at(0.0) + Vec2::new(side * size.x, 16.0);
+                let half = egui::Rect::from_center_size(middle, size);
+                painter.rect_filled(half, CornerRadius::ZERO, color);
+            }
+        }
 
         let ball = |x: f64| at(x) - Vec2::new(0.0, 13.0);
         let top = at(0.0);
@@ -296,47 +323,56 @@ impl SindycApp {
     // ---------------------------------------------------------------- the equation
 
     fn equation(&self, ui: &mut egui::Ui) {
-        let (first, second) = match self.story.found() {
-            Some(found) => {
-                let equations = found.model.equations(found.variables());
-                let is_long = |text: &String| text.chars().count() > 110;
-                let terms = |j: usize| {
-                    let all = (0..found.model.xi.nrows()).map(|i| found.model.xi[(i, j)]);
-                    all.filter(|c| *c != 0.0).count()
-                };
-                let text = |j: usize| {
-                    if is_long(&equations[j]) {
-                        let name = ["x'", "v'"][j];
-                        format!("{name} = … {} terms …", terms(j))
-                    } else {
-                        pretty(&equations[j])
-                    }
-                };
-                (text(0), text(1))
-            }
-            None => ("x' = ?".into(), "v' = ?   It needs more data.".into()),
+        let [first, second] = match self.story.found() {
+            Some(found) => short_equations(found),
+            None => ["x' = ?", "v' = ?   It needs more data."].map(String::from),
         };
         for line in [first, second] {
-            ui.label(RichText::new(line).size(17.0).color(BLUE).strong());
+            let (top, bottom) = match line.split_once(" / ") {
+                Some((top, bottom)) => (format!("{top} / "), bottom),
+                None => (line, ""),
+            };
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                for (text, color) in [(top.as_str(), BLUE), (bottom, PURPLE)] {
+                    ui.label(RichText::new(text).size(17.0).color(color).strong());
+                }
+            });
         }
         // Always there, so that nothing jumps.
         let answer = if self.shows_truth {
-            "The answer:  x' = v   and   v' = x - 0.2 v + u - x³"
+            format!("The answer:  {}", self.recording.world.answer())
         } else {
-            " "
+            " ".into()
         };
         ui.label(RichText::new(answer).color(GREEN));
     }
 
-    fn term_plot(&mut self, ui: &mut egui::Ui, height: f32) {
+    /// The terms, and next to them the guesses, if there are any.
+    fn plots(&mut self, ui: &mut egui::Ui, height: f32) {
+        if self.method.kind != Kind::SindyPi {
+            self.term_plot(ui, height, ui.available_width());
+            return;
+        }
+        ui.horizontal(|ui| {
+            let wide = ui.available_width() - ui.spacing().item_spacing.x;
+            self.term_plot(ui, height, wide * 0.64);
+            self.guess_plot(ui, height);
+        });
+    }
+
+    fn term_plot(&mut self, ui: &mut egui::Ui, height: f32, width: f32) {
         let mut threshold = self.method.threshold;
         let found = self.story.found();
         let names = found.map(Found::names).unwrap_or_default();
         let count = names.len().max(NAMED);
+        let size = name_size(width, count);
         let color = ui.visuals().text_color();
+        let answer = self.shows_truth.then_some(self.recording.world);
         plot("terms", height)
+            .width(width)
             .y_axis_label("size in v'")
-            .y_axis_formatter(power)
+            .y_axis_formatter(power(SIZES.0))
             .y_grid_spacer(egui_plot::uniform_grid_spacer(|_| [4.0, 2.0, 1.0]))
             .show_axes([false, true])
             .show_grid([false, true])
@@ -344,25 +380,9 @@ impl SindycApp {
                 let right = count as f64 - 0.4;
                 let low = SIZES.0 - 0.7;
                 p.set_plot_bounds(PlotBounds::from_min_max([-0.6, low], [right, SIZES.1]));
-                for (i, name) in names.iter().enumerate() {
-                    let place = [i as f64, SIZES.0 - 0.1].into();
-                    let text = RichText::new(pretty(name)).size(13.0).color(color);
-                    p.text(Text::new("", place, text).anchor(Align2::CENTER_TOP));
-                }
+                term_names(p, &names, SIZES.0 - 0.1, size, color);
                 if let Some(found) = found {
-                    let before = |i: usize| found.before[(i, 1)];
-                    let after = |i: usize| found.model.xi[(i, 1)];
-                    let rows = found.model.xi.nrows();
-                    p.bar_chart(bars("before", rows, 0.8, GRAY.gamma_multiply(0.45), before));
-                    p.bar_chart(bars("after", rows, 0.5, BLUE, after));
-                    if self.shows_truth {
-                        p.points(
-                            Points::new("answer", truth(found))
-                                .shape(MarkerShape::Diamond)
-                                .color(GREEN)
-                                .radius(6.0),
-                        );
-                    }
+                    sizes(p, found, answer);
                 }
                 p.hline(
                     HLine::new("threshold", threshold.log10())
@@ -383,6 +403,43 @@ impl SindycApp {
         });
     }
 
+    /// How wrong each guess of `SINDy-PI` is.
+    fn guess_plot(&self, ui: &mut egui::Ui, height: f32) {
+        let found = self.story.found();
+        let names = found.map(Found::names_below).unwrap_or_default();
+        let count = names.len().max(NAMED / 2);
+        let size = name_size(ui.available_width(), count);
+        let color = ui.visuals().text_color();
+        plot("guesses", height)
+            .y_axis_label("error if v' × … is there")
+            .y_axis_formatter(power(ERRORS.0 - 0.1))
+            .y_grid_spacer(egui_plot::uniform_grid_spacer(|_| [4.0, 2.0, 1.0]))
+            .show_axes([false, true])
+            .show_grid([false, true])
+            .show(ui, |p| {
+                let right = count as f64 - 0.4;
+                let low = ERRORS.0 - 1.0;
+                p.set_plot_bounds(PlotBounds::from_min_max([-0.6, low], [right, ERRORS.1]));
+                term_names(p, &names, ERRORS.0 - 0.15, size, color);
+                p.hline(HLine::new("as bad as 0", 0.0).color(GRAY).width(2.0));
+                let Some(found) = found else {
+                    return;
+                };
+                for guess in &found.guesses {
+                    let (color, radius) = if found.winner == Some(guess.left) {
+                        (PURPLE, 7.0)
+                    } else {
+                        (GRAY, 4.5)
+                    };
+                    let error = guess.error.log10();
+                    if !error.is_nan() {
+                        let place = [guess.left as f64, error.clamp(ERRORS.0, ERRORS.1 - 0.1)];
+                        p.points(Points::new("", place).color(color).radius(radius));
+                    }
+                }
+            });
+    }
+
     // ---------------------------------------------------------------- verdicts
 
     fn verdicts(&self, ui: &mut egui::Ui) {
@@ -391,8 +448,11 @@ impl SindycApp {
             let found = self.story.found();
             if let Some(found) = found {
                 let count = found.model.nnz();
-                let all = 2 * found.model.xi.nrows();
-                ui.label(format!("{count} of {all} terms left."));
+                ui.label(format!("{count} of {} terms left.", found.choices()));
+                let error = found.winner.map(|i| found.guesses[i].error);
+                if error.is_some_and(|error| error.is_nan() || error > HOPELESS) {
+                    ui.colored_label(RED, "No guess is right.");
+                }
                 if found.confusion > CONFUSED {
                     ui.colored_label(RED, "Some terms cannot be told apart.");
                 }
@@ -516,36 +576,109 @@ impl SindycApp {
     }
 }
 
-/// The sizes of the terms of `v'` that are really there.
-fn truth(found: &Found) -> Vec<[f64; 2]> {
-    let mut points = Vec::new();
-    for (row, powers) in found.model.exponents().iter().enumerate() {
-        let power = |k: usize| powers.get(k).copied().unwrap_or(0);
-        let here = [power(0), power(1), power(2)];
-        if let Some((_, c)) = SECRET.iter().find(|(p, _)| *p == here) {
-            points.push([row as f64, c.abs().log10()]);
+/// The equations of `found`. Of a long sum, only how many terms it has.
+fn short_equations(found: &Found) -> [String; 2] {
+    let equations = found.model.equations(found.variables());
+    [0, 1].map(|j| {
+        if equations[j].chars().count() <= 110 {
+            return pretty(&equations[j]);
         }
+        let count = |all: &[f64]| all.iter().filter(|c| **c != 0.0).count();
+        let (name, ratio) = (["x'", "v'"][j], &found.model.equations[j]);
+        let top = count(&ratio.top);
+        if equations[j].contains(" / ") {
+            let bottom = count(&ratio.bottom);
+            format!("{name} = (… {top} terms …) / (… {bottom} terms …)")
+        } else {
+            format!("{name} = … {top} terms …")
+        }
+    })
+}
+
+/// As large as there is room for.
+fn name_size(width: f32, count: usize) -> f32 {
+    (width / count as f32 * 0.42).clamp(8.0, 13.0)
+}
+
+/// The names of terms below a plot.
+fn term_names(p: &mut PlotUi<'_>, names: &[String], y: f64, size: f32, color: Color32) {
+    for (i, name) in names.iter().enumerate() {
+        let text = RichText::new(pretty(name)).size(size).color(color);
+        p.text(Text::new("", [i as f64, y].into(), text).anchor(Align2::CENTER_TOP));
     }
-    points
+}
+
+/// Bars for the coefficients in `v'`, before and after the small ones were thrown out. For a fraction, those below the
+/// line stand on the right of those above it. Diamonds are what is right in `answer`.
+fn sizes(p: &mut PlotUi<'_>, found: &Found, answer: Option<World>) {
+    let (before, after) = (&found.before, &found.model.equations[1]);
+    let faint = GRAY.gamma_multiply(0.45);
+    let is_fraction = found.winner.is_some();
+    let (left, narrow) = if is_fraction {
+        (-0.21, 0.5)
+    } else {
+        (0.0, 1.0)
+    };
+    let above = |i: usize| Some(i as f64 + left);
+    let below = |i: usize| found.same_above(i).map(|i| i as f64 - left);
+    p.bar_chart(bars("before", &before.top, 0.8 * narrow, faint, above));
+    p.bar_chart(bars("after", &after.top, 0.5 * narrow, BLUE, above));
+    if is_fraction {
+        p.bar_chart(bars("before", &before.bottom, 0.8 * narrow, faint, below));
+        p.bar_chart(bars("after", &after.bottom, 0.5 * narrow, PURPLE, below));
+    }
+    let Some((top, bottom)) = answer.map(World::secret) else {
+        return;
+    };
+    let mut points = Vec::new();
+    if is_fraction {
+        points.extend(places(bottom, found.model.bottom_exponents(), below));
+    }
+    // A sum cannot have the terms of a fraction.
+    if is_fraction || bottom.len() == 1 {
+        points.extend(places(top, found.model.top_exponents(), above));
+    }
+    p.points(
+        Points::new("answer", points)
+            .shape(MarkerShape::Diamond)
+            .color(GREEN)
+            .radius(6.0),
+    );
+}
+
+/// Where `terms` are in a plot of their sizes.
+fn places(
+    terms: Terms,
+    exponents: &[Vec<usize>],
+    place: impl Fn(usize) -> Option<f64>,
+) -> Vec<[f64; 2]> {
+    let find = |(powers, c): &([usize; 3], f64)| {
+        let same = |all: &Vec<usize>| (0..3).all(|k| all.get(k).unwrap_or(&0) == &powers[k]);
+        let row = exponents.iter().position(same)?;
+        Some([place(row)?, c.abs().log10()])
+    };
+    terms.iter().filter_map(find).collect()
 }
 
 /// A bar for each coefficient that is not 0, on a logarithmic scale.
 fn bars(
     name: &str,
-    rows: usize,
+    coefficients: &[f64],
     width: f64,
     color: Color32,
-    size: impl Fn(usize) -> f64,
+    place: impl Fn(usize) -> Option<f64>,
 ) -> BarChart {
-    let bars = (0..rows)
-        .filter(|&i| size(i) != 0.0 && size(i).is_finite())
-        .map(|i| {
-            let top = size(i).abs().log10().clamp(SIZES.0, SIZES.1);
-            Bar::new(i as f64, top - SIZES.0)
+    let used = coefficients.iter().enumerate();
+    let bars = used
+        .filter(|(_, c)| **c != 0.0 && c.is_finite())
+        .filter_map(|(i, c)| {
+            let top = c.abs().log10().clamp(SIZES.0, SIZES.1);
+            let bar = Bar::new(place(i)?, top - SIZES.0)
                 .base_offset(SIZES.0)
                 .width(width)
                 .fill(color)
-                .stroke(Stroke::NONE)
+                .stroke(Stroke::NONE);
+            Some(bar)
         })
         .collect();
     BarChart::new(name, bars)
@@ -558,13 +691,15 @@ fn pretty(text: &str) -> String {
         .replace("^4", "⁴")
 }
 
-/// 10 to the power of a mark.
-fn power(mark: GridMark, _: &RangeInclusive<f64>) -> String {
-    let exponent = mark.value.round();
-    if (mark.value - exponent).abs() < 1e-6 && exponent > SIZES.0 {
-        format!("{}", 10_f64.powf(exponent))
-    } else {
-        String::new()
+/// 10 to the power of a mark, if it is above `low`.
+fn power(low: f64) -> impl Fn(GridMark, &RangeInclusive<f64>) -> String {
+    move |mark, _| {
+        let exponent = mark.value.round();
+        if (mark.value - exponent).abs() < 1e-6 && exponent > low {
+            format!("{}", 10_f64.powf(exponent))
+        } else {
+            String::new()
+        }
     }
 }
 
@@ -600,7 +735,7 @@ impl eframe::App for SindycApp {
             ui.label(self.caption());
             self.landscape(ui, Vec2::new(ui.available_width(), height * 0.25));
             self.equation(ui);
-            self.term_plot(ui, height * 0.32);
+            self.plots(ui, height * 0.32);
             self.verdicts(ui);
             self.position_plot(ui, height * 0.25);
             self.push_plot(ui, height * 0.18);
@@ -672,9 +807,22 @@ mod tests {
         app.toggle();
         run(&mut app, 5.0);
         let found = app.story.found().unwrap();
-        let named: Vec<String> = (truth(found).iter())
-            .map(|[row, _]| found.names()[*row as usize].clone())
-            .collect();
-        assert_eq!(named, ["x", "v", "u", "x^3"]);
+        let all = found.model.top_exponents();
+        let above = places(World::Ground.secret().0, all, |i| Some(i as f64));
+        let named = above
+            .iter()
+            .map(|[row, _]| found.names()[*row as usize].clone());
+        assert_eq!(named.collect::<Vec<_>>(), ["x", "v", "u", "x^3"]);
+    }
+
+    #[test]
+    fn a_term_below_the_line_stands_at_its_name() {
+        let mut app = SindycApp::default();
+        app.load(6, 2);
+        run(&mut app, 5.0);
+        let found = app.story.found().unwrap();
+        for (i, name) in found.names_below().iter().enumerate() {
+            assert_eq!(&found.names()[found.same_above(i).unwrap()], name);
+        }
     }
 }

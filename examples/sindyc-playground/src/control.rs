@@ -18,28 +18,49 @@ pub const STEP: f64 = 0.1;
 /// How many steps it plans.
 pub const AHEAD: usize = 50;
 
-/// Terms with their powers of x, v and u, and how much of each goes into both rates.
+/// Terms with their powers of x, v and u, and how much of each.
+type Terms = Vec<([usize; 3], f64)>;
+
+/// The terms that are there.
+fn used(exponents: &[Vec<usize>], coefficients: &[f64]) -> Terms {
+    let all = exponents.iter().zip(coefficients);
+    all.filter(|(_, c)| **c != 0.0)
+        .map(|(powers, c)| {
+            let power = |k: usize| powers.get(k).copied().unwrap_or(0);
+            ([power(0), power(1), power(2)], *c)
+        })
+        .collect()
+}
+
+fn sum<T: Number<f64>>(terms: &Terms, values: [T; 3]) -> T {
+    let mut sum = T::zero();
+    for (powers, coefficient) in terms {
+        let mut term = T::constant(*coefficient);
+        for (value, power) in values.into_iter().zip(powers) {
+            for _ in 0..*power {
+                term *= value;
+            }
+        }
+        sum += term;
+    }
+    sum
+}
+
+/// What the MPC has to do, with the equation for both rates: what is above the line, and what is below.
 #[derive(Clone, Debug)]
 struct Balance {
-    terms: Vec<([usize; 3], [f64; 2])>,
+    rates: [(Terms, Terms); 2],
     most: f64,
 }
 
 impl Balance {
     fn rates<T: Number<f64>>(&self, state: &Vector2<T>, push: T) -> Vector2<T> {
-        let mut rates = Vector2::from_element(T::zero());
-        for (powers, coefficients) in &self.terms {
-            let mut term = T::one();
-            for (value, power) in [state[0], state[1], push].into_iter().zip(powers) {
-                for _ in 0..*power {
-                    term *= value;
-                }
-            }
-            for i in 0..2 {
-                rates[i] += term * coefficients[i];
-            }
-        }
-        rates
+        let values = [state[0], state[1], push];
+        let [x, v] = self
+            .rates
+            .each_ref()
+            .map(|(top, bottom)| sum(top, values) / sum(bottom, values));
+        Vector2::new(x, v)
     }
 }
 
@@ -68,19 +89,15 @@ impl Pilot {
     /// Uses `found`, and pushes with at most `most`.
     pub fn new(found: &Found, most: f64) -> Self {
         let model = &found.model;
-        let terms = (0..model.xi.nrows())
-            .map(|i| {
-                let powers = &model.exponents()[i];
-                let power = |k: usize| powers.get(k).copied().unwrap_or(0);
-                (
-                    [power(0), power(1), power(2)],
-                    [model.xi[(i, 0)], model.xi[(i, 1)]],
-                )
-            })
-            .filter(|(_, c)| c.iter().any(|c| *c != 0.0))
-            .collect();
+        let rates = [0, 1].map(|i| {
+            let ratio = &model.equations[i];
+            (
+                used(model.top_exponents(), &ratio.top),
+                used(model.bottom_exponents(), &ratio.bottom),
+            )
+        });
         Self {
-            mpc: Ilqr::new(Balance { terms, most }, STEP),
+            mpc: Ilqr::new(Balance { rates, most }, STEP),
         }
     }
 

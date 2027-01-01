@@ -1,4 +1,4 @@
-//! `SINDYc` playground: push a ball, watch its equation appear, and let an MPC use it.
+//! `SINDy` playground, with `SINDYc` and `SINDy-PI`: push a ball, watch its equation appear, and let an MPC use it.
 //!
 //! * [`ball`]: the real ball, which nothing else may look into.
 //! * [`learn`]: finds its equation in measurements.

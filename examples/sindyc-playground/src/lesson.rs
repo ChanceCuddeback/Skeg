@@ -1,6 +1,10 @@
 //! Short lessons: what to look at, and the settings that show it.
 
-use crate::{learn::Method, story::Recording};
+use crate::{
+    ball::World,
+    learn::{Kind, Method},
+    story::Recording,
+};
 
 /// Something to see.
 #[derive(Clone, Copy, Debug)]
@@ -27,13 +31,14 @@ pub struct Variant {
 const USUAL: Variant = Variant {
     name: "Start again",
     recording: Recording {
+        world: World::Ground,
         seconds: 20.0,
         wiggle: 0.5,
         feedback: 0.0,
         noise: 0.002,
     },
     method: Method {
-        knows_push: true,
+        kind: Kind::Sindyc,
         order: 3,
         threshold: 0.1,
     },
@@ -60,8 +65,26 @@ const fn record(name: &'static str, recording: Recording) -> Variant {
     }
 }
 
+/// The ball with the magnet.
+const fn magnet(name: &'static str, kind: Kind, order: usize, noise: f64) -> Variant {
+    Variant {
+        name,
+        recording: Recording {
+            world: World::Magnet,
+            seconds: 40.0,
+            noise,
+            ..USUAL.recording
+        },
+        method: Method {
+            kind,
+            order,
+            ..USUAL.method
+        },
+    }
+}
+
 /// All lessons, in the order to go through them.
-pub const LESSONS: [Lesson; 6] = [
+pub const LESSONS: [Lesson; 8] = [
     Lesson {
         name: "1. Find the equation",
         text: "Somebody pushes a ball around, and SINDYc only sees numbers: position x, speed v and push u. It \
@@ -91,7 +114,7 @@ pub const LESSONS: [Lesson; 6] = [
             Variant {
                 name: "SINDy",
                 method: Method {
-                    knows_push: false,
+                    kind: Kind::Sindy,
                     ..USUAL.method
                 },
                 ..USUAL
@@ -176,13 +199,40 @@ pub const LESSONS: [Lesson; 6] = [
             ),
         ],
     },
+    Lesson {
+        name: "7. A magnet makes a fraction",
+        text: "Now the hill is a magnet under a bowl. Its force gets weaker further out, so it is a fraction, and no \
+               sum of powers is right. SINDYc still finds five neat terms, but they are wrong: the prediction is \
+               off after 3 s. Powers up to 4 do not help.\n\n\
+               SINDy-PI looks for v' = N / D. It guesses that v' times some term is in the equation, fits the rest, \
+               and does so for all ten terms. Now the prediction is good for all 12 s. The MPC gets there either way, \
+               because it always looks again.",
+        variants: &[
+            magnet("SINDYc", Kind::Sindyc, 3, 0.001),
+            magnet("Up to 4", Kind::Sindyc, 4, 0.001),
+            magnet("SINDy-PI", Kind::SindyPi, 3, 0.001),
+        ],
+    },
+    Lesson {
+        name: "8. Which guess is right?",
+        text: "The dots on the right show how wrong each guess is about the last fifth of the recording, which it has not \
+               seen. 1 and x² are both in D, so both are right, and find the same terms. All others are at least \
+               20 times worse.\n\n\
+               But SINDy-PI needs clean data. With errors of 0.005, no guess is much better than the gray line, which \
+               is as bad as v' = 0. Some guess still wins, and its prediction is off within 1 s. At least one can see that without \
+               knowing the answer.",
+        variants: &[
+            magnet("Noise 0.001", Kind::SindyPi, 3, 0.001),
+            magnet("Noise 0.005", Kind::SindyPi, 3, 0.005),
+        ],
+    },
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
-        ball::SECRET,
+        ball::Terms,
         learn::Found,
         story::{Phase, Story},
     };
@@ -205,14 +255,25 @@ mod tests {
         story.found().unwrap().model.nnz()
     }
 
-    /// Whether these are the terms of the ball and no others.
-    fn is_right(found: &Found) -> bool {
-        let model = &found.model;
-        (model.exponents().iter().enumerate()).all(|(i, powers)| {
-            let speed = *powers == [0, 1, 0];
-            let force = SECRET.iter().any(|(p, _)| powers == p);
-            (model.xi[(i, 0)] != 0.0) == speed && (model.xi[(i, 1)] != 0.0) == force
+    /// Whether exactly these terms have a coefficient.
+    fn are_used(terms: Terms, exponents: &[Vec<usize>], coefficients: &[f64]) -> bool {
+        (exponents.iter().zip(coefficients)).all(|(powers, c)| {
+            let same = |(p, _): &([usize; 3], f64)| p.starts_with(powers);
+            (*c != 0.0) == terms.iter().any(same)
         })
+    }
+
+    /// Whether these are the terms of the ball and no others.
+    fn is_right(found: &Found, world: World) -> bool {
+        let model = &found.model;
+        let [speed, force] = &model.equations[..] else {
+            return false;
+        };
+        let (top, bottom) = world.secret();
+        are_used(&[([0, 1, 0], 1.0)], model.top_exponents(), &speed.top)
+            && are_used(&[([0, 0, 0], 1.0)], model.bottom_exponents(), &speed.bottom)
+            && are_used(top, model.top_exponents(), &force.top)
+            && are_used(bottom, model.bottom_exponents(), &force.bottom)
     }
 
     #[track_caller]
@@ -228,15 +289,20 @@ mod tests {
         let mut story = Story::new(recording, method);
         story.advance(160);
         while story.phase() == Phase::Record {
-            assert!(is_right(story.found().unwrap()), "{}", story.now());
+            assert!(
+                is_right(story.found().unwrap(), World::Ground),
+                "{}",
+                story.now()
+            );
             story.advance(1);
         }
         let story = run(0, 0);
         let found = story.found().unwrap();
         assert_eq!(found.names().len(), 20);
-        for (powers, real) in SECRET {
-            let row = found.model.exponents().iter().position(|p| *p == powers);
-            assert!((found.model.xi[(row.unwrap(), 1)] - real).abs() < 0.005);
+        for (powers, real) in World::Ground.secret().0 {
+            let all = found.model.top_exponents();
+            let row = all.iter().position(|p| p == powers).unwrap();
+            assert!((found.model.equations[1].top[row] - real).abs() < 0.005);
         }
         assert_eq!(story.lost_after(), None);
         assert!(story.arrived_after().is_some());
@@ -257,7 +323,7 @@ mod tests {
     #[test]
     fn without_the_push_there_is_nothing_to_control() {
         let plain = run(2, 0);
-        assert!(!is_right(plain.found().unwrap()));
+        assert!(!is_right(plain.found().unwrap(), World::Ground));
         about(plain.lost_after(), 2.5);
         assert_eq!(plain.arrived_after(), None);
         let start = plain.pushes().len() - 240;
@@ -269,10 +335,10 @@ mod tests {
     fn feedback_needs_a_wiggle() {
         let (alone, wiggled) = (run(3, 0), run(3, 1));
         assert!(alone.found().unwrap().confusion > 1e7);
-        assert!(!is_right(alone.found().unwrap()));
+        assert!(!is_right(alone.found().unwrap(), World::Ground));
         assert_eq!(alone.arrived_after(), None);
         assert!(wiggled.found().unwrap().confusion < 1e4);
-        assert!(is_right(wiggled.found().unwrap()));
+        assert!(is_right(wiggled.found().unwrap(), World::Ground));
         assert_eq!(wiggled.lost_after(), None);
         assert!(wiggled.arrived_after().is_some());
     }
@@ -282,7 +348,7 @@ mod tests {
         let (short, long) = (run(4, 0), run(4, 1));
         assert_eq!(terms(&short), 14);
         about(short.lost_after(), 5.5);
-        assert!(is_right(long.found().unwrap()));
+        assert!(is_right(long.found().unwrap(), World::Ground));
         about(long.lost_after(), 8.2);
     }
 
@@ -292,8 +358,47 @@ mod tests {
         assert_eq!(terms(&weak), 40);
         assert!(weak.lost_after().is_some_and(|t| t < 0.5));
         assert_eq!(weak.arrived_after(), None);
-        assert!(is_right(strong.found().unwrap()));
+        assert!(is_right(strong.found().unwrap(), World::Ground));
         assert!(strong.samples().iter().all(|s| s.state.x > 0.0));
         assert_eq!(strong.lost_after(), None);
+    }
+
+    #[test]
+    fn a_sum_is_not_a_fraction() {
+        let (sum, more, fraction) = (run(6, 0), run(6, 1), run(6, 2));
+        for wrong in [&sum, &more] {
+            about(wrong.lost_after(), 2.95);
+        }
+        assert_eq!(terms(&sum), 1 + 4);
+        let right = fraction.found().unwrap();
+        assert!(is_right(right, World::Magnet));
+        assert_eq!(right.guesses.len(), 10);
+        assert_eq!(fraction.lost_after(), None);
+        for story in [sum, more, fraction] {
+            assert!(story.arrived_after().is_some());
+        }
+    }
+
+    #[test]
+    fn right_guesses_agree_and_noise_makes_all_wrong() {
+        let (clean, noisy) = (run(7, 0), run(7, 1));
+        let found = clean.found().unwrap();
+        let names = found.names_below();
+        let (right, wrong): (Vec<_>, Vec<_>) = (found.guesses.iter())
+            .partition(|guess| ["1", "x^2"].contains(&names[guess.left].as_str()));
+        let worst = right
+            .iter()
+            .fold(0.0_f64, |all, guess| all.max(guess.error));
+        assert!(wrong.iter().all(|guess| guess.error > 20.0 * worst));
+        for guess in right {
+            let mut found = found.clone();
+            found.model.equations[1] = guess.ratio.clone();
+            assert!(is_right(&found, World::Magnet));
+        }
+
+        let found = noisy.found().unwrap();
+        assert!(found.guesses.iter().all(|guess| guess.error > 0.9));
+        assert!(!is_right(found, World::Magnet));
+        assert!(noisy.lost_after().is_some_and(|t| t < 1.0));
     }
 }

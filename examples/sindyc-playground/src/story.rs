@@ -4,16 +4,16 @@ use rand::{RngExt, SeedableRng, rngs::StdRng};
 use rand_distr::StandardNormal;
 
 use crate::{
-    ball::{self, DT, State},
+    ball::{self, DT, State, World},
     control::{Pilot, STEP},
-    learn::{Found, Method, Sample},
+    learn::{Found, Kind, Method, Sample},
 };
 
 /// How long the test is, in s.
 pub const TEST: f64 = 12.0;
 /// How long the MPC has, in s.
 pub const CONTROL: f64 = 12.0;
-/// The most that the MPC may push. The hill needs 0.38 to go straight up.
+/// The most that the MPC may push. To go straight up, the ground needs 0.38.
 pub const MOST: f64 = 0.3;
 /// A prediction that is further off than this is of no use.
 pub const FAR: f64 = 0.2;
@@ -21,12 +21,16 @@ pub const FAR: f64 = 0.2;
 const CLOSE: f64 = 0.05;
 /// An equation that goes further than this has blown up.
 const LOST: f64 = 20.0;
+/// `SINDy-PI` takes longer, and only looks again after so many measurements.
+const PATIENCE: usize = 5;
 /// How many steps of the ball there are in one of the MPC.
 const PER_PLAN: usize = (STEP / DT + 0.5) as usize;
 
 /// How to record.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Recording {
+    /// What the ball is in.
+    pub world: World,
     /// How long, in s.
     pub seconds: f64,
     /// How strong the wiggle is that somebody pushes with.
@@ -154,6 +158,11 @@ impl Story {
         &self.samples
     }
 
+    /// How it records.
+    pub const fn recording(&self) -> &Recording {
+        &self.recording
+    }
+
     /// The equation so far.
     pub const fn found(&self) -> Option<&Found> {
         self.found.as_ref()
@@ -203,6 +212,7 @@ impl Story {
 
     /// Lets so many steps of [`DT`] pass.
     pub fn advance(&mut self, steps: usize) {
+        let before = self.samples.len() / PATIENCE;
         for _ in 0..steps {
             match self.phase() {
                 Phase::Record => self.record(),
@@ -211,7 +221,8 @@ impl Story {
                 Phase::Over => return,
             }
         }
-        if self.phase() == Phase::Record {
+        let is_due = self.method.kind != Kind::SindyPi || self.samples.len() / PATIENCE > before;
+        if self.phase() == Phase::Record && is_due {
             self.learn();
         }
     }
@@ -265,7 +276,7 @@ impl Story {
     }
 
     fn go(&mut self, now: f64, push: impl Fn(f64, &State) -> f64) {
-        let next = ball::step(&self.ball(), self.now(), push);
+        let next = ball::step(self.recording.world, &self.ball(), self.now(), push);
         self.pushes.push(now);
         self.states.push(next);
     }
@@ -298,13 +309,14 @@ mod tests {
     use super::*;
 
     const RECORDING: Recording = Recording {
+        world: World::Ground,
         seconds: 20.0,
         wiggle: 0.5,
         feedback: 0.0,
         noise: 0.002,
     };
     const METHOD: Method = Method {
-        knows_push: true,
+        kind: Kind::Sindyc,
         order: 3,
         threshold: 0.1,
     };

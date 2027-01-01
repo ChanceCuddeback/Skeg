@@ -136,7 +136,7 @@ cargo run --release -p ua-legs --bin jump                  # two robots jump as 
 cargo run -p ch08-control --bin lqg_robustness             # how much an LQG can lose against an LQR
 cargo run -p ch08-cartpole-app --release                   # interactive: tune LQR and LQG on a cart-pendulum
 cargo run --release -p ch07-dynamics --bin sindy_lorenz    # finds the equations of the Lorenz system in data
-cargo run -p sindyc-playground --release                   # interactive: find the equation of a pushed ball, and control it
+cargo run -p sindyc-playground --release                   # interactive: SINDYc and SINDy-PI find the equation of a pushed ball, and an MPC uses it
 ```
 
 Examples write their figures to `output/`. Some read data sets from the submodule (`skeg_lab_examples::data_path`).
