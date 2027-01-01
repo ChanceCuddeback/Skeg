@@ -194,7 +194,7 @@ fn it_lifts_the_foot_that_should_swing() {
 #[ignore = "needs Python with mujoco"]
 fn the_teacher_knows_the_ground_as_it_is() {
     const COUNT: usize = 64;
-    let ground = Ground::course(3);
+    let ground = Ground::course(1.0, 3);
     let mut worlds = Walk::new("g1", COUNT, &Engine::Cores, Some(ground.clone()), 3).unwrap();
     // They fall down, and wherever a sole lies still on the ground then, the ground must be.
     worlds.tell([0.0; 3]);
@@ -229,7 +229,7 @@ fn the_teacher_knows_the_ground_as_it_is() {
 #[test]
 #[ignore = "needs Python with mujoco"]
 fn who_falls_gets_easier_ground() {
-    let mut worlds = Walk::new("g1", 64, &Engine::Cores, Some(Ground::course(1)), 1).unwrap();
+    let mut worlds = Walk::new("g1", 64, &Engine::Cores, Some(Ground::course(1.0, 1)), 1).unwrap();
     worlds.start().unwrap();
     let before = worlds.grade();
     let (nothing, mut out) = (vec![0.0; 64 * worlds.does()], Batch::default());

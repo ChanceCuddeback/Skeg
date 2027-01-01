@@ -47,11 +47,14 @@ impl Ground {
     /// So many grades of difficulty has a [`Self::course`].
     pub const GRADES: usize = 10;
 
-    /// A course to learn on: one row of parts for each kind, easy ones first.
+    /// A course to learn on: one row of parts for each kind, easy ones first. The last ones are so `hard`, see [`Self::only`].
     #[must_use]
-    pub fn course(seed: u64) -> Self {
+    pub fn course(hard: f32, seed: u64) -> Self {
         Self::new([Kind::ALL.len(), Self::GRADES], seed, |[kind, grade]| {
-            (Kind::ALL[kind], grade as f32 / (Self::GRADES - 1) as f32)
+            (
+                Kind::ALL[kind],
+                hard * grade as f32 / (Self::GRADES - 1) as f32,
+            )
         })
     }
 
@@ -185,7 +188,7 @@ mod tests {
 
     #[test]
     fn a_course_gets_harder() {
-        let ground = Ground::course(1);
+        let ground = Ground::course(1.0, 1);
         // How much higher or lower it gets within 2 m of the middle of a part.
         let rough = |part| {
             let [x, y] = ground.middle(part);

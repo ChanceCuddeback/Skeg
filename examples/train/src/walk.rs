@@ -308,6 +308,22 @@ impl Walk {
         })
     }
 
+    /// How many flat feet of a robot stand now, and how many of them on an edge: the ground below them is more than 3 cm higher in one corner than in another.
+    #[must_use]
+    pub fn edges(&self, i: usize) -> [usize; 2] {
+        let Machine { feet, feels, .. } = *self.robots.machine();
+        let (soles, _) = self.moved.feet[i * feels..][feet..feels].as_chunks::<6>();
+        let place = self.of(i).0;
+        let stand = soles
+            .iter()
+            .zip(self.touches(i))
+            .filter(|(_, stands)| *stands);
+        stand.fold([0, 0], |[all, edges], (sole, _)| {
+            let [low, high] = self.around(place, sole, &UNDER);
+            [all + 1, edges + usize::from(high - low > 0.03)]
+        })
+    }
+
     /// How high the base of a robot is above the ground around it, in m.
     fn above(&self, i: usize) -> f32 {
         let place = self.of(i).0;
@@ -582,7 +598,7 @@ impl Walk {
                     steps -= 0.2 * squares(&mut sole[3..].iter().copied());
                     // It stands on an edge, or on two stones.
                     let heights = self.around(place, sole, &UNDER);
-                    steps -= 0.4 * ((heights[1] - heights[0]) / LIFTS).min(1.0);
+                    steps -= 1.0 * ((heights[1] - heights[0]) / LIFTS).min(1.0);
                 }
                 // Who should stand still keeps both feet down.
                 if beat < STANDS || !walks {
