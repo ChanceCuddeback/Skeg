@@ -136,6 +136,7 @@ cargo run --release -p ua-legs --bin jump                  # two robots jump as 
 cargo run -p ch08-control --bin lqg_robustness             # how much an LQG can lose against an LQR
 cargo run -p ch08-cartpole-app --release                   # interactive: tune LQR and LQG on a cart-pendulum
 cargo run --release -p ch07-dynamics --bin sindy_lorenz    # finds the equations of the Lorenz system in data
+cargo run -p sindyc-playground --release                   # interactive: find the equation of a pushed ball, and control it
 ```
 
 Examples write their figures to `output/`. Some read data sets from the submodule (`skeg_lab_examples::data_path`).
@@ -168,7 +169,7 @@ output/                 generated figures and reference arrays (not committed)
 | `skeg-lab-classify` | k-means (Lloyd, k-means++), hierarchical clustering (7 linkages, dendrogram coordinates, flat clusters), Gaussian mixtures by EM, LDA and QDA, linear and kernel SVM (libsvm's SMO), CART trees, random forests, stratified k-fold |
 | `skeg-lab-dynamics` | RK4 integration, numerical linearization; Lorenz, pendulum, cart-pendulum, logistic map and a slow-manifold system |
 | `skeg-lab-control` | state-space models and transfer functions, controllability, observability, continuous LQR and Kalman design, pole placement, Lyapunov equations and Gramians, zero-order hold, simulation, Bode, margins, H∞ norm, balanced truncation, balanced POD, Butterworth filters |
-| `skeg-lab-sysid` | exact DMD, SINDy (sequentially thresholded least squares, models that can be simulated), EDMD, HAVOK, Hankel matrices, ERA, OKID |
+| `skeg-lab-sysid` | exact DMD, SINDy and SINDYc (sequentially thresholded least squares, with and without inputs, models that can be simulated), EDMD, HAVOK, Hankel matrices, ERA, OKID |
 | `skeg-lab-nn` | small neural networks on `faer` alone: dense, 2-D convolution and max-pooling layers, backpropagation with a finite-difference check, SGD and Adam with Keras' update rules, early stopping |
 | `skeg-lab-mlc` | binary-coded genetic algorithm, extremum-seeking control |
 | `skeg-lab-rom` | POD of real or complex snapshots, also quadrature-weighted; POD-Galerkin models of `u_t = L u + γ\|u\|²u`; Gauss–Hermite functions; alignment of data that moves along |
@@ -201,7 +202,7 @@ package. (The package names have a historical prefix. The [roadmap](ROADMAP.md) 
 | Legs: a made-up robot, a Go2, and a humanoid | `ua-legs` |
 | Dynamic programming | `ua-dp`, `sb03-mdp`, `sb04-dp` |
 | Reinforcement learning | `ch11-rl`, `sb01-tic-tac-toe`, `sb02-bandits`, `sb05-monte-carlo`, `sb06-td`, `sb07-n-step`, `sb08-planning`, `sb09-prediction`, `sb10-control`, `sb11-off-policy`, `sb12-traces`, `sb13-policy-gradient`, `sb14-conditioning` |
-| Finding models in data | `ch07-dynamics`, `ch09-balanced` (also makes models smaller) |
+| Finding models in data | `ch07-dynamics`, `ch09-balanced` (also makes models smaller), and an interactive app without a `--bin`: `sindyc-playground` |
 | Reduced-order models, interpolation | `ch11-rom`, `ch12-interp` |
 | SVD, Fourier, wavelets, compressed sensing | `ch01-svd`, `ch02-fourier`, `ch03-sparsity` |
 | Regression, classification, neural networks | `ch04-regression`, `ch05-classify`, `ch06-nn` |
