@@ -79,7 +79,7 @@ shoves them.
 - **Against the textbook:** how good each step was (generalized advantage estimation), and how much two ways to act differ (Kullback-Leibler divergence), with numbers worked out by hand.
 - **Both engines against each other.** The same 16 robots in 16 different worlds: after one second, places differ by less than 0.01 mm.
 - **The policy in plain Rust against the network in Burn:** the same to 1e-5.
-- **Through Vulkan:** the same tests pass with the version for graphics cards, with a driver that does everything on the CPU (Mesa's llvmpipe). There, it learns to push the mass for 0.4 % more than the best.
+- **Through Vulkan:** the same tests pass with the version for graphics cards, with a driver that does everything on the CPU (Mesa's lavapipe). There, it learns to push the mass for 0.4 % more than the best.
 - **Nine planted mistakes** are caught, in learning, walking and the simulation. Two of them only by the tests that need Python.
 
 **Two things went wrong on the way:**
