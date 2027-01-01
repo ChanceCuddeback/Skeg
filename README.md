@@ -129,6 +129,7 @@ everyone who depends on a crate in here.
 ```sh
 cargo test --workspace
 cargo run --release -p skeg --example cart_pole            # a pendulum on a cart, balanced by skeg
+cargo run -p trajopt-playground --release                  # interactive: watch a solver turn a guess into a swing-up
 cargo run --release -p ua-mpc --bin ilqr_realtime          # ~40 s: a pole planned anew every 25 ms -> output/ua-mpc/*.png
 cargo run --release -p ua-legs --bin humanoid              # a recorded walk of a humanoid, as a figure
 cargo run --release -p ua-legs --bin jump                  # two robots jump as they planned, as a figure
@@ -194,6 +195,7 @@ package. (The package names have a historical prefix. The [roadmap](ROADMAP.md) 
 | LQR, LQG, PID, frequency response | `ch08-control`, `ua-lqr`, and two interactive apps without a `--bin`: `ch08-cartpole-app` and `ch08-pole-zero-app` |
 | Model predictive control | `ua-mpc` |
 | Swing-up and trajectory optimization | `ua-swing-up`, `ua-trajopt` |
+| Trajectory optimization, as an interactive app with short lessons, without a `--bin` | `trajopt-playground` |
 | Regions of attraction, planning with feedback | `ua-lyapunov`, `ua-feedback-planning` |
 | Robust, adaptive and learned control | `ua-robust`, `ua-policy-search`, `ch10-data-driven-control` |
 | Arms (a UR5e) | `ua-arm` |
