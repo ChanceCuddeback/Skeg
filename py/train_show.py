@@ -5,6 +5,7 @@
     python py/train_show.py g1 walk.csv --look mujoco_menagerie/unitree_g1/scene.xml
 
 The robot only has balls as feet in its file, so its limbs are drawn as lines between its joints. `--look` takes another file of the same robot that has its real shape, with the same joints in the same order.
+If it has a lidar, the dots are what it believes about the ground.
 """
 import argparse
 import json
@@ -63,6 +64,13 @@ def scenes(words, rows):
             yield name + ", ", *of(lay(spec(), *read(file)), rows)
 
 
+def dots(scene, points):
+    """What the robot believes about the ground, as dots."""
+    for point in points.reshape(-1, 3):
+        mujoco.mjv_initGeom(scene.geoms[scene.ngeom], mujoco.mjtGeom.mjGEOM_SPHERE, np.full(3, 0.016), point, np.eye(3).ravel(), np.array([1, 0.72, 0.2, 1], dtype=np.float32))
+        scene.ngeom += 1
+
+
 def main():
     words = argparse.ArgumentParser()
     words.add_argument("robot")
@@ -71,6 +79,10 @@ def main():
     words.add_argument("--look")
     words = words.parse_args()
     rows = np.loadtxt(words.run, delimiter=",", ndmin=2)
+    seen = Path(words.run + ".seen")
+    seen = np.loadtxt(seen, delimiter=",", ndmin=2) if seen.exists() else np.zeros((len(rows), 0))
+    # So many steps are over.
+    past = 0
     # From so far away one sees all of it. Its back is its first body.
     far, back = (2.3 if rows.shape[1] > 30 else 1.8), 1
 
@@ -85,12 +97,15 @@ def main():
             data = mujoco.MjData(model)
             with viewer.launch_passive(model, data) as window:
                 window.cam.type, window.cam.trackbodyid, window.cam.distance = mujoco.mjtCamera.mjCAMERA_TRACKING, back, far
-                for row in rows:
+                for row, points in zip(rows, seen[past:]):
                     if not window.is_running():
                         return
                     put(model, data, row)
+                    window.user_scn.ngeom = 0
+                    dots(window.user_scn, points)
                     window.sync()
                     time.sleep(STEP)
+            past += len(rows)
         return
     import imageio
     from PIL import Image, ImageDraw, ImageFont
@@ -102,9 +117,10 @@ def main():
         for name, model, rows in scenes(words, rows):
             data = mujoco.MjData(model)
             with mujoco.Renderer(model, 720, 960) as pen:
-                for row in rows[::2]:
+                for row, points in zip(rows[::2], seen[past::2]):
                     put(model, data, row)
                     pen.update_scene(data, eye)
+                    dots(pen.scene, points)
                     # Without a graphics card, the shadows of a robot with its real shape take longer than all the rest.
                     for flag in (mujoco.mjtRndFlag.mjRND_SHADOW, mujoco.mjtRndFlag.mjRND_REFLECTION):
                         pen.scene.flags[flag] = not words.look
@@ -112,6 +128,7 @@ def main():
                     ahead, left, turning = row[model.nq :]
                     ImageDraw.Draw(picture).text((24, 20), f"{name}told: {ahead:+.1f} m/s ahead, {left:+.1f} m/s left, {turning:+.1f} rad/s turning", font=font, fill="white")
                     film.append_data(np.asarray(picture))
+            past += len(rows)
 
 
 if __name__ == "__main__":

@@ -11,6 +11,8 @@
 //! | `--hidden 256,128,64` | the sizes of the layers of its network |
 //! | `--engine warp` | where `MuJoCo` runs: `warp` is a graphics card of NVIDIA, and `cores` are those of the CPU |
 //! | `--ground rough` | on bumps, hills and loose stones, easy ones first. Otherwise, it is `level` |
+//! | `--hard 1.5` | the hardest part of the rough ground is so many times as hard as usual |
+//! | `--eyes lidar` | it sees the ground with its lidar, if it has one. With `--from` what it learned without one, it goes on from there |
 //! | `--device cuda:0` | which graphics card |
 //! | `--to output/go2` | where it writes what it learned, every 50 rounds |
 //! | `--from output/go2` | goes on from there |
@@ -24,13 +26,14 @@ fn main() -> anyhow::Result<()> {
     let robot = words.next().context("which robot? There are go2 and g1")?;
     let (mut count, mut rounds, mut seed) = (4096, 1500, 1);
     let (mut engine, mut card) = ("warp".to_owned(), "cuda:0".to_owned());
-    let mut ground = "level".to_owned();
+    let (mut ground, mut hard) = ("level".to_owned(), 1.0);
     let (mut to, mut from) = (format!("output/{robot}"), None);
     let Settings {
         mut hidden,
         mut curious,
         ..
     } = Settings::default();
+    let mut eyes = "none".to_owned();
     while let Some(word) = words.next() {
         let value = words
             .next()
@@ -47,6 +50,8 @@ fn main() -> anyhow::Result<()> {
             "--engine" => engine = value,
             "--device" => card = value,
             "--ground" => ground = value,
+            "--hard" => hard = value.parse()?,
+            "--eyes" => eyes = value,
             "--to" => to = value,
             "--from" => from = Some(value),
             _ => bail!("nobody knows {word}"),
@@ -57,12 +62,19 @@ fn main() -> anyhow::Result<()> {
         "cores" => Engine::Cores,
         _ => bail!("an engine is warp or cores"),
     };
+    anyhow::ensure!(
+        ["none", "lidar"].contains(&eyes.as_str()),
+        "eyes are none or lidar"
+    );
     let ground = match ground.as_str() {
         "level" => None,
-        "rough" => Some(Ground::course(seed)),
+        "rough" => Some(Ground::course(hard, seed)),
         _ => bail!("the ground is level or rough"),
     };
     let mut worlds = Walk::new(&robot, count, &engine, ground, seed)?;
+    if eyes == "lidar" {
+        worlds = worlds.with_lidar()?;
+    }
     let settings = Settings {
         seed,
         hidden,

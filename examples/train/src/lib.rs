@@ -19,6 +19,7 @@ mod policy;
 mod ppo;
 mod push;
 mod scale;
+mod sight;
 mod walk;
 mod worlds;
 

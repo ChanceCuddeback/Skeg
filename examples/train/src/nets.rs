@@ -95,6 +95,16 @@ impl Nets {
         }
     }
 
+    /// The same, and it also sees some more numbers after the others. At first, they change nothing.
+    pub(crate) fn more(mut self, more: usize) -> Self {
+        let first = &mut self.actor.layers[0];
+        let ([_, out], device) = (first.weight.dims(), first.weight.device());
+        let mut weights = numbers(first.weight.val());
+        weights.extend(std::iter::repeat_n(0.0, more * out));
+        first.weight = Param::from_tensor(rows(weights, out, &device));
+        self
+    }
+
     /// What it would do, for each row of `seen`.
     #[must_use]
     pub fn does(&self, seen: Tensor<2>) -> Tensor<2> {

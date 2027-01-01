@@ -1,8 +1,16 @@
 use std::ops::Range;
 
+use anyhow::Context as _;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
+use rayon::iter::{
+    IndexedParallelIterator as _, IntoParallelRefMutIterator as _, ParallelIterator as _,
+};
+use skeg::nalgebra::{Quaternion, UnitQuaternion, Vector3};
 
-use crate::{Batch, Engine, Ground, Machine, Moved, Mujoco, Worlds};
+use crate::{
+    Batch, Engine, Ground, Machine, Moved, Mujoco, Worlds,
+    sight::{self, At, Sight},
+};
 
 /// How a robot should walk: ahead and to the left in m/s, and how fast it should turn to the left in rad/s. All of that as the robot itself sees it.
 pub type Told = [f32; 3];
@@ -44,6 +52,13 @@ struct Manner {
 const STANDS: f32 = 0.55;
 /// How high the middle of a foot should be while it swings, in m.
 const LIFTS: f32 = 0.08;
+/// Where the corners of a flat foot are, so far ahead of its middle and to the left, in m.
+const UNDER: [[f32; 2]; 4] = [[0.08, 0.03], [0.08, -0.03], [-0.08, 0.03], [-0.08, -0.03]];
+/// What a foot in the air can get caught on: below it, and ahead of it.
+const AHEAD: [[f32; 2]; 4] = [[0.0, 0.0], [0.08, 0.0], [0.14, 0.0], [0.2, 0.0]];
+
+/// On ground that goes up and down by the second number of m or more, it lifts its feet higher by that part, if it sees that. Below the first one, it does nothing about it.
+const HIGHER: (f32, [f32; 2]) = (0.7, [0.04, 0.12]);
 
 /// A leg with six joints lifts its foot like that (a reference motion): hip, knee and ankle, and how far each bends, in rad. To find that by chance takes them very long.
 const BENDS: [(usize, f32); 3] = [(0, -0.3), (3, 0.6), (4, -0.3)];
@@ -104,12 +119,17 @@ struct Pupil {
 /// **No two worlds are the same.** The floor is more or less slippery and soft, each part of the robot is heavier or lighter than it should be, its motors are stronger or weaker, and its joints rub more or less. Somebody shoves it from
 /// time to time.
 ///
-/// **On rough ground,** everybody begins on easy parts. Who walks well to the end goes on to a harder one, and who falls, to an easier one. (A curriculum.) The robots do not see the ground: they have to feel it.
+/// **On rough ground,** everybody begins on easy parts. Who walks well to the end goes on to a harder one, and who falls, to an easier one. (A curriculum.) Without a lidar, they do not see the ground, and have to feel it.
 #[derive(Debug)]
 pub struct Walk {
     robots: Mujoco,
     manner: Manner,
     ground: Option<Ground>,
+    /// What each of them sees with its lidar, and how that sits on its base. Nobody sees anything without one.
+    sights: Vec<Sight>,
+    lidar: Option<At>,
+    /// Its eyes are shut: it only sees that nobody knows how high the ground is.
+    is_shut: bool,
     moved: Moved,
     pupils: Vec<Pupil>,
     rng: StdRng,
@@ -157,11 +177,83 @@ impl Walk {
             robots,
             manner,
             ground,
+            sights: Vec::new(),
+            lidar: None,
+            is_shut: false,
             moved: Moved::default(),
             pupils,
             rng,
             always: None,
         })
+    }
+
+    /// Gives each of them its lidar. They remember what they saw, because it does not see what is next to their feet.
+    ///
+    /// # Errors
+    ///
+    /// If this robot has none.
+    pub fn with_lidar(mut self) -> anyhow::Result<Self> {
+        let lidar = self.machine().lidar;
+        let lidar = lidar.context("nobody knows where its lidar is")?;
+        self.lidar = Some(At {
+            place: Vector3::new(lidar[0], lidar[1], lidar[2]),
+            turn: sight::turned(&lidar[3..]),
+        });
+        self.sights = (0..self.count())
+            .map(|_| Sight::new(self.rng.random()))
+            .collect();
+        Ok(self)
+    }
+
+    /// From now on, they see nothing any more. To find out how much they need that.
+    pub fn shut_eyes(&mut self) {
+        self.is_shut = true;
+    }
+
+    /// Where the base of a robot is.
+    fn place(&self, i: usize) -> At {
+        let place = self.of(i).0;
+        let [w, x, y, z] = turn(place);
+        At {
+            place: Vector3::new(place[0], place[1], place[2]),
+            turn: UnitQuaternion::from_quaternion(Quaternion::new(w, x, y, z)),
+        }
+    }
+
+    /// All of them look where they are after a step.
+    fn watch(&mut self) {
+        let Some(lidar) = self.lidar else { return };
+        let Machine {
+            feet, feels, step, ..
+        } = *self.robots.machine();
+        let all: Vec<_> = (0..self.sights.len())
+            .map(|i| {
+                let touches = self.touches(i);
+                let (soles, _) = self.moved.feet[i * feels + feet..].as_chunks::<6>();
+                let of = |k: usize| {
+                    (
+                        Vector3::new(soles[k][0], soles[k][1], soles[k][2]),
+                        touches[k],
+                    )
+                };
+                (self.place(i), [of(0), of(1)])
+            })
+            .collect();
+        let ground = self.ground.as_ref();
+        self.sights
+            .par_iter_mut()
+            .zip(all)
+            .for_each(|(sight, (at, soles))| {
+                // Who is nowhere any more starts again anyway.
+                if at
+                    .place
+                    .iter()
+                    .chain(at.turn.coords.iter())
+                    .all(|x| x.is_finite())
+                {
+                    sight.step(at, &lidar, soles, ground, step);
+                }
+            });
     }
 
     /// The same, or as fast as these robots learn to be if that is less.
@@ -185,6 +277,11 @@ impl Walk {
         }
     }
 
+    /// How many numbers a robot sees without its lidar.
+    fn feels(&self) -> usize {
+        9 + 3 * self.manner.moves.len() + if self.manner.beat.is_some() { 2 } else { 0 }
+    }
+
     /// On which grade of the ground they are on average. 0 is the easiest.
     #[must_use]
     pub fn grade(&self) -> f32 {
@@ -195,6 +292,50 @@ impl Walk {
     /// How high the ground is there, in m.
     fn high(&self, at: [f32; 2]) -> f32 {
         self.ground.as_ref().map_or(0.0, |ground| ground.at(at))
+    }
+
+    /// The lowest and the highest ground at some places around a foot, in m. They are so far ahead and to the left, as the robot with this place looks.
+    fn around(&self, place: &[f32], foot: &[f32], places: &[[f32; 2]]) -> [f32; 2] {
+        let ahead = heads(turn(place));
+        let heights = places.iter().map(|[x, y]| {
+            self.high([
+                foot[0] + x * ahead[0] - y * ahead[1],
+                foot[1] + x * ahead[1] + y * ahead[0],
+            ])
+        });
+        heights.fold([f32::MAX, f32::MIN], |[low, high], x| {
+            [low.min(x), high.max(x)]
+        })
+    }
+
+    /// What a robot sees of the ground around it, as points in the room, in m. Nothing without a lidar. To show it to somebody.
+    #[must_use]
+    pub fn sights(&self, i: usize) -> Vec<[f32; 3]> {
+        let Some(sight) = self.sights.get(i) else {
+            return Vec::new();
+        };
+        let (at, usual, mut seen) = (self.place(i), self.machine().stands[2], Vec::new());
+        sight.sees(usual, &mut seen);
+        let points = Sight::asks(&at).zip(seen);
+        points
+            .map(|(place, high)| [place.x, place.y, high + at.place.z - usual])
+            .collect()
+    }
+
+    /// How many flat feet of a robot stand now, and how many of them on an edge: the ground below them is more than 3 cm higher in one corner than in another. On hills of 15°, that is nearly always so.
+    #[must_use]
+    pub fn edges(&self, i: usize) -> [usize; 2] {
+        let Machine { feet, feels, .. } = *self.robots.machine();
+        let (soles, _) = self.moved.feet[i * feels..][feet..feels].as_chunks::<6>();
+        let place = self.of(i).0;
+        let stand = soles
+            .iter()
+            .zip(self.touches(i))
+            .filter(|(_, stands)| *stands);
+        stand.fold([0, 0], |[all, edges], (sole, _)| {
+            let [low, high] = self.around(place, sole, &UNDER);
+            [all + 1, edges + usize::from(high - low > 0.03)]
+        })
     }
 
     /// How high the base of a robot is above the ground around it, in m.
@@ -313,15 +454,29 @@ impl Walk {
             self.moved.places[i * q..][..q].copy_from_slice(&places[k * q..][..q]);
             self.moved.speeds[i * v..][..v].copy_from_slice(&speeds[k * v..][..v]);
             self.moved.feet[i * f..][..f].fill(0.0);
+            let at = self.place(*i);
+            if let Some(sight) = self.sights.get_mut(*i) {
+                sight.begin(at);
+            }
         }
         self.robots.put(which, &places, &speeds)
     }
 
     /// How far the joints of a leg bend at this time of its beat, see [`BENDS`]: all the way in the middle of its swing, and not at all while it stands.
-    fn bends(leg: usize, beat: f32) -> [(usize, f32); 3] {
+    fn bends(leg: usize, beat: f32, lifts: f32) -> [(usize, f32); 3] {
         let swings = (beat - STANDS).max(0.0) / (1.0 - STANDS);
         let part = (core::f32::consts::PI * swings).sin();
-        BENDS.map(|(k, most)| (6 * leg + k, part * most))
+        BENDS.map(|(k, most)| (6 * leg + k, part * most * lifts))
+    }
+
+    /// How much higher than usual a robot lifts its feet, because it sees rough ground. 1 if it sees nothing like that.
+    fn lifts(&self, i: usize) -> f32 {
+        let Some(sight) = self.sights.get(i).filter(|_| !self.is_shut) else {
+            return 1.0;
+        };
+        let rough = sight.rough(self.robots.machine().stands[2]);
+        // So much, it also sees on level ground.
+        1.0 + HIGHER.0 * ((rough - HIGHER.1[0]) / (HIGHER.1[1] - HIGHER.1[0])).clamp(0.0, 1.0)
     }
 
     /// Whether it is told to go anywhere.
@@ -395,6 +550,13 @@ impl Walk {
             };
             x + wrong * rng.random_range(-1.0..1.0)
         }));
+        if let Some(sight) = self.sights.get(i) {
+            if self.is_shut {
+                seen.extend([0.0; sight::SEES]);
+            } else {
+                sight.sees(self.robots.machine().stands[2], seen);
+            }
+        }
     }
 
     /// How good the last step of a robot was. `goals` is where its joints should be.
@@ -437,7 +599,7 @@ impl Walk {
             // Where each sole is, and how it moves.
             let soles = &self.moved.feet[i * machine.feels + machine.feet..];
             let (soles, _) = soles.as_chunks::<6>();
-            let mut steps = 0.0;
+            let (mut steps, lifts) = (0.0, self.lifts(i));
             let pushes: Vec<f32> = self.moved.feet[i * machine.feels..][..machine.feet]
                 .chunks(self.manner.points)
                 .map(|points| points.iter().sum())
@@ -448,6 +610,9 @@ impl Walk {
                 if *touches {
                     // It slips.
                     steps -= 0.2 * squares(&mut sole[3..].iter().copied());
+                    // It stands on an edge, or on two stones.
+                    let heights = self.around(place, sole, &UNDER);
+                    steps -= 1.0 * ((heights[1] - heights[0]) / LIFTS).min(1.0);
                 }
                 // Who should stand still keeps both feet down.
                 if beat < STANDS || !walks {
@@ -455,10 +620,11 @@ impl Walk {
                 } else {
                     // Lifting a foot takes two things, and each little bit of them counts: first, no weight on it, and then, it goes up. With only the second, they stand there forever.
                     steps += 0.2 * (1.0 - 2.0 * push / all).clamp(0.0, 1.0);
-                    let high = sole[2] - self.high([sole[0], sole[1]]);
+                    // What counts is the highest ground below it and a bit further on. Else, its toes get caught there.
+                    let high = sole[2] - self.around(place, sole, &AHEAD)[1];
                     steps += 0.3 * (high / LIFTS).clamp(0.0, 1.0);
                     // And it bends about as it should.
-                    let off = Self::bends(leg, beat)
+                    let off = Self::bends(leg, beat, lifts)
                         .map(|(k, bends)| joints[k] - machine.stands[7 + k] - bends);
                     steps += 0.6 * (-2.0 * squares(&mut off.into_iter()).sqrt()).exp();
                 }
@@ -552,7 +718,7 @@ impl Worlds for Walk {
     }
 
     fn sees(&self) -> usize {
-        9 + 3 * self.manner.moves.len() + if self.manner.beat.is_some() { 2 } else { 0 }
+        self.feels() + if self.lidar.is_some() { sight::SEES } else { 0 }
     }
 
     fn knows(&self) -> usize {
@@ -561,7 +727,7 @@ impl Worlds for Walk {
         } else {
             0
         };
-        self.sees() + 4 + 2 * self.robots.machine().feet / self.manner.points + grounds
+        self.feels() + 4 + 2 * self.robots.machine().feet / self.manner.points + grounds
     }
 
     fn does(&self) -> usize {
@@ -598,9 +764,10 @@ impl Worlds for Walk {
             .enumerate()
         {
             if let Some(beats) = self.beats(i).filter(|_| self.walks(i)) {
+                let lifts = self.lifts(i);
                 // It marches on the spot by itself. It learns what it takes not to fall then, and to get anywhere.
                 for (leg, beat) in beats.into_iter().enumerate() {
-                    for (k, bends) in Self::bends(leg, beat) {
+                    for (k, bends) in Self::bends(leg, beat, lifts) {
                         goals[k] += bends;
                     }
                     // That foot comes down at the start of its beat, ahead of it, and the arm is behind it then.
@@ -614,6 +781,7 @@ impl Worlds for Walk {
             }
         }
         self.robots.step(&goals, &mut self.moved)?;
+        self.watch();
 
         *out = Batch::default();
         let (mut again, mut shoved) = (Vec::new(), Vec::new());

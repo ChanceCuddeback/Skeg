@@ -194,7 +194,7 @@ fn it_lifts_the_foot_that_should_swing() {
 #[ignore = "needs Python with mujoco"]
 fn the_teacher_knows_the_ground_as_it_is() {
     const COUNT: usize = 64;
-    let ground = Ground::course(3);
+    let ground = Ground::course(1.0, 3);
     let mut worlds = Walk::new("g1", COUNT, &Engine::Cores, Some(ground.clone()), 3).unwrap();
     // They fall down, and wherever a sole lies still on the ground then, the ground must be.
     worlds.tell([0.0; 3]);
@@ -229,7 +229,7 @@ fn the_teacher_knows_the_ground_as_it_is() {
 #[test]
 #[ignore = "needs Python with mujoco"]
 fn who_falls_gets_easier_ground() {
-    let mut worlds = Walk::new("g1", 64, &Engine::Cores, Some(Ground::course(1)), 1).unwrap();
+    let mut worlds = Walk::new("g1", 64, &Engine::Cores, Some(Ground::course(1.0, 1)), 1).unwrap();
     worlds.start().unwrap();
     let before = worlds.grade();
     let (nothing, mut out) = (vec![0.0; 64 * worlds.does()], Batch::default());
@@ -286,4 +286,38 @@ fn its_arms_swing_against_its_legs() {
     }
     let [left, right] = swings.map(|all| all.iter().sum::<f32>() / all.len() as f32);
     assert!(left > 0.2 && right < -0.2, "{left} {right}");
+}
+
+#[test]
+#[ignore = "needs Python with mujoco"]
+fn who_sees_stones_lifts_its_feet_higher() {
+    // How far the knees bend at most while it marches, without all that it learned. It falls after a while, but until then it sees something.
+    let bends = |kind, hard, shut| {
+        let ground = Ground::only(kind, hard, 1);
+        let worlds = Walk::new("g1", 32, &Engine::Cores, Some(ground), 1).unwrap();
+        let mut worlds = worlds.with_lidar().unwrap();
+        if shut {
+            worlds.shut_eyes();
+        }
+        worlds.tell([0.5, 0.0, 0.0]);
+        worlds.start().unwrap();
+        let (nothing, mut out) = (vec![0.0; 32 * worlds.does()], Batch::default());
+        let mut most = [0.0_f32; 32];
+        for _ in 0..40 {
+            worlds.step(&nothing, &mut out).unwrap();
+            for (most, place) in most.iter_mut().zip(worlds.moved().places.chunks(36)) {
+                *most = most.max(place[7 + 3]).max(place[7 + 9]);
+            }
+        }
+        most.iter().sum::<f32>() / 32.0
+    };
+    let (level, stones) = (
+        bends(Kind::Stones, 0.0, false),
+        bends(Kind::Stones, 1.0, false),
+    );
+    let shut = bends(Kind::Stones, 1.0, true);
+    assert!(
+        stones > level + 0.05 && stones > shut + 0.05,
+        "{level} {stones} {shut}"
+    );
 }
