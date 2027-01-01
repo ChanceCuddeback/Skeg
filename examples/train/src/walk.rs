@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 
-use crate::{Batch, Engine, Machine, Moved, Mujoco, Worlds};
+use crate::{Batch, Engine, Ground, Machine, Moved, Mujoco, Worlds};
 
 /// How a robot should walk: ahead and to the left in m/s, and how fast it should turn to the left in rad/s. All of that as the robot itself sees it.
 pub type Told = [f32; 3];
@@ -13,8 +13,8 @@ const CHANGES: f32 = 5.0;
 const LONG: f32 = 20.0;
 /// How often somebody shoves each robot on average, in s, and how much faster it is then in each direction, in m/s.
 const SHOVES: (f32, f32) = (8.0, 0.6);
-/// How much an answer of 1 moves the goal of a joint, in rad.
-const FAR: f32 = 0.25;
+/// How much an answer of 1 moves the goal of a joint, in rad: of a leg, and of an arm. Arms are light, and when they try things, they should not throw the robot over.
+const FAR: [f32; 2] = [0.25, 0.12];
 /// How wrong its sensors are, at most: how it turns in rad/s, which way is up, its joints in rad, and how fast they turn in rad/s.
 const WRONG: [f32; 4] = [0.2, 0.05, 0.01, 1.5];
 /// A foot that pushes harder than that touches the ground, in N.
@@ -22,13 +22,18 @@ const TOUCHES: f32 = 5.0;
 /// What is different in each world.
 const VARIES: &str = r#"{"friction": [0.4, 1.2], "mass": [0.9, 1.1], "load": [0.0, 2.0], "rubs": [0.5, 2.0], "strong": [0.9, 1.1], "hard": [0.006, 0.02]}"#;
 
+/// The teacher knows how high the ground is so far ahead of the robot and to its left, in m.
+const LOOKS: ([f32; 6], [f32; 3]) = ([-0.4, -0.2, 0.0, 0.2, 0.4, 0.6], [-0.25, 0.0, 0.25]);
+/// Who walks at least so well to the end, from 0 to 1, goes on to harder ground.
+const GOOD: f32 = 0.5;
+
 /// What is different for robots with four legs and with two.
 #[derive(Clone, Debug)]
 struct Manner {
     /// How it should walk, in the directions of [`Told`].
     wishes: [Range<f32>; 3],
-    /// It learns to move its first joints, so many of them. The others stay where they are, like the arms of a humanoid.
-    moves: usize,
+    /// The joints that it learns to move, legs first. The others stay where they are, like the wrists of a humanoid.
+    moves: Vec<usize>,
     /// So many points next to each other belong to one foot.
     points: usize,
     /// How long two steps take, in s. Then, it has a clock, and its feet should stand one after the other. Without that, it finds its own rhythm.
@@ -43,20 +48,25 @@ const LIFTS: f32 = 0.08;
 /// A leg with six joints lifts its foot like that (a reference motion): hip, knee and ankle, and how far each bends, in rad. To find that by chance takes them very long.
 const BENDS: [(usize, f32); 3] = [(0, -0.3), (3, 0.6), (4, -0.3)];
 
+/// What a G1 moves of its arms: each shoulder ahead and to the side, and each elbow.
+const ARMS: [usize; 6] = [15, 16, 18, 22, 23, 25];
+/// Its arms swing by themselves, each against the leg on its side: its two shoulders, and how far they swing for each m/s that it should go ahead, in rad. It learns to do more or less of that.
+const SWINGS: ([usize; 2], f32) = ([15, 22], 0.3);
+
 impl Manner {
     /// What fits to this robot.
     fn of(machine: &Machine) -> Self {
         if machine.feels > machine.feet {
             Self {
                 wishes: [-0.5..1.0, -0.3..0.3, -0.8..0.8],
-                moves: 12,
+                moves: (0..12).chain(ARMS).collect(),
                 points: 4,
                 beat: Some(0.8),
             }
         } else {
             Self {
                 wishes: [-1.0..1.0, -0.5..0.5, -1.0..1.0],
-                moves: machine.motors,
+                moves: (0..machine.motors).collect(),
                 points: 1,
                 beat: None,
             }
@@ -78,6 +88,12 @@ struct Pupil {
     age: u32,
     /// Where in its beat it began, from 0 to 1.
     began: f32,
+    /// On which part of the ground it began. The second number is its grade.
+    part: [usize; 2],
+    /// How fast it turned to the left lately, on average over about a step, in rad/s. The trunk of somebody with two legs turns left and right with each step, and that is not where they go.
+    turns: f32,
+    /// How well it went where it was told so far: the sum of a number from 0 to 1 for each step.
+    went: f32,
 }
 
 /// Robots with legs that should walk as somebody tells them.
@@ -87,10 +103,13 @@ struct Pupil {
 ///
 /// **No two worlds are the same.** The floor is more or less slippery and soft, each part of the robot is heavier or lighter than it should be, its motors are stronger or weaker, and its joints rub more or less. Somebody shoves it from
 /// time to time.
+///
+/// **On rough ground,** everybody begins on easy parts. Who walks well to the end goes on to a harder one, and who falls, to an easier one. (A curriculum.) The robots do not see the ground: they have to feel it.
 #[derive(Debug)]
 pub struct Walk {
     robots: Mujoco,
     manner: Manner,
+    ground: Option<Ground>,
     moved: Moved,
     pupils: Vec<Pupil>,
     rng: StdRng,
@@ -99,15 +118,21 @@ pub struct Walk {
 }
 
 impl Walk {
-    /// So many of the robots in `examples/train/robots`.
+    /// So many of the robots in `examples/train/robots`. Without `ground`, it is level.
     ///
     /// # Errors
     ///
     /// As for [`Mujoco::new`].
-    pub fn new(robot: &str, count: usize, engine: &Engine, seed: u64) -> anyhow::Result<Self> {
-        let robots = Mujoco::new(robot, count, engine, VARIES, seed)?;
+    pub fn new(
+        robot: &str,
+        count: usize,
+        engine: &Engine,
+        ground: Option<Ground>,
+        seed: u64,
+    ) -> anyhow::Result<Self> {
+        let robots = Mujoco::new(robot, count, engine, VARIES, ground.as_ref(), seed)?;
         let manner = Manner::of(robots.machine());
-        let (motors, feet) = (manner.moves, robots.machine().feet / manner.points);
+        let (motors, feet) = (manner.moves.len(), robots.machine().feet / manner.points);
         let pupil = Pupil {
             told: [0.0; 3],
             did: [vec![0.0; motors], vec![0.0; motors]],
@@ -115,13 +140,26 @@ impl Walk {
             airs: vec![0.0; feet],
             age: 0,
             began: 0.0,
+            part: [0; 2],
+            went: 0.0,
+            turns: 0.0,
         };
+        let mut rng = StdRng::seed_from_u64(seed);
+        let mut pupils = vec![pupil; count];
+        if let Some(ground) = &ground {
+            let [kinds, grades] = ground.parts();
+            for pupil in &mut pupils {
+                let easy = grades.div_ceil(4);
+                pupil.part = [rng.random_range(0..kinds), rng.random_range(0..easy)];
+            }
+        }
         Ok(Self {
             robots,
             manner,
+            ground,
             moved: Moved::default(),
-            pupils: vec![pupil; count],
-            rng: StdRng::seed_from_u64(seed),
+            pupils,
+            rng,
             always: None,
         })
     }
@@ -136,6 +174,55 @@ impl Walk {
     /// From now on, all robots should walk like that, and nobody shoves them. For an exam.
     pub fn tell(&mut self, told: Told) {
         self.always = Some(told);
+    }
+
+    /// From now on, they begin on all grades of the ground, and not only on easy ones. For robots that can walk already.
+    pub fn spread(&mut self) {
+        if let Some(ground) = &self.ground {
+            for pupil in &mut self.pupils {
+                pupil.part[1] = self.rng.random_range(0..ground.parts()[1]);
+            }
+        }
+    }
+
+    /// On which grade of the ground they are on average. 0 is the easiest.
+    #[must_use]
+    pub fn grade(&self) -> f32 {
+        let grades = self.pupils.iter().map(|pupil| pupil.part[1]);
+        grades.sum::<usize>() as f32 / self.count() as f32
+    }
+
+    /// How high the ground is there, in m.
+    fn high(&self, at: [f32; 2]) -> f32 {
+        self.ground.as_ref().map_or(0.0, |ground| ground.at(at))
+    }
+
+    /// How high the base of a robot is above the ground around it, in m.
+    fn above(&self, i: usize) -> f32 {
+        let place = self.of(i).0;
+        if self.ground.is_none() {
+            return place[2];
+        }
+        let around = [[0.0, 0.0], [0.2, 0.0], [-0.2, 0.0], [0.0, 0.2], [0.0, -0.2]];
+        let high = around.map(|[x, y]| self.high([place[0] + x, place[1] + y]));
+        place[2] - high.iter().sum::<f32>() / high.len() as f32
+    }
+
+    /// On which part of the ground a robot begins next, after it went to the end or fell.
+    fn goes_on(&mut self, i: usize, fell: bool) {
+        let Some(ground) = &self.ground else { return };
+        let ([kinds, grades], pupil) = (ground.parts(), &mut self.pupils[i]);
+        let grade = &mut pupil.part[1];
+        if fell {
+            *grade = grade.saturating_sub(1);
+        } else if pupil.went > GOOD * pupil.age.max(1) as f32 {
+            *grade += 1;
+            if *grade == grades {
+                // Who can do all of it should not forget the rest.
+                *grade = self.rng.random_range(0..grades);
+            }
+        }
+        pupil.part[0] = self.rng.random_range(0..kinds);
     }
 
     /// Where the robots are.
@@ -184,6 +271,17 @@ impl Walk {
             let heading = self.rng.random_range(-3.1..3.1_f32) / 2.0;
             let mut place = machine.stands.clone();
             (place[0], place[1]) = (0.0, 0.0);
+            if let Some(ground) = &self.ground {
+                let middle = ground.middle(self.pupils[*i].part);
+                let [x, y] = middle.map(|x| x + self.rng.random_range(-0.5..0.5));
+                // So high that no foot is in the ground.
+                let around = (-3_i8..=3).flat_map(|a| (-3_i8..=3).map(move |b| [a, b]));
+                let high = around
+                    .map(|[a, b]| ground.at([x + 0.1 * f32::from(a), y + 0.1 * f32::from(b)]))
+                    .fold(f32::MIN, f32::max);
+                (place[0], place[1]) = (x, y);
+                place[2] += high;
+            }
             place[2] += 0.02;
             place[3..7].copy_from_slice(&[heading.cos(), 0.0, 0.0, heading.sin()]);
             for joint in &mut place[7..] {
@@ -200,6 +298,8 @@ impl Walk {
                 .always
                 .unwrap_or_else(|| Self::wish(&self.manner, &mut self.rng));
             pupil.age = 0;
+            pupil.went = 0.0;
+            pupil.turns = 0.0;
             pupil.began = self.rng.random();
             pupil.airs.fill(0.0);
             pupil.turned.fill(0.0);
@@ -248,7 +348,7 @@ impl Walk {
 
     /// What a robot sees, and what its teacher knows.
     fn look(&mut self, i: usize, seen: &mut Vec<f32>, known: &mut Vec<f32>) {
-        let moves = self.manner.moves;
+        let moves = &self.manner.moves;
         let (place, speed) = self.of(i);
         let pupil = &self.pupils[i];
         let (down, going) = (back(turn(place), [0.0, 0.0, -1.0]), self.goes(i));
@@ -257,9 +357,8 @@ impl Walk {
         known.extend(&speed[3..6]);
         known.extend(down);
         known.extend(pupil.told);
-        let bent = place[7..].iter().zip(stands).map(|(q, stands)| q - stands);
-        known.extend(bent.take(moves));
-        known.extend(&speed[6..][..moves]);
+        known.extend(moves.iter().map(|k| place[7 + k] - stands[*k]));
+        known.extend(moves.iter().map(|k| speed[6 + k]));
         known.extend(&pupil.did[0]);
         if let Some([first, _]) = self.beats(i) {
             let angle = core::f32::consts::TAU * first;
@@ -267,11 +366,24 @@ impl Walk {
         }
         let all = known[begun..].to_vec();
         // And only the teacher knows these.
-        known.extend([going[0], going[1], speed[2], place[2]]);
+        known.extend([going[0], going[1], speed[2], self.above(i)]);
         known.extend(self.touches(i).into_iter().map(f32::from));
         known.extend(&pupil.airs);
+        if self.ground.is_some() {
+            // How high the ground is around it, compared with where it would be if the robot just stood.
+            let (ahead, usual) = (heads(turn(place)), self.robots.machine().stands[2]);
+            for x in LOOKS.0 {
+                known.extend(LOOKS.1.map(|y| {
+                    let at = [
+                        place[0] + x * ahead[0] - y * ahead[1],
+                        place[1] + x * ahead[1] + y * ahead[0],
+                    ];
+                    self.high(at) - (place[2] - usual)
+                }));
+            }
+        }
 
-        let rng = &mut self.rng;
+        let (rng, moves) = (&mut self.rng, self.manner.moves.len());
         seen.extend(all.iter().enumerate().map(|(k, x)| {
             let wrong = match k {
                 0..3 => WRONG[0],
@@ -288,7 +400,7 @@ impl Walk {
     /// How good the last step of a robot was. `goals` is where its joints should be.
     fn reward(&mut self, i: usize, goals: &[f32]) -> f32 {
         let machine = self.robots.machine();
-        let (step, moves) = (machine.step, self.manner.moves);
+        let (step, moves) = (machine.step, &self.manner.moves);
         let (place, speed) = self.of(i);
         let (going, down) = (self.goes(i), back(turn(place), [0.0, 0.0, -1.0]));
         let square = |x: f32| x * x;
@@ -299,19 +411,26 @@ impl Walk {
         let walks = self.walks(i);
 
         // Only of the joints that it learns to move. The others follow the rest of it.
-        let (joints, turns) = (&place[7..][..moves], &speed[6..]);
-        let torques = squares(&mut (0..moves).map(|k| {
+        let (joints, turns) = (&place[7..], &speed[6..]);
+        let torques = squares(&mut moves.iter().map(|&k| {
             let most = machine.strongest[k];
             (machine.pulls[k] * (goals[k] - joints[k]) - machine.damps[k] * turns[k])
                 .clamp(-most, most)
         }));
-        let jerks = squares(&mut (0..moves).map(|k| (turns[k] - pupil.turned[k]) / step));
+        let jerks = squares(&mut moves.iter().map(|&k| (turns[k] - pupil.turned[k]) / step));
         let [did, before] = &pupil.did;
         let changes = squares(&mut did.iter().zip(before).map(|(a, b)| a - b));
+        // As if all had twelve joints. Otherwise, who has more to move only gets punished at first, and never learns anything.
+        let spins = squares(&mut moves.iter().map(|&k| turns[k]));
+        let [torques, jerks, changes, spins] =
+            [torques, jerks, changes, spins].map(|x| x * 12.0 / moves.len() as f32);
         let touches = self.touches(i);
         // What everybody should do: go where it is told, and that calmly.
         let follows = (-wrong / 0.25).exp();
-        let turning = (-square(going[2] - told[2]) / 0.25).exp();
+        let lately = self.manner.beat.map_or(going[2], |beat| {
+            pupil.turns + (going[2] - pupil.turns) * step / (0.5 * beat)
+        });
+        let turning = (-square(lately - told[2]) / 0.25).exp();
         let rocks = square(speed[3]) + square(speed[4]);
         let leans = square(down[0]) + square(down[1]);
         let good = if let Some(beats) = self.beats(i) {
@@ -336,7 +455,8 @@ impl Walk {
                 } else {
                     // Lifting a foot takes two things, and each little bit of them counts: first, no weight on it, and then, it goes up. With only the second, they stand there forever.
                     steps += 0.2 * (1.0 - 2.0 * push / all).clamp(0.0, 1.0);
-                    steps += 0.3 * (sole[2] / LIFTS).clamp(0.0, 1.0);
+                    let high = sole[2] - self.high([sole[0], sole[1]]);
+                    steps += 0.3 * (high / LIFTS).clamp(0.0, 1.0);
                     // And it bends about as it should.
                     let off = Self::bends(leg, beat)
                         .map(|(k, bends)| joints[k] - machine.stands[7 + k] - bends);
@@ -345,13 +465,18 @@ impl Walk {
             }
             // Hips that roll or turn make it walk with its legs apart.
             let apart = squares(&mut [1, 2, 7, 8].into_iter().map(|k| joints[k]));
-            1.0 * follows + 0.5 * turning + 0.15 + steps
+            // Nobody says that its arms should swing. They should only not be anywhere.
+            let arms = ARMS.into_iter().map(|k| joints[k] - machine.stands[7 + k]);
+            let arms = squares(&mut arms.into_iter());
+            1.0 * follows + 0.8 * turning + 0.15 + steps
+                - 0.3 * square(going[2] - lately)
                 - 2.0 * square(speed[2])
                 - 0.05 * rocks
                 - 1.0 * leans
-                - 10.0 * square(place[2] - machine.stands[2])
-                - 1e-3 * squares(&mut turns[..moves].iter().copied())
+                - 10.0 * square(self.above(i) - machine.stands[2])
+                - 1e-3 * spins
                 - 1.0 * apart
+                - 0.2 * arms
                 - 2e-5 * torques
                 - 2.5e-7 * jerks
                 - 0.01 * changes
@@ -380,6 +505,8 @@ impl Walk {
         let turns = turns.to_vec();
         let pupil = &mut self.pupils[i];
         pupil.turned = turns;
+        pupil.went += follows;
+        pupil.turns = lately;
         for (air, touches) in pupil.airs.iter_mut().zip(touches) {
             *air = if touches { 0.0 } else { *air + step };
         }
@@ -393,13 +520,20 @@ impl Walk {
         let is_fine = place.iter().chain(speed).all(|x| x.is_finite());
         !is_fine
             || back(turn(place), [0.0, 0.0, -1.0])[2] > -0.5
-            || place[2] < 0.5 * self.machine().stands[2]
+            || self.above(i) < 0.5 * self.machine().stands[2]
     }
 }
 
 /// How the base is turned: w, x, y and z.
 fn turn(place: &[f32]) -> [f32; 4] {
     [place[3], place[4], place[5], place[6]]
+}
+
+/// Where somebody looks who is turned like that, seen from above.
+fn heads([w, x, y, z]: [f32; 4]) -> [f32; 2] {
+    let [a, b] = [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + w * z)];
+    let long = a.hypot(b).max(1e-6);
+    [a / long, b / long]
 }
 
 /// A direction of the room, as somebody sees it who is turned like that.
@@ -418,15 +552,20 @@ impl Worlds for Walk {
     }
 
     fn sees(&self) -> usize {
-        9 + 3 * self.manner.moves + if self.manner.beat.is_some() { 2 } else { 0 }
+        9 + 3 * self.manner.moves.len() + if self.manner.beat.is_some() { 2 } else { 0 }
     }
 
     fn knows(&self) -> usize {
-        self.sees() + 4 + 2 * self.robots.machine().feet / self.manner.points
+        let grounds = if self.ground.is_some() {
+            LOOKS.0.len() * LOOKS.1.len()
+        } else {
+            0
+        };
+        self.sees() + 4 + 2 * self.robots.machine().feet / self.manner.points + grounds
     }
 
     fn does(&self) -> usize {
-        self.manner.moves
+        self.manner.moves.len()
     }
 
     fn start(&mut self) -> anyhow::Result<[Vec<f32>; 2]> {
@@ -451,7 +590,7 @@ impl Worlds for Walk {
     fn step(&mut self, actions: &[f32], out: &mut Batch) -> anyhow::Result<()> {
         let machine = self.robots.machine().clone();
         let (count, motors, v) = (self.count(), machine.motors, machine.speeds);
-        let moves = self.manner.moves;
+        let moves = self.manner.moves.len();
         let mut goals = machine.stands[7..].repeat(count);
         for (i, (goals, actions)) in goals
             .chunks_mut(motors)
@@ -464,10 +603,14 @@ impl Worlds for Walk {
                     for (k, bends) in Self::bends(leg, beat) {
                         goals[k] += bends;
                     }
+                    // That foot comes down at the start of its beat, ahead of it, and the arm is behind it then.
+                    let swings = (core::f32::consts::TAU * beat).cos();
+                    goals[SWINGS.0[leg]] += SWINGS.1 * self.pupils[i].told[0] * swings;
                 }
             }
-            for (goal, action) in goals.iter_mut().zip(actions) {
-                *goal += FAR * action.clamp(-10.0, 10.0);
+            for (k, action) in self.manner.moves.iter().zip(actions) {
+                let far = FAR[usize::from(*k >= 12)];
+                goals[*k] += far * action.clamp(-10.0, 10.0);
             }
         }
         self.robots.step(&goals, &mut self.moved)?;
@@ -477,11 +620,17 @@ impl Worlds for Walk {
         let mut ignored = Vec::new();
         for i in 0..count {
             let fell = self.fell(i);
+            let place = self.of(i).0;
+            // At the end of the world, its try just ends.
+            let left = self
+                .ground
+                .as_ref()
+                .is_some_and(|ground| !fell && !ground.has([place[0], place[1]]));
             let pupil = &mut self.pupils[i];
             pupil.age += 1;
             pupil.did.swap(0, 1);
             pupil.did[0].copy_from_slice(&actions[i * moves..][..moves]);
-            let cut = pupil.age as f32 * machine.step >= LONG;
+            let cut = pupil.age as f32 * machine.step >= LONG || left;
             if fell {
                 // Where it is may be no number, and nothing comes after this anyway.
                 out.rewards.push(0.0);
@@ -495,6 +644,9 @@ impl Worlds for Walk {
             out.ended.push(fell);
             out.cut.push(cut && !fell);
             if fell || cut {
+                if self.always.is_none() {
+                    self.goes_on(i, fell);
+                }
                 again.push(i);
             } else if self.always.is_none() {
                 let changes = (CHANGES / machine.step) as u32;

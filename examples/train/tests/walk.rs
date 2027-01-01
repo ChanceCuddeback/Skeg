@@ -3,16 +3,26 @@
 //! ```text
 //! cargo test --release -p skeg-train --test walk -- --ignored
 //! ```
-use skeg_train::{Batch, Engine, Machine, Moved, Mujoco, Walk, Worlds};
+use skeg_train::{Batch, Engine, Ground, Kind, Machine, Moved, Mujoco, Walk, Worlds};
 
 /// Many of them, each in another world, move their legs for a second.
 fn moves(engine: &Engine) -> Vec<Moved> {
+    moves_from(engine, None, [0.0; 2])
+}
+
+/// The same, on this ground and from there.
+fn moves_from(engine: &Engine, ground: Option<&Ground>, [x, y]: [f32; 2]) -> Vec<Moved> {
     const COUNT: usize = 16;
     let varies = r#"{"friction": [0.4, 1.2], "mass": [0.9, 1.1], "load": [0.0, 2.0], "rubs": [0.5, 2.0], "strong": [0.9, 1.1], "hard": [0.006, 0.02]}"#;
-    let mut robots = Mujoco::new("go2", COUNT, engine, varies, 5).unwrap();
+    let mut robots = Mujoco::new("go2", COUNT, engine, varies, ground, 5).unwrap();
     let machine = robots.machine().clone();
     let all: Vec<usize> = (0..COUNT).collect();
-    let places = machine.stands.repeat(COUNT);
+    let mut stands = machine.stands.clone();
+    (stands[0], stands[1]) = (x, y);
+    if ground.is_some() {
+        stands[2] += 0.06;
+    }
+    let places = stands.repeat(COUNT);
     robots
         .put(&all, &places, &vec![0.0; COUNT * machine.speeds])
         .unwrap();
@@ -27,7 +37,7 @@ fn moves(engine: &Engine) -> Vec<Moved> {
         if k == 25 {
             // And one of them starts again in the middle of it.
             robots
-                .put(&[3], &machine.stands, &vec![0.0; machine.speeds])
+                .put(&[3], &stands, &vec![0.0; machine.speeds])
                 .unwrap();
         }
         let mut moved = Moved::default();
@@ -66,7 +76,7 @@ fn both_engines_move_robots_in_the_same_way() {
 #[test]
 #[ignore = "needs Python with mujoco"]
 fn who_falls_starts_again() {
-    let mut worlds = Walk::new("go2", 32, &Engine::Cores, 1).unwrap();
+    let mut worlds = Walk::new("go2", 32, &Engine::Cores, None, 1).unwrap();
     let [seen, known] = worlds.start().unwrap();
     assert_eq!(
         [seen.len(), known.len()],
@@ -105,13 +115,13 @@ fn who_falls_starts_again() {
 #[ignore = "needs Python with mujoco"]
 fn a_robot_with_two_legs_has_a_clock_and_feels_its_soles() {
     const COUNT: usize = 8;
-    let mut worlds = Walk::new("g1", COUNT, &Engine::Cores, 1).unwrap();
-    // It moves its legs, and not its waist and arms.
-    assert_eq!((worlds.does(), worlds.machine().motors), (12, 29));
+    let mut worlds = Walk::new("g1", COUNT, &Engine::Cores, None, 1).unwrap();
+    // It moves its legs, shoulders and elbows, and not its waist and wrists.
+    assert_eq!((worlds.does(), worlds.machine().motors), (18, 29));
     worlds.tell([0.0; 3]);
     let [mut seen, _] = worlds.start().unwrap();
     let (sees, mut out) = (worlds.sees(), Batch::default());
-    let still = vec![0.0; COUNT * 12];
+    let still = vec![0.0; COUNT * 18];
     let mut pushes = 0.0;
     for _ in 0..20 {
         worlds.step(&still, &mut out).unwrap();
@@ -156,11 +166,11 @@ fn a_robot_with_two_legs_has_a_clock_and_feels_its_soles() {
 #[ignore = "needs Python with mujoco"]
 fn it_lifts_the_foot_that_should_swing() {
     const COUNT: usize = 64;
-    let mut worlds = Walk::new("g1", COUNT, &Engine::Cores, 2).unwrap();
+    let mut worlds = Walk::new("g1", COUNT, &Engine::Cores, None, 2).unwrap();
     worlds.tell([0.5, 0.0, 0.0]);
     worlds.start().unwrap();
     let (sees, mut out) = (worlds.sees(), Batch::default());
-    let nothing = vec![0.0; COUNT * 12];
+    let nothing = vec![0.0; COUNT * 18];
     let mut lifted = [Vec::new(), Vec::new()];
     for time in 0..25 {
         worlds.step(&nothing, &mut out).unwrap();
@@ -178,4 +188,102 @@ fn it_lifts_the_foot_that_should_swing() {
         let high = lifted.iter().sum::<f32>() / lifted.len() as f32;
         assert!(lifted.len() > 20 && high > 0.01, "{high}");
     }
+}
+
+#[test]
+#[ignore = "needs Python with mujoco"]
+fn the_teacher_knows_the_ground_as_it_is() {
+    const COUNT: usize = 64;
+    let ground = Ground::course(3);
+    let mut worlds = Walk::new("g1", COUNT, &Engine::Cores, Some(ground.clone()), 3).unwrap();
+    // They fall down, and wherever a sole lies still on the ground then, the ground must be.
+    worlds.tell([0.0; 3]);
+    worlds.start().unwrap();
+    let (nothing, mut out) = (vec![0.0; COUNT * worlds.does()], Batch::default());
+    let (mut off, mut rough) = (Vec::new(), 0);
+    for time in 0..25 {
+        worlds.step(&nothing, &mut out).unwrap();
+        // The last 18 numbers that the teacher knows are heights, and the eighth of them is right below the robot.
+        let all = out.known.chunks(worlds.knows());
+        for (known, place) in all.zip(worlds.moved().places.chunks(36)) {
+            let below = ground.at([place[0], place[1]]) - place[2] + worlds.machine().stands[2];
+            let looks = &known[worlds.knows() - 18..];
+            assert!((looks[7] - below).abs() < 1e-5, "{looks:?} {below}");
+        }
+        for all in worlds.moved().feet.chunks(20) {
+            for (push, sole) in [(&all[..4], &all[8..14]), (&all[4..8], &all[14..])] {
+                // All four corners touch.
+                if time > 15 && push.iter().all(|push| *push > 1.0) {
+                    let high = ground.at([sole[0], sole[1]]);
+                    rough += usize::from(high.abs() > 0.01);
+                    off.push((sole[2] - high).abs());
+                }
+            }
+        }
+    }
+    assert!(off.len() > 200 && rough > 50, "{} {rough}", off.len());
+    let usual = off.iter().sum::<f32>() / off.len() as f32;
+    assert!(usual < 0.01, "{usual}");
+}
+
+#[test]
+#[ignore = "needs Python with mujoco"]
+fn who_falls_gets_easier_ground() {
+    let mut worlds = Walk::new("g1", 64, &Engine::Cores, Some(Ground::course(1)), 1).unwrap();
+    worlds.start().unwrap();
+    let before = worlds.grade();
+    let (nothing, mut out) = (vec![0.0; 64 * worlds.does()], Batch::default());
+    for _ in 0..150 {
+        worlds.step(&nothing, &mut out).unwrap();
+    }
+    let after = worlds.grade();
+    assert!(before > 0.5 && after < 0.5 * before, "{before} {after}");
+}
+
+#[test]
+#[ignore = "needs Python with mujoco-warp"]
+fn both_engines_have_the_same_rough_ground() {
+    let ground = Ground::only(Kind::Bumps, 1.0, 1);
+    let [x, y] = ground.middle([3, 3]);
+    let on = |engine: &Engine| moves_from(engine, Some(&ground), [x, y]);
+    let (cores, warp) = (on(&Engine::Cores), on(&Engine::Warp("cpu".into())));
+    // How high each of them is after half a second. Level ground below them would be centimetres off.
+    let highs = |found: &[Moved]| -> Vec<f32> {
+        found[24].places.chunks(19).map(|place| place[2]).collect()
+    };
+    let mut off: Vec<f32> = highs(&cores)
+        .iter()
+        .zip(highs(&warp))
+        .map(|(a, b)| (a - b).abs())
+        .collect();
+    off.sort_by(f32::total_cmp);
+    // Most are in the same place. Where a foot pushes the edge between two triangles of the map, the engines do not do quite the same, and while the legs kick around, that grows for some.
+    assert!(off[8] < 2e-3 && off[15] < 0.03, "{off:?}");
+}
+
+#[test]
+#[ignore = "needs Python with mujoco"]
+fn its_arms_swing_against_its_legs() {
+    const COUNT: usize = 64;
+    let mut worlds = Walk::new("g1", COUNT, &Engine::Cores, None, 2).unwrap();
+    worlds.tell([1.0, 0.0, 0.0]);
+    worlds.start().unwrap();
+    let (sees, mut out) = (worlds.sees(), Batch::default());
+    let nothing = vec![0.0; COUNT * worlds.does()];
+    let mut swings = [Vec::new(), Vec::new()];
+    for time in 0..30 {
+        worlds.step(&nothing, &mut out).unwrap();
+        for (seen, place) in out.seen.chunks(sees).zip(worlds.moved().places.chunks(36)) {
+            let beat = seen[sees - 2].atan2(seen[sees - 1]) / core::f32::consts::TAU;
+            // When the left foot comes down ahead, the left arm is behind and the right one ahead. Half a beat later, it is the other way round. Arms need a moment to get there.
+            for (k, comes) in [0.05, 0.55].into_iter().enumerate() {
+                if time > 10 && (beat.rem_euclid(1.0) - comes).abs() < 0.05 {
+                    // Shoulders turn to the back.
+                    swings[k].push(place[7 + 15] - place[7 + 22]);
+                }
+            }
+        }
+    }
+    let [left, right] = swings.map(|all| all.iter().sum::<f32>() / all.len() as f32);
+    assert!(left > 0.2 && right < -0.2, "{left} {right}");
 }
