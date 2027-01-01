@@ -18,7 +18,7 @@ Then, in PowerShell:
 cargo test --release -p skeg-train
 # Do the card and the CPU move robots in the same way?
 cargo test --release -p skeg-train --test walk -- --ignored
-# Teach a Go2 to walk.
+# Teach a Go2 to walk. Or a G1: `-- g1 --curious 0.01`.
 cargo run --release -p skeg-train --features vulkan --bin teach -- go2
 # How well does it walk?
 cargo run --release -p skeg-train --bin exam -- go2 output/go2/policy.txt --to walk.csv
@@ -51,6 +51,12 @@ If Python is not called `python`, say so first: `$env:SKEG_PYTHON = "C:\path\to\
 - **No two worlds are the same.** Floors are more or less slippery and soft, and robots are heavier, stronger, or stickier than others. How much so comes from [what we measured on real robots](real). Somebody shoves each robot from time to time.
 - **It learns with PPO** (proximal policy optimization), with the usual settings for robots that walk. `skeg-lab-rl` has the methods of the textbook, but for tables and for one world at a time, so this is new.
 
+**Two legs need more help than four.** [`Walk`](../examples/train/src/walk.rs) sees from the file of a robot whether it has flat feet, and then:
+
+- it has a clock. Each foot should swing once in 0.8 s, one after the other. The robot sees that clock, so a real one needs it, too;
+- it marches on the spot by itself: while a foot should swing, the goals of its hip, knee and ankle already bend by a fixed amount. What it learned is added to that, and makes the difference between marching and walking (a residual policy on a reference motion). **Whoever uses its policy has to do the same;**
+- it only moves its legs. Waist and arms stay where they are.
+
 **To teach something else,** write another `Worlds`: what a robot sees, what is good, and when it ends. `Walk` is one of about 300 lines. Another robot with legs needs a file in `examples/train/robots`, and `py/train_robots.py` writes those.
 
 ## The first lesson
@@ -73,6 +79,29 @@ shoves them.
 
 **This exam is easy:** level ground, and the same kind of worlds as in the lessons. What is missing there, and real: motors that get weaker if they turn fast, sensors and motors that are some ms late, and slopes, stairs and rough ground. Only the feet touch the floor, too. Nobody tried this policy in our other simulations, which have most of that, or on a robot.
 
+## The second lesson: a G1
+
+[`g1.txt`](../examples/train/policies/g1.txt) has the same 1024 robots and the same small network, and got 29 million steps in about 1.6 hours on the same two cores. 100 others for each line:
+
+| Told: ahead, left, turning (m/s, rad/s) | They do | Fell |
+|---|---|---|
+| 0, 0, 0 | 0.00, 0.02, -0.02 | 4 of 100 |
+| 0.5, 0, 0 | 0.55, 0.01, 0.05 | 0 of 100 |
+| 1, 0, 0 | 0.97, 0.05, 0.02 | 0 of 100 |
+| -0.5, 0, 0 | -0.44, 0.05, 0.03 | 0 of 100 |
+| 0, 0.3, 0 | -0.03, 0.24, 0.05 | 0 of 100 |
+| 0, 0, 0.8 | -0.05, 0.06, **0.29** | 0 of 100 |
+| 0.8, 0, 0.8 | 0.84, 0.00, **0.18** | 0 of 100 |
+| 0.5, -0.3, -0.5 | 0.58, -0.22, **-0.17** | 0 of 100 |
+
+It walks as fast as it is told, but turns much too slowly. Its trunk also turns left and right with each step, by 0.6 rad/s, maybe because its arms do not swing. It was still getting better when we stopped.
+
+**What did not work:** without the march, they stood there after 5 million steps, and still did after 13 million. Standing is safe, and whoever lifts a foot falls at first. Rewards for lifting a foot, and then for bending a leg, did not change that in the 2 to 11 million steps that they had. With the march, they took steps after 2.5 million more.
+
+**How it was made:** first 11 million steps without the march, until they stood well, and from there 18 million with it (`--from`).
+
+To see it with its real shape, take its files from [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie): `python py/train_show.py g1 walk.csv --look mujoco_menagerie/unitree_g1/scene.xml`. The joints of both files are in the same places.
+
 ## How we know that it is right
 
 - **Against the best answer that there is.** For a mass on ice, the best way to push it is known exactly (the linear-quadratic regulator). After 200 rounds, what it learned costs 1 to 2 % more, and after 600 about 1 %, with three different seeds. (`tests/push.rs`)
@@ -80,7 +109,7 @@ shoves them.
 - **Both engines against each other.** The same 16 robots in 16 different worlds: after one second, places differ by less than 0.01 mm.
 - **The policy in plain Rust against the network in Burn:** the same to 1e-5.
 - **Through Vulkan:** the same tests pass with the version for graphics cards, with a driver that does everything on the CPU (Mesa's lavapipe). There, it learns to push the mass for 0.4 % more than the best.
-- **Nine planted mistakes** are caught, in learning, walking and the simulation. Two of them only by the tests that need Python.
+- **Twelve planted mistakes** are caught, in learning, walking and the simulation. Five of them only by the tests that need Python.
 
 **Two things went wrong on the way:**
 

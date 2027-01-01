@@ -151,3 +151,31 @@ fn a_robot_with_two_legs_has_a_clock_and_feels_its_soles() {
         }
     }
 }
+
+#[test]
+#[ignore = "needs Python with mujoco"]
+fn it_lifts_the_foot_that_should_swing() {
+    const COUNT: usize = 64;
+    let mut worlds = Walk::new("g1", COUNT, &Engine::Cores, 2).unwrap();
+    worlds.tell([0.5, 0.0, 0.0]);
+    worlds.start().unwrap();
+    let (sees, mut out) = (worlds.sees(), Batch::default());
+    let nothing = vec![0.0; COUNT * 12];
+    let mut lifted = [Vec::new(), Vec::new()];
+    for time in 0..25 {
+        worlds.step(&nothing, &mut out).unwrap();
+        for (seen, feet) in out.seen.chunks(sees).zip(worlds.moved().feet.chunks(20)) {
+            let beat = seen[sees - 2].atan2(seen[sees - 1]) / core::f32::consts::TAU;
+            // In the middle of the swing of the left foot, and half a beat later, in that of the right one. Some began there, and their legs need a moment.
+            for (k, middle) in [0.775, 0.275].into_iter().enumerate() {
+                if time > 7 && (beat.rem_euclid(1.0) - middle).abs() < 0.05 {
+                    lifted[k].push(feet[8 + 6 * k + 2] - feet[8 + 6 * (1 - k) + 2]);
+                }
+            }
+        }
+    }
+    for lifted in lifted {
+        let high = lifted.iter().sum::<f32>() / lifted.len() as f32;
+        assert!(lifted.len() > 20 && high > 0.01, "{high}");
+    }
+}
