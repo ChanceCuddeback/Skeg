@@ -64,7 +64,7 @@ pub fn term_names(vars: &[&str], order: usize) -> Vec<String> {
 }
 
 /// The name of the monomial with these powers. A variable without a name is a `?`.
-fn term_name(exponents: &[usize], vars: &[&str]) -> String {
+pub(crate) fn term_name(exponents: &[usize], vars: &[&str]) -> String {
     let parts: Vec<String> = exponents
         .iter()
         .enumerate()
@@ -85,6 +85,26 @@ fn term_name(exponents: &[usize], vars: &[&str]) -> String {
     }
 }
 
+/// A sum of terms with these coefficients, without those that are 0.
+pub(crate) fn sum(coefficients: impl Iterator<Item = f64>, names: &[String]) -> String {
+    let terms: Vec<String> = coefficients
+        .zip(names)
+        .filter(|(c, _)| *c != 0.0)
+        .map(|(c, name)| {
+            if name == "1" {
+                format!("{c:.3}")
+            } else {
+                format!("{c:.3} {name}")
+            }
+        })
+        .collect();
+    if terms.is_empty() {
+        "0".into()
+    } else {
+        terms.join(" + ").replace("+ -", "- ")
+    }
+}
+
 /// Polynomial library `Θ(X)` (`m × p`) for snapshots `x` (`n × m`), with every
 /// monomial up to degree `order` (columns in [`monomial_exponents`] order).
 pub fn polynomial_library(x: MatRef<'_>, order: usize) -> Mat {
@@ -94,7 +114,7 @@ pub fn polynomial_library(x: MatRef<'_>, order: usize) -> Mat {
     })
 }
 
-fn monomial(exponents: &[usize], x: impl Fn(usize) -> f64) -> f64 {
+pub(crate) fn monomial(exponents: &[usize], x: impl Fn(usize) -> f64) -> f64 {
     exponents
         .iter()
         .enumerate()
@@ -115,6 +135,17 @@ fn monomial(exponents: &[usize], x: impl Fn(usize) -> f64) -> f64 {
 /// [`Error::Dimension`] if `theta` and `dxdt` have different numbers of rows, or
 /// fewer rows than `theta` has columns.
 pub fn stlsq(theta: MatRef<'_>, dxdt: MatRef<'_>, lambda: f64, iterations: usize) -> Result<Mat> {
+    stlsq_with(solve_lstsq, theta, dxdt, lambda, iterations)
+}
+
+/// [`stlsq`] with another way to solve the least-squares problems.
+pub(crate) fn stlsq_with(
+    solve: impl Fn(MatRef<'_>, MatRef<'_>) -> Mat,
+    theta: MatRef<'_>,
+    dxdt: MatRef<'_>,
+    lambda: f64,
+    iterations: usize,
+) -> Result<Mat> {
     let (m, p) = (theta.nrows(), theta.ncols());
     if dxdt.nrows() != m || m < p {
         return Err(Error::Dimension(format!(
@@ -123,7 +154,7 @@ pub fn stlsq(theta: MatRef<'_>, dxdt: MatRef<'_>, lambda: f64, iterations: usize
         )));
     }
     let n = dxdt.ncols();
-    let mut xi = solve_lstsq(theta, dxdt);
+    let mut xi = solve(theta, dxdt);
     for _ in 0..iterations {
         for j in 0..n {
             let big: Vec<usize> = (0..p).filter(|&i| xi[(i, j)].abs() >= lambda).collect();
@@ -136,7 +167,7 @@ pub fn stlsq(theta: MatRef<'_>, dxdt: MatRef<'_>, lambda: f64, iterations: usize
                 continue;
             }
             let sub = Mat::from_fn(m, big.len(), |k, c| theta[(k, big[c])]);
-            let coef = solve_lstsq(sub.as_ref(), dxdt.subcols(j, 1));
+            let coef = solve(sub.as_ref(), dxdt.subcols(j, 1));
             for (c, &i) in big.iter().enumerate() {
                 xi[(i, j)] = coef[(c, 0)];
             }
@@ -272,27 +303,8 @@ impl Sindy {
         let names: Vec<String> = self.exponents.iter().map(|e| term_name(e, vars)).collect();
         (0..self.xi.ncols())
             .map(|j| {
-                let terms: Vec<String> = (0..self.xi.nrows())
-                    .filter(|&i| self.xi[(i, j)] != 0.0)
-                    .map(|i| {
-                        let c = self.xi[(i, j)];
-                        if names[i] == "1" {
-                            format!("{c:.3}")
-                        } else {
-                            format!("{c:.3} {}", names[i])
-                        }
-                    })
-                    .collect();
-                let rhs = if terms.is_empty() {
-                    "0".to_string()
-                } else {
-                    terms.join(" + ")
-                };
-                format!(
-                    "{}' = {}",
-                    vars.get(j).copied().unwrap_or("?"),
-                    rhs.replace("+ -", "- ")
-                )
+                let name = vars.get(j).copied().unwrap_or("?");
+                format!("{name}' = {}", sum(self.xi.col(j).iter().copied(), &names))
             })
             .collect()
     }

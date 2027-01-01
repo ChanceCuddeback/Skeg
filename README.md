@@ -169,7 +169,7 @@ output/                 generated figures and reference arrays (not committed)
 | `skeg-lab-classify` | k-means (Lloyd, k-means++), hierarchical clustering (7 linkages, dendrogram coordinates, flat clusters), Gaussian mixtures by EM, LDA and QDA, linear and kernel SVM (libsvm's SMO), CART trees, random forests, stratified k-fold |
 | `skeg-lab-dynamics` | RK4 integration, numerical linearization; Lorenz, pendulum, cart-pendulum, logistic map and a slow-manifold system |
 | `skeg-lab-control` | state-space models and transfer functions, controllability, observability, continuous LQR and Kalman design, pole placement, Lyapunov equations and Gramians, zero-order hold, simulation, Bode, margins, H∞ norm, balanced truncation, balanced POD, Butterworth filters |
-| `skeg-lab-sysid` | exact DMD, SINDy and SINDYc (sequentially thresholded least squares, with and without inputs, models that can be simulated), EDMD, HAVOK, Hankel matrices, ERA, OKID |
+| `skeg-lab-sysid` | exact DMD, SINDy, SINDYc and SINDy-PI (sequentially thresholded least squares, with inputs, and for equations that are fractions; models that can be simulated), EDMD, HAVOK, Hankel matrices, ERA, OKID |
 | `skeg-lab-nn` | small neural networks on `faer` alone: dense, 2-D convolution and max-pooling layers, backpropagation with a finite-difference check, SGD and Adam with Keras' update rules, early stopping |
 | `skeg-lab-mlc` | binary-coded genetic algorithm, extremum-seeking control |
 | `skeg-lab-rom` | POD of real or complex snapshots, also quadrature-weighted; POD-Galerkin models of `u_t = L u + γ\|u\|²u`; Gauss–Hermite functions; alignment of data that moves along |
