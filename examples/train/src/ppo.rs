@@ -164,6 +164,9 @@ pub fn advantages(
     better
 }
 
+/// How large new numbers are that a robot did not see before. For heights of the ground, in m.
+const MORE: f64 = 0.1;
+
 impl Ppo {
     /// One that knows nothing, for the robots in these worlds.
     ///
@@ -430,7 +433,7 @@ impl Ppo {
         Ok(())
     }
 
-    /// Goes on from what [`save`](Self::save) wrote.
+    /// Goes on from what [`save`](Self::save) wrote. If these robots see more than those did, and that comes after the rest, it does not know yet what to do about it.
     ///
     /// # Errors
     ///
@@ -442,12 +445,26 @@ impl Ppo {
         let (age, rate) = first.split_once(' ').context("a number is missing")?;
         (self.age, self.rate) = (age.parse()?, rate.parse()?);
         let mut lines = scale.lines();
-        for its in [&mut self.scale, &mut self.truth] {
-            *its = Scale::read(&mut lines)
-                .filter(|scale| scale.numbers().len() == its.numbers().len())
-                .context("it saw other things")?;
+        let [sees, knows] = [&self.scale, &self.truth].map(|scale| scale.numbers().len());
+        self.scale = Scale::read(&mut lines)
+            .filter(|scale| scale.numbers().len() <= sees)
+            .context("it saw other things")?;
+        self.truth = Scale::read(&mut lines)
+            .filter(|scale| scale.numbers().len() == knows)
+            .context("its teacher knew other things")?;
+        let saw = self.scale.numbers().len();
+        let (does, device) = (self.spread().len(), self.device.clone().autodiff());
+        self.nets = Nets::new(
+            [saw, knows, does],
+            &self.settings.hidden,
+            self.settings.tries,
+            &device,
+        )
+        .load_file(folder.join("nets"));
+        if saw < sees {
+            self.scale.more(sees, MORE);
+            self.nets = self.nets.more(sees - saw);
         }
-        self.nets = self.nets.load_file(folder.join("nets"));
         Ok(self)
     }
 }
@@ -484,6 +501,74 @@ mod tests {
             let right = numbers(ppo.nets.valid().does(rows(scaled, 2, &ppo.device)))[0];
             assert!((policy.does(&seen)[0] - right).abs() < 1e-5, "{seen:?}");
         }
+    }
+
+    /// Worlds where somebody who pushes also sees three more numbers.
+    struct More(Push);
+
+    fn more(seen: &[f32]) -> Vec<f32> {
+        let rows = seen.chunks(2);
+        rows.flat_map(|row| [row[0], row[1], 0.1, -0.2, row[0]])
+            .collect()
+    }
+
+    impl Worlds for More {
+        fn count(&self) -> usize {
+            self.0.count()
+        }
+
+        fn sees(&self) -> usize {
+            self.0.sees() + 3
+        }
+
+        fn knows(&self) -> usize {
+            self.0.knows()
+        }
+
+        fn does(&self) -> usize {
+            self.0.does()
+        }
+
+        fn start(&mut self) -> anyhow::Result<[Vec<f32>; 2]> {
+            let [seen, known] = self.0.start()?;
+            Ok([more(&seen), known])
+        }
+
+        fn step(&mut self, actions: &[f32], out: &mut Batch) -> anyhow::Result<()> {
+            self.0.step(actions, out)?;
+            out.seen = more(&out.seen);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn who_gets_eyes_forgets_nothing() {
+        let folder = std::env::temp_dir().join(format!("skeg-eyes-{}", std::process::id()));
+        let settings = || Settings {
+            hidden: vec![16],
+            settles: 2,
+            ..Settings::default()
+        };
+        let mut push = Push::new(64, 1);
+        let mut old = Ppo::new(settings(), &push, &device());
+        for _ in 0..3 {
+            old.learn(&mut push).unwrap();
+        }
+        old.save(&folder).unwrap();
+        let mut worlds = More(Push::new(64, 2));
+        let mut new = Ppo::new(settings(), &worlds, &device())
+            .load(&folder)
+            .unwrap();
+        let does = |new: &Ppo, eyes: f32| new.policy().does(&[0.7, -0.3, eyes, 0.1, -eyes])[0];
+        let right = old.policy().does(&[0.7, -0.3])[0];
+        for eyes in [0.3, -0.1] {
+            assert!((does(&new, eyes) - right).abs() < 1e-6, "{right}");
+        }
+        // But it learns to use them.
+        new.learn(&mut worlds).unwrap();
+        // Burn only reads the file when it needs it.
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!((does(&new, 0.3) - does(&new, -0.1)).abs() > 1e-4);
     }
 
     #[test]

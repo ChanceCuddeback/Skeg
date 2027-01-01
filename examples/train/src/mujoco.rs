@@ -41,6 +41,8 @@ pub struct Machine {
     pub strongest: Vec<f32>,
     /// How long a step takes, in s.
     pub step: f32,
+    /// Where its lidar is on its base if it stands, in m, and how that is turned, as the rows of a matrix. Nothing if it has none.
+    pub lidar: Option<[f32; 12]>,
 }
 
 /// Where all robots are after a step. Each list has the numbers of one robot after the other.

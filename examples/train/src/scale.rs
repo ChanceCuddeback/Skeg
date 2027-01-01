@@ -76,6 +76,12 @@ impl Scale {
         )
     }
 
+    /// The same for a robot that also sees other numbers after these. They are about so large, and it will not learn more about them.
+    pub(crate) fn more(&mut self, size: usize, large: f64) {
+        self.means.resize(size, 0.0);
+        self.squares.resize(size, large * large * self.count);
+    }
+
     /// From the next lines of such a text, if they are right.
     pub(crate) fn read<'a>(lines: &mut impl Iterator<Item = &'a str>) -> Option<Self> {
         let mut lines = lines.map(|line| {

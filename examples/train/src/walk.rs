@@ -1,8 +1,16 @@
 use std::ops::Range;
 
+use anyhow::Context as _;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
+use rayon::iter::{
+    IndexedParallelIterator as _, IntoParallelRefMutIterator as _, ParallelIterator as _,
+};
+use skeg::nalgebra::{Quaternion, UnitQuaternion, Vector3};
 
-use crate::{Batch, Engine, Ground, Machine, Moved, Mujoco, Worlds};
+use crate::{
+    Batch, Engine, Ground, Machine, Moved, Mujoco, Worlds,
+    sight::{self, At, Sight},
+};
 
 /// How a robot should walk: ahead and to the left in m/s, and how fast it should turn to the left in rad/s. All of that as the robot itself sees it.
 pub type Told = [f32; 3];
@@ -104,12 +112,17 @@ struct Pupil {
 /// **No two worlds are the same.** The floor is more or less slippery and soft, each part of the robot is heavier or lighter than it should be, its motors are stronger or weaker, and its joints rub more or less. Somebody shoves it from
 /// time to time.
 ///
-/// **On rough ground,** everybody begins on easy parts. Who walks well to the end goes on to a harder one, and who falls, to an easier one. (A curriculum.) The robots do not see the ground: they have to feel it.
+/// **On rough ground,** everybody begins on easy parts. Who walks well to the end goes on to a harder one, and who falls, to an easier one. (A curriculum.) Without a lidar, they do not see the ground, and have to feel it.
 #[derive(Debug)]
 pub struct Walk {
     robots: Mujoco,
     manner: Manner,
     ground: Option<Ground>,
+    /// What each of them sees with its lidar, and how that sits on its base. Nobody sees anything without one.
+    sights: Vec<Sight>,
+    lidar: Option<At>,
+    /// Its eyes are shut: it only sees that nobody knows how high the ground is.
+    is_shut: bool,
     moved: Moved,
     pupils: Vec<Pupil>,
     rng: StdRng,
@@ -157,11 +170,83 @@ impl Walk {
             robots,
             manner,
             ground,
+            sights: Vec::new(),
+            lidar: None,
+            is_shut: false,
             moved: Moved::default(),
             pupils,
             rng,
             always: None,
         })
+    }
+
+    /// Gives each of them its lidar. They remember what they saw, because it does not see what is next to their feet.
+    ///
+    /// # Errors
+    ///
+    /// If this robot has none.
+    pub fn with_lidar(mut self) -> anyhow::Result<Self> {
+        let lidar = self.machine().lidar;
+        let lidar = lidar.context("nobody knows where its lidar is")?;
+        self.lidar = Some(At {
+            place: Vector3::new(lidar[0], lidar[1], lidar[2]),
+            turn: sight::turned(&lidar[3..]),
+        });
+        self.sights = (0..self.count())
+            .map(|_| Sight::new(self.rng.random()))
+            .collect();
+        Ok(self)
+    }
+
+    /// From now on, they see nothing any more. To find out how much they need that.
+    pub fn shut_eyes(&mut self) {
+        self.is_shut = true;
+    }
+
+    /// Where the base of a robot is.
+    fn place(&self, i: usize) -> At {
+        let place = self.of(i).0;
+        let [w, x, y, z] = turn(place);
+        At {
+            place: Vector3::new(place[0], place[1], place[2]),
+            turn: UnitQuaternion::from_quaternion(Quaternion::new(w, x, y, z)),
+        }
+    }
+
+    /// All of them look where they are after a step.
+    fn watch(&mut self) {
+        let Some(lidar) = self.lidar else { return };
+        let Machine {
+            feet, feels, step, ..
+        } = *self.robots.machine();
+        let all: Vec<_> = (0..self.sights.len())
+            .map(|i| {
+                let touches = self.touches(i);
+                let (soles, _) = self.moved.feet[i * feels + feet..].as_chunks::<6>();
+                let of = |k: usize| {
+                    (
+                        Vector3::new(soles[k][0], soles[k][1], soles[k][2]),
+                        touches[k],
+                    )
+                };
+                (self.place(i), [of(0), of(1)])
+            })
+            .collect();
+        let ground = self.ground.as_ref();
+        self.sights
+            .par_iter_mut()
+            .zip(all)
+            .for_each(|(sight, (at, soles))| {
+                // Who is nowhere any more starts again anyway.
+                if at
+                    .place
+                    .iter()
+                    .chain(at.turn.coords.iter())
+                    .all(|x| x.is_finite())
+                {
+                    sight.step(at, &lidar, soles, ground, step);
+                }
+            });
     }
 
     /// The same, or as fast as these robots learn to be if that is less.
@@ -183,6 +268,11 @@ impl Walk {
                 pupil.part[1] = self.rng.random_range(0..ground.parts()[1]);
             }
         }
+    }
+
+    /// How many numbers a robot sees without its lidar.
+    fn feels(&self) -> usize {
+        9 + 3 * self.manner.moves.len() + if self.manner.beat.is_some() { 2 } else { 0 }
     }
 
     /// On which grade of the ground they are on average. 0 is the easiest.
@@ -313,6 +403,10 @@ impl Walk {
             self.moved.places[i * q..][..q].copy_from_slice(&places[k * q..][..q]);
             self.moved.speeds[i * v..][..v].copy_from_slice(&speeds[k * v..][..v]);
             self.moved.feet[i * f..][..f].fill(0.0);
+            let at = self.place(*i);
+            if let Some(sight) = self.sights.get_mut(*i) {
+                sight.begin(at);
+            }
         }
         self.robots.put(which, &places, &speeds)
     }
@@ -395,6 +489,13 @@ impl Walk {
             };
             x + wrong * rng.random_range(-1.0..1.0)
         }));
+        if let Some(sight) = self.sights.get(i) {
+            if self.is_shut {
+                seen.extend([0.0; sight::SEES]);
+            } else {
+                sight.sees(self.robots.machine().stands[2], seen);
+            }
+        }
     }
 
     /// How good the last step of a robot was. `goals` is where its joints should be.
@@ -552,7 +653,7 @@ impl Worlds for Walk {
     }
 
     fn sees(&self) -> usize {
-        9 + 3 * self.manner.moves.len() + if self.manner.beat.is_some() { 2 } else { 0 }
+        self.feels() + if self.lidar.is_some() { sight::SEES } else { 0 }
     }
 
     fn knows(&self) -> usize {
@@ -561,7 +662,7 @@ impl Worlds for Walk {
         } else {
             0
         };
-        self.sees() + 4 + 2 * self.robots.machine().feet / self.manner.points + grounds
+        self.feels() + 4 + 2 * self.robots.machine().feet / self.manner.points + grounds
     }
 
     fn does(&self) -> usize {
@@ -614,6 +715,7 @@ impl Worlds for Walk {
             }
         }
         self.robots.step(&goals, &mut self.moved)?;
+        self.watch();
 
         *out = Batch::default();
         let (mut again, mut shoved) = (Vec::new(), Vec::new());

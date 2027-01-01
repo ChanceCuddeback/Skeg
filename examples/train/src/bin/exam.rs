@@ -6,6 +6,8 @@
 //!
 //! With `--ground rough`, they walk on each kind of rough ground, half as hard as the hardest of their course, and on the hardest.
 //!
+//! `--eyes lidar` is for those that learned with one, and with `--eyes shut`, those see nothing.
+//!
 //! `--engine`, `--device`, `--count` and `--seed` are as for `teach`. These robots are others than those that learned. `--to walk.csv` writes where one of them was, and `py/train_show.py` shows that.
 
 use std::fmt::Write as _;
@@ -37,6 +39,7 @@ fn main() -> anyhow::Result<()> {
     let (mut count, mut seed, mut to) = (100, 1000, None);
     let (mut engine, mut card) = ("cores".to_owned(), "cuda:0".to_owned());
     let mut is_rough = false;
+    let mut eyes = "none".to_owned();
     while let Some(word) = words.next() {
         let value = words
             .next()
@@ -47,6 +50,7 @@ fn main() -> anyhow::Result<()> {
             "--engine" => engine = value,
             "--device" => card = value,
             "--ground" => is_rough = value == "rough",
+            "--eyes" => eyes = value,
             "--to" => to = Some(value),
             _ => bail!("nobody knows {word}"),
         }
@@ -56,6 +60,10 @@ fn main() -> anyhow::Result<()> {
         "cores" => Engine::Cores,
         _ => bail!("an engine is warp or cores"),
     };
+    anyhow::ensure!(
+        ["none", "lidar", "shut"].contains(&eyes.as_str()),
+        "eyes are none, lidar or shut"
+    );
     let (mut lines, mut names, mut maps) = (String::new(), Vec::new(), Vec::new());
     let mut exam = |name: &str, ground: Option<Ground>, told: &[Told]| -> anyhow::Result<()> {
         if let Some(ground) = &ground {
@@ -63,6 +71,12 @@ fn main() -> anyhow::Result<()> {
             maps.extend(ground.bytes());
         }
         let mut worlds = Walk::new(&robot, count, &engine, ground, seed)?;
+        if eyes != "none" {
+            worlds = worlds.with_lidar()?;
+        }
+        if eyes == "shut" {
+            worlds.shut_eyes();
+        }
         for told in told {
             let told = worlds.can(*told);
             let Found {

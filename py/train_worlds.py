@@ -177,6 +177,13 @@ def main():
     worlds = (Warp if OPTIONS.engine == "warp" else Cores)(model, count)
     first = dict(places=nq, speeds=nv, motors=nu, feet=int((model.sensor_type == mujoco.mjtSensor.mjSENS_TOUCH).sum()), feels=model.nsensordata, stands=model.key_qpos[0].tolist(), pulls=model.actuator_gainprm[:, 0].tolist(), damps=(-model.actuator_biasprm[:, 2]).tolist(),
                  strongest=model.actuator_forcerange[:, 1].tolist(), step=model.opt.timestep * OPTIONS.steps)
+    first["lidar"] = None
+    if (lidar := mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, "lidar")) >= 0:
+        data = mujoco.MjData(model)
+        data.qpos[:] = model.key_qpos[0]
+        mujoco.mj_forward(model, data)
+        # Its base is not turned then.
+        first["lidar"] = [*(data.site_xpos[lidar] - data.qpos[:3]), *data.site_xmat[lidar]]
     SAYS.write(json.dumps(first).encode() + b"\n")
     while True:
         what = HEARS.read(1)
