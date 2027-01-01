@@ -22,6 +22,9 @@ GO2 = [30.0] * 12, [0.8] * 12
 LEG = [100.0, 100.0, 100.0, 150.0, 40.0, 40.0], [2.0, 2.0, 2.0, 4.0, 2.0, 2.0]
 G1 = LEG[0] * 2 + [200.0] * 3 + [60.0] * 14, LEG[1] * 2 + [5.0] * 3 + [2.0] * 14
 
+# Those of `legged_gym` of ETH Zürich for an older ANYmal are 80 and 2. This one is a bit heavier.
+ANYMAL = [100.0] * 12, [3.0] * 12
+
 
 def write(name, what, gains, high=None, lidar=False):
     """`high`: how big the balls below the soles are, if it has flat feet."""
@@ -69,4 +72,5 @@ def write(name, what, gains, high=None, lidar=False):
 if __name__ == "__main__":
     TO.mkdir(exist_ok=True)
     write("go2", "go2", GO2)
+    write("anymal", "anymal", ANYMAL)
     write("g1", "walk", G1, high=0.005, lidar=True)
