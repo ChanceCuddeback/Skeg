@@ -18,7 +18,7 @@ Then, in PowerShell:
 cargo test --release -p skeg-train
 # Do the card and the CPU move robots in the same way?
 cargo test --release -p skeg-train --test walk -- --ignored
-# Teach a Go2 to walk. Or a G1: `-- g1 --curious 0.01`.
+# Teach a Go2 to walk. Below it says how to teach a G1.
 cargo run --release -p skeg-train --features vulkan --bin teach -- go2
 # How well does it walk?
 cargo run --release -p skeg-train --bin exam -- go2 output/go2/policy.txt --to walk.csv
@@ -55,7 +55,10 @@ If Python is not called `python`, say so first: `$env:SKEG_PYTHON = "C:\path\to\
 
 - it has a clock. Each foot should swing once in 0.8 s, one after the other. The robot sees that clock, so a real one needs it, too;
 - it marches on the spot by itself: while a foot should swing, the goals of its hip, knee and ankle already bend by a fixed amount. What it learned is added to that, and makes the difference between marching and walking (a residual policy on a reference motion). **Whoever uses its policy has to do the same;**
-- it only moves its legs. Waist and arms stay where they are.
+- its arms swing by themselves, each against the leg on its side. It learns to do more or less of that, with its shoulders and elbows. Waist and wrists stay where they are;
+- how fast it turns counts on average over a step, because its trunk turns left and right with each of them. And that costs something, too.
+
+**Rough ground** ([`Ground`](../examples/train/src/ground.rs)): with `--ground rough`, they learn on a course of bumps (up to 6 cm above or below the middle), hills and hollows (up to 15° steep), and square stones (as high as the bumps, but with edges). There are ten grades of each. Who walks well to the end goes on to a harder one, and who falls, to an easier one. **The robots do not see the ground.** They have to feel it. Only the teacher knows how high it is around them.
 
 **To teach something else,** write another `Worlds`: what a robot sees, what is good, and when it ends. `Walk` is one of about 300 lines. Another robot with legs needs a file in `examples/train/robots`, and `py/train_robots.py` writes those.
 
@@ -81,22 +84,48 @@ shoves them.
 
 ## The second lesson: a G1
 
-The same 1024 robots and the same small network on the same two cores, from nothing: 12 million steps in 40 minutes (`-- g1 --engine cores --count 1024 --rounds 500 --hidden 128,64,32 --curious 0.01 --seed 2`). After 5 million steps, most of them stay up while they walk. [`g1.txt`](../examples/train/policies/g1.txt) is what they learned. 100 others for each line:
+First on rough ground from nothing, and then on, with less curiosity:
 
-| Told: ahead, left, turning (m/s, rad/s) | They do | Fell |
+```powershell
+cargo run --release -p skeg-train --features vulkan --bin teach -- g1 --ground rough --curious 0.01 --rounds 700 --to output/g1_first
+cargo run --release -p skeg-train --features vulkan --bin teach -- g1 --ground rough --curious 0.003 --rounds 600 --from output/g1_first
+cargo run --release -p skeg-train --bin exam -- g1 output/g1/policy.txt --ground rough --to walk.csv
+```
+
+With 1024 robots and a small network on two cores (`--engine cores --count 1024 --hidden 128,64,32`), that took about two hours: 32 million steps. [`g1.txt`](../examples/train/policies/g1.txt) is what they learned. Then the exam: 100 others for each line, for 10 s.
+
+| On level ground, told: ahead, left, turning (m/s, rad/s) | They do | Fell |
 |---|---|---|
-| 0, 0, 0 | -0.02, 0.02, -0.04 | 1 of 100 |
-| 0.5, 0, 0 | 0.46, -0.04, -0.02 | 0 of 100 |
-| 1, 0, 0 | 1.01, 0.01, -0.02 | 0 of 100 |
-| -0.5, 0, 0 | -0.49, 0.06, 0.06 | 0 of 100 |
-| 0, 0.3, 0 | -0.03, 0.30, -0.02 | 0 of 100 |
-| 0, 0, 0.8 | -0.01, -0.01, **0.48** | 0 of 100 |
-| 0.8, 0, 0.8 | 0.76, -0.10, **0.32** | 0 of 100 |
-| 0.5, -0.3, -0.5 | 0.50, -0.24, **-0.31** | 0 of 100 |
+| 0, 0, 0 | -0.04, -0.01, -0.02 | 0 of 100 |
+| 0.5, 0, 0 | 0.44, 0.01, -0.01 | 0 of 100 |
+| 1, 0, 0 | 0.93, 0.05, -0.04 | 0 of 100 |
+| -0.5, 0, 0 | -0.44, 0.02, -0.02 | 0 of 100 |
+| 0, 0.3, 0 | 0.02, 0.27, -0.03 | 0 of 100 |
+| 0, 0, 0.8 | -0.01, 0.02, 0.70 | 0 of 100 |
+| 0.8, 0, 0.8 | 0.68, -0.10, 0.66 | 0 of 100 |
+| 0.5, -0.3, -0.5 | 0.44, -0.21, -0.52 | 0 of 100 |
 
-It walks as fast as it is told, but turns too slowly. Its trunk also turns left and right with each step, by 0.4 rad/s, maybe because its arms do not swing. Both were still getting better when it stopped.
+| On rough ground, who fell of 100 | 0.5 m/s ahead | 1 m/s ahead | 0.3 m/s to the left |
+|---|---|---|---|
+| Bumps of 3 cm | 0 | 0 | 0 |
+| Bumps of 6 cm | 0 | 1 | 0 |
+| From a hill of 8° | 0 | 0 | 0 |
+| From a hill of 15° | 6 | 20 | 2 |
+| Up from a hollow of 8° | 0 | 0 | 0 |
+| Up from a hollow of 15° | 4 | 9 | 1 |
+| Stones of 3 cm | 1 | 1 | 0 |
+| Stones of 6 cm | 23 | 36 | 13 |
 
-**What did not work:** without the march, they stood there after 5 million steps, and still did after 13 million. Standing is safe, and whoever lifts a foot falls at first. Rewards for lifting a foot, and then for bending a leg, did not change that in the 11 and 2 million steps that they had. Learning to stand first, and only then to march, works, but takes longer: after 29 million steps, those still turned more slowly than these, and 4 of 800 fell.
+**What is still weak:** large stones and steep hills. Up a steep hill, it gets slower (0.35 m/s instead of 0.5). Its left arm swings about twice as far as its right one: nothing tells it that both sides are the same.
+
+**Our first run was made before three things changed:** its arms did not swing by themselves, twisting was free, and turning counted in each moment. Only the second one has those. So the first command above is a bit better than what we did, and nobody has run all of it yet.
+
+**What we learned on the way:**
+
+- **Legs need a march to start from.** Without one, they stood there after 5 million steps, and still did after 13 million. Standing is safe, and whoever lifts a foot falls at first.
+- **With more joints, nothing worked at first.** Each joint costs a bit, and with the arms, all rewards were below 0. We count those as 0, so there was nothing to learn from. Now these costs are as if all robots had twelve joints, and arms only try small things.
+- **Arms matter for turning.** Without a reason to swing them, it swung one. Its trunk turned left and right by 0.8 rad/s at 1 m/s, so that nobody could see whether it turned: 0.12 when told 0.8. Arms that swing the wrong way made that twice as bad. With the three changes above, it is 0.3, and it turns with 0.70.
+- **An older G1 that only learned to move its legs, on level ground,** turned with 0.48, and its trunk by 0.4 rad/s. It walked at 1.01 m/s when told 1, a bit faster than this one.
 
 To see it with its real shape, take its files from [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie): `python py/train_show.py g1 walk.csv --look mujoco_menagerie/unitree_g1/scene.xml`. The joints of both files are in the same places.
 
@@ -107,7 +136,8 @@ To see it with its real shape, take its files from [MuJoCo Menagerie](https://gi
 - **Both engines against each other.** The same 16 robots in 16 different worlds: after one second, places differ by less than 0.01 mm.
 - **The policy in plain Rust against the network in Burn:** the same to 1e-5.
 - **Through Vulkan:** the same tests pass with the version for graphics cards, with a driver that does everything on the CPU (Mesa's lavapipe). There, it learns to push the mass for 0.4 % more than the best.
-- **Twelve planted mistakes** are caught, in learning, walking and the simulation. Five of them only by the tests that need Python.
+- **Sixteen planted mistakes** are caught, in learning, walking, the ground and the simulation. Eight of them only by the tests that need Python.
+- **The ground of the teacher is that of MuJoCo:** where soles lie on rough ground, both agree to 1 cm. And on bumps, a Go2 in both engines is at the same height to 5 mm after half a second.
 
 **Two things went wrong on the way:**
 
