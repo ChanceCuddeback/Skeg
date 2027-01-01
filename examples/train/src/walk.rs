@@ -52,6 +52,10 @@ struct Manner {
 const STANDS: f32 = 0.55;
 /// How high the middle of a foot should be while it swings, in m.
 const LIFTS: f32 = 0.08;
+/// Where the corners of a flat foot are, so far ahead of its middle and to the left, in m.
+const UNDER: [[f32; 2]; 4] = [[0.08, 0.03], [0.08, -0.03], [-0.08, 0.03], [-0.08, -0.03]];
+/// What a foot in the air can get caught on: below it, and ahead of it.
+const AHEAD: [[f32; 2]; 4] = [[0.0, 0.0], [0.08, 0.0], [0.14, 0.0], [0.2, 0.0]];
 
 /// A leg with six joints lifts its foot like that (a reference motion): hip, knee and ankle, and how far each bends, in rad. To find that by chance takes them very long.
 const BENDS: [(usize, f32); 3] = [(0, -0.3), (3, 0.6), (4, -0.3)];
@@ -285,6 +289,20 @@ impl Walk {
     /// How high the ground is there, in m.
     fn high(&self, at: [f32; 2]) -> f32 {
         self.ground.as_ref().map_or(0.0, |ground| ground.at(at))
+    }
+
+    /// The lowest and the highest ground at some places around a foot, in m. They are so far ahead and to the left, as the robot with this place looks.
+    fn around(&self, place: &[f32], foot: &[f32], places: &[[f32; 2]]) -> [f32; 2] {
+        let ahead = heads(turn(place));
+        let heights = places.iter().map(|[x, y]| {
+            self.high([
+                foot[0] + x * ahead[0] - y * ahead[1],
+                foot[1] + x * ahead[1] + y * ahead[0],
+            ])
+        });
+        heights.fold([f32::MAX, f32::MIN], |[low, high], x| {
+            [low.min(x), high.max(x)]
+        })
     }
 
     /// How high the base of a robot is above the ground around it, in m.
@@ -549,6 +567,9 @@ impl Walk {
                 if *touches {
                     // It slips.
                     steps -= 0.2 * squares(&mut sole[3..].iter().copied());
+                    // It stands on an edge, or on two stones.
+                    let heights = self.around(place, sole, &UNDER);
+                    steps -= 0.4 * ((heights[1] - heights[0]) / LIFTS).min(1.0);
                 }
                 // Who should stand still keeps both feet down.
                 if beat < STANDS || !walks {
@@ -556,7 +577,8 @@ impl Walk {
                 } else {
                     // Lifting a foot takes two things, and each little bit of them counts: first, no weight on it, and then, it goes up. With only the second, they stand there forever.
                     steps += 0.2 * (1.0 - 2.0 * push / all).clamp(0.0, 1.0);
-                    let high = sole[2] - self.high([sole[0], sole[1]]);
+                    // What counts is the highest ground below it and a bit further on. Else, its toes get caught there.
+                    let high = sole[2] - self.around(place, sole, &AHEAD)[1];
                     steps += 0.3 * (high / LIFTS).clamp(0.0, 1.0);
                     // And it bends about as it should.
                     let off = Self::bends(leg, beat)
