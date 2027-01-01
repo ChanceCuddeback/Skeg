@@ -137,7 +137,7 @@ To see it with its real shape, take its files from [MuJoCo Menagerie](https://gi
 - **The policy in plain Rust against the network in Burn:** the same to 1e-5.
 - **Through Vulkan:** the same tests pass with the version for graphics cards, with a driver that does everything on the CPU (Mesa's lavapipe). There, it learns to push the mass for 0.4 % more than the best.
 - **Sixteen planted mistakes** are caught, in learning, walking, the ground and the simulation. Eight of them only by the tests that need Python.
-- **The ground of the teacher is that of MuJoCo:** where soles lie on rough ground, both agree to 1 cm. And on bumps, a Go2 in both engines is at the same height to 5 mm after half a second.
+- **The ground of the teacher is that of MuJoCo:** where soles lie on rough ground, both agree to 1 cm. On bumps, 16 Go2 that kick around are at nearly the same height in both engines after half a second: 1 mm apart in the middle (median), and 15 mm for the worst. The engines do not do quite the same where a foot pushes the edge between two triangles of the map.
 
 **Two things went wrong on the way:**
 
