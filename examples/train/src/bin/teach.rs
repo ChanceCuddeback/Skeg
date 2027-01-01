@@ -10,19 +10,21 @@
 //! | `--rounds 1500` | so many times, all of them take 24 steps, and it learns from that |
 //! | `--hidden 256,128,64` | the sizes of the layers of its network |
 //! | `--engine warp` | where `MuJoCo` runs: `warp` is a graphics card of NVIDIA, and `cores` are those of the CPU |
+//! | `--ground rough` | on bumps, hills and loose stones, easy ones first. Otherwise, it is `level` |
 //! | `--device cuda:0` | which graphics card |
 //! | `--to output/go2` | where it writes what it learned, every 50 rounds |
 //! | `--from output/go2` | goes on from there |
 //! | `--seed 1` | other luck |
 
 use anyhow::{Context as _, bail};
-use skeg_train::{Engine, Ppo, Settings, Walk, Worlds, device};
+use skeg_train::{Engine, Ground, Ppo, Settings, Walk, Worlds, device};
 
 fn main() -> anyhow::Result<()> {
     let mut words = std::env::args().skip(1);
     let robot = words.next().context("which robot? There are go2 and g1")?;
     let (mut count, mut rounds, mut seed) = (4096, 1500, 1);
     let (mut engine, mut card) = ("warp".to_owned(), "cuda:0".to_owned());
+    let mut ground = "level".to_owned();
     let (mut to, mut from) = (format!("output/{robot}"), None);
     let Settings {
         mut hidden,
@@ -44,6 +46,7 @@ fn main() -> anyhow::Result<()> {
             "--curious" => curious = value.parse()?,
             "--engine" => engine = value,
             "--device" => card = value,
+            "--ground" => ground = value,
             "--to" => to = value,
             "--from" => from = Some(value),
             _ => bail!("nobody knows {word}"),
@@ -54,7 +57,12 @@ fn main() -> anyhow::Result<()> {
         "cores" => Engine::Cores,
         _ => bail!("an engine is warp or cores"),
     };
-    let mut worlds = Walk::new(&robot, count, &engine, seed)?;
+    let ground = match ground.as_str() {
+        "level" => None,
+        "rough" => Some(Ground::course(seed)),
+        _ => bail!("the ground is level or rough"),
+    };
+    let mut worlds = Walk::new(&robot, count, &engine, ground, seed)?;
     let settings = Settings {
         seed,
         hidden,
@@ -67,15 +75,24 @@ fn main() -> anyhow::Result<()> {
         ppo = ppo.load(from)?;
     }
     println!(
-        "{:>6} {:>9} {:>7} {:>7} {:>7} {:>6} {:>8} {:>9} {:>7}",
-        "round", "steps", "reward", "total", "long, s", "fell", "tries", "steps/s", "learns"
+        "{:>6} {:>9} {:>7} {:>7} {:>7} {:>6} {:>8} {:>9} {:>7} {:>6}",
+        "round",
+        "steps",
+        "reward",
+        "total",
+        "long, s",
+        "fell",
+        "tries",
+        "steps/s",
+        "learns",
+        "ground"
     );
     for round in 1..=rounds {
         let its = ppo.learn(&mut worlds)?;
         if round == 1 || round % 10 == 0 {
             let all = (steps * worlds.count()) as f64;
             println!(
-                "{round:>6} {:>9.2e} {:>7.4} {:>7.2} {:>7.1} {:>5.0}% {:>8.2} {:>9.0} {:>6.0}%",
+                "{round:>6} {:>9.2e} {:>7.4} {:>7.2} {:>7.1} {:>5.0}% {:>8.2} {:>9.0} {:>6.0}% {:>6.1}",
                 all * f64::from(round),
                 its.reward,
                 its.total,
@@ -84,6 +101,7 @@ fn main() -> anyhow::Result<()> {
                 its.tries,
                 all / (its.simulated + its.learned),
                 100.0 * its.learned / (its.simulated + its.learned),
+                worlds.grade(),
             );
         }
         if round % 50 == 0 || round == rounds {

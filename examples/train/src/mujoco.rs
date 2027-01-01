@@ -7,6 +7,8 @@ use std::{
 use anyhow::Context as _;
 use serde::Deserialize;
 
+use crate::Ground;
+
 /// Where the simulation runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Engine {
@@ -74,6 +76,8 @@ impl Mujoco {
     ///
     /// `varies` says what is different in each world, as JSON: the lowest and the highest number of each, as in `{"friction": [0.4, 1.2]}`. `varied` in `py/train_worlds.py` has the list.
     ///
+    /// Without `ground`, it is level.
+    ///
     /// The environment variable `SKEG_PYTHON` says which Python it should take, if that is not `python`.
     ///
     /// # Errors
@@ -84,6 +88,7 @@ impl Mujoco {
         count: usize,
         engine: &Engine,
         varies: &str,
+        ground: Option<&Ground>,
         seed: u64,
     ) -> anyhow::Result<Self> {
         let python = std::env::var("SKEG_PYTHON").unwrap_or_else(|_| "python".into());
@@ -97,6 +102,12 @@ impl Mujoco {
             Engine::Warp(device) => command.args(["--engine", "warp", "--device", device]),
             Engine::Cores => command.args(["--engine", "mujoco"]),
         };
+        // Only until it has read that.
+        let file = std::env::temp_dir().join(format!("skeg-ground-{}-{seed}", std::process::id()));
+        if let Some(ground) = ground {
+            std::fs::write(&file, ground.bytes())?;
+            command.arg("--ground").arg(&file);
+        }
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -106,6 +117,9 @@ impl Mujoco {
         let mut hears = BufReader::new(child.stdout.take().context("it has no output")?);
         let mut line = String::new();
         hears.read_line(&mut line)?;
+        if ground.is_some() {
+            std::fs::remove_file(&file)?;
+        }
         let machine = serde_json::from_str(&line)
             .context("the simulation did not start. What it wrote above says why")?;
         Ok(Self {
