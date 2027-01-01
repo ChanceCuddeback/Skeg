@@ -152,7 +152,8 @@ impl Ground {
     }
 
     /// As a file for `py/train_worlds.py`: how many points along x and y (u32), how far they are apart, and their heights, one row along x after the other (f32).
-    pub(crate) fn bytes(&self) -> Vec<u8> {
+    #[must_use]
+    pub fn bytes(&self) -> Vec<u8> {
         let size = self.size.map(|n| n as u32);
         let mut bytes: Vec<u8> = size.iter().flat_map(|n| n.to_le_bytes()).collect();
         let numbers = std::iter::once(&CELL).chain(&self.heights);

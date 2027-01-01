@@ -78,19 +78,10 @@ def read():
     """The robot, and the ground below it."""
     if not OPTIONS.ground:
         return mujoco.MjModel.from_xml_path(OPTIONS.robot)
+    from train_ground import lay, read as read_ground
+
     with open(OPTIONS.ground, "rb") as file:
-        (wide, long), cell = np.fromfile(file, "<u4", 2), np.fromfile(file, "<f4", 1)[0]
-        heights = np.fromfile(file, "<f4")
-    spec = mujoco.MjSpec.from_file(OPTIONS.robot)
-    low, high = heights.min(), max(heights.max(), heights.min() + 1e-3)
-    half = [(n - 1) * cell / 2 for n in (wide, long)]
-    # MuJoCo wants the heights from 0 to 1, and how much ground there is below the lowest of them.
-    spec.add_hfield(name="ground", nrow=long, ncol=wide, size=[*half, high - low, 1.0], userdata=(heights - low) / (high - low))
-    floor = spec.geom("floor")
-    floor.type, floor.hfieldname, floor.pos = mujoco.mjtGeom.mjGEOM_HFIELD, "ground", [*half, low]
-    model = spec.compile()
-    model.hfield_data[:] = (heights - low) / (high - low)
-    return model
+        return lay(mujoco.MjSpec.from_file(OPTIONS.robot), *read_ground(file))
 
 
 class Warp:

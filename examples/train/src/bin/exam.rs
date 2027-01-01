@@ -56,8 +56,12 @@ fn main() -> anyhow::Result<()> {
         "cores" => Engine::Cores,
         _ => bail!("an engine is warp or cores"),
     };
-    let mut lines = String::new();
+    let (mut lines, mut names, mut maps) = (String::new(), Vec::new(), Vec::new());
     let mut exam = |name: &str, ground: Option<Ground>, told: &[Told]| -> anyhow::Result<()> {
+        if let Some(ground) = &ground {
+            names.push(name.to_owned());
+            maps.extend(ground.bytes());
+        }
         let mut worlds = Walk::new(&robot, count, &engine, ground, seed)?;
         for told in told {
             let told = worlds.can(*told);
@@ -91,6 +95,15 @@ fn main() -> anyhow::Result<()> {
     }
     if let Some(to) = to {
         std::fs::write(&to, lines)?;
+        // And the ground below it, for those who want to see that.
+        let grounds = format!("{to}.grounds");
+        if names.is_empty() {
+            // Not that of an older exam.
+            let _ = std::fs::remove_file(grounds);
+        } else {
+            let names = serde_json::to_string(&names)? + "\n";
+            std::fs::write(grounds, [names.as_bytes(), &maps].concat())?;
+        }
         println!("Where the first one was is in {to}");
     }
     Ok(())
