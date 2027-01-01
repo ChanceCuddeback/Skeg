@@ -25,8 +25,10 @@ pub struct Machine {
     pub speeds: usize,
     /// How many motors it has, one for each joint.
     pub motors: usize,
-    /// How many feet.
+    /// How many points of its feet feel how hard they push.
     pub feet: usize,
+    /// How many numbers there are for its feet altogether: these, and if it has flat ones, where the middle of each sole is (3) and how that moves (3), in the axes of the room.
+    pub feels: usize,
     /// Where it is if it stands.
     pub stands: Vec<f32>,
     /// How hard each motor pulls its joint to where it should be, in N m/rad.
@@ -46,7 +48,7 @@ pub struct Moved {
     pub places: Vec<f32>,
     /// How they move, see [`Machine::speeds`].
     pub speeds: Vec<f32>,
-    /// How hard each foot pushes the ground, in N.
+    /// What its feet feel, see [`Machine::feels`]. First, how hard each point pushes the ground, in N.
     pub feet: Vec<f32>,
 }
 
@@ -171,7 +173,7 @@ impl Mujoco {
             places,
             speeds,
             motors,
-            feet,
+            feels,
             ..
         } = self.machine;
         assert_eq!(goals.len(), self.count * motors, "one goal for each motor");
@@ -179,7 +181,7 @@ impl Mujoco {
         self.bytes.push(b's');
         self.tell(&[goals])?;
         self.bytes
-            .resize(4 * self.count * (places + speeds + feet), 0);
+            .resize(4 * self.count * (places + speeds + feels), 0);
         self.hears
             .read_exact(&mut self.bytes)
             .context("the simulation is gone")?;
@@ -188,7 +190,7 @@ impl Mujoco {
         for (list, width) in [
             (&mut out.places, places),
             (&mut out.speeds, speeds),
-            (&mut out.feet, feet),
+            (&mut out.feet, feels),
         ] {
             list.clear();
             list.extend(numbers.by_ref().take(self.count * width));

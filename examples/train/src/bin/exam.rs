@@ -28,7 +28,7 @@ const BEGINS: f32 = 2.0;
 
 fn main() -> anyhow::Result<()> {
     let mut words = std::env::args().skip(1);
-    let robot = words.next().context("which robot? There is go2")?;
+    let robot = words.next().context("which robot? There are go2 and g1")?;
     let policy = Policy::load(words.next().context("which policy?")?)?;
     let (mut count, mut seed, mut to) = (100, 1000, None);
     let (mut engine, mut card) = ("cores".to_owned(), "cuda:0".to_owned());
