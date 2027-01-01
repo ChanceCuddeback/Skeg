@@ -40,9 +40,6 @@ pub const PELVIS: (f64, [f64; 3], [f64; 6]) = (
     ],
 );
 
-/// What a motor adds to the inertia of its joint, in kg m².
-pub const ROTOR: f64 = 0.01;
-
 /// Legs, waist and arms, and left before right.
 pub const PARTS: [Part; 29] = [
     Part {

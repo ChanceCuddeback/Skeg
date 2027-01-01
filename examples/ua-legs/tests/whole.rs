@@ -147,8 +147,8 @@ fn both_robots_jump_in_mujoco() {
     assert!((end[2] - 0.32).abs() < 0.02);
     let (far, air, end) = flew("jump", 29, 8);
     assert!(far > 0.25 && air > 0.18, "{far} {air}");
-    // It stands upright again.
-    assert!((end[2] - 0.758).abs() < 0.01 && end[3] > 0.999);
+    // It stands again. Since it has a battery that its plan does not know, and joints that stick, it leans over by 8° and not by 2°.
+    assert!((end[2] - 0.758).abs() < 0.01 && end[3] > 0.997);
 }
 
 /// Its hand draws a circle in the room, although somebody shoves it and it has to take steps.
@@ -179,8 +179,8 @@ fn a_hand_draws_a_circle() {
         1e3 * worst[0],
         1e3 * worst[1]
     );
-    // It does not see the room, and what it believes about its own place drifts by about 2 cm.
-    assert!(worst[0] < 0.03 && worst[1] < 0.03, "{worst:?}");
+    // It does not see the room, and what it believes about its own place drifts by about 2 cm. And its joints stick like those of a real one: with 0.3 N m in each, this was 23 mm, and now it is 35.
+    assert!(worst[0] < 0.04 && worst[1] < 0.03, "{worst:?}");
 }
 
 /// It gets to places that need all of its body, also down to the ground, and it stands safely there.

@@ -65,6 +65,9 @@ for name, x in motors.items():
     if ours:
         numbers = [float(v) for v in ours[1].replace("\n", " ").split(",") if v.strip()]
         assert numbers == [x["Y1"], x["Y2"], x["X1"], x["X2"]], f"{name}: {numbers}, and not {x}"
+        rotor = re.search(rf"ROTOR_{name.split('p')[0]}: f64 = ([0-9_.]+);", (ROOT / "examples/ua-legs/src/motors.rs").read_text())
+        if "armature" in x:
+            assert float(rotor[1].replace("_", "")) == x["armature"], f"{name}: {rotor[1]}, and not {x['armature']}"
         print(f"{name} is the same in the examples")
 
 file = ROOT / "crates/skeg-body/tests/reference/motor.txt"

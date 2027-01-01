@@ -29,3 +29,12 @@ pub fn n5020() -> Motor<f64> {
 pub fn w4010() -> Motor<f64> {
     Motor::new(4.8, 8.6, 15.3, 24.76)
 }
+
+/// What the rotor of `N7520_14p3` and its gears add to the inertia of a joint, in kg m². The maker worked it out from the inertia of each part (`armature` there).
+pub const ROTOR_N7520_14: f64 = 0.010_177_52;
+/// The same for `N7520_22p5`.
+pub const ROTOR_N7520_22: f64 = 0.025_101_925;
+/// The same for `N5020_16`.
+pub const ROTOR_N5020_16: f64 = 0.003_609_725;
+/// The same for `W4010_25`.
+pub const ROTOR_W4010_25: f64 = 0.004_25;

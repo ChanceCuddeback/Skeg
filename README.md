@@ -28,6 +28,7 @@ small interface, `Controller`.
 | [`ROADMAP.md`](ROADMAP.md) | what comes next, and how we will know that it works |
 | [`docs/SKEG.md`](docs/SKEG.md) | the decisions so far, with measurements |
 | [`docs/MULTIBODY.md`](docs/MULTIBODY.md) | robots with many joints: what is done and what is planned |
+| [`docs/real/`](docs/real) | our simulations and estimators against measurements of a real G1, Cassie and ANYmal D |
 | [`docs/FOOTHOLDS.md`](docs/FOOTHOLDS.md) | where to step on stairs, gaps and stones: six planners compared |
 
 ## Why Skeg

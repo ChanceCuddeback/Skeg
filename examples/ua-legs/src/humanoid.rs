@@ -26,7 +26,7 @@ pub type Control<S> = WholeBody<S, JOINTS, CORNERS, 53, 30, 98>;
 /// It walks, jogs and leaps, and looks 0.8 s ahead. For a computer: it takes 500 KB and some ms for each plan.
 pub type Strides = Stride<JOINTS, CORNERS, 2, 10, 16, 17, 20, 8>;
 
-/// A robot from a table of its parts, such as one that a program wrote.
+/// A robot from a table of its parts, such as one that a program wrote. `rotors` say what the motor of each joint adds to its inertia, in kg m².
 ///
 /// # Panics
 ///
@@ -34,7 +34,7 @@ pub type Strides = Stride<JOINTS, CORNERS, 2, 10, 16, 17, 20, 8>;
 pub fn robot(
     (mass, center, inertia): (f64, [f64; 3], [f64; 6]),
     parts: &[Part; JOINTS],
-    rotor: f64,
+    rotors: &[f64; JOINTS],
 ) -> Floating<f64, JOINTS> {
     let full =
         |[xx, xy, xz, yy, yz, zz]: [f64; 6]| Matrix3::new(xx, xy, xz, xy, yy, yz, xz, yz, zz);
@@ -43,7 +43,8 @@ pub fn robot(
         center: center.into(),
         inertia: full(inertia),
     };
-    let links = parts.map(|part| {
+    let links = core::array::from_fn(|i| {
+        let part = parts[i];
         let [w, x, y, z] = part.turn;
         Link {
             parent: part.parent,
@@ -53,7 +54,7 @@ pub fn robot(
             mass: part.mass,
             center: part.center.into(),
             inertia: full(part.inertia),
-            rotor,
+            rotor: rotors[i],
         }
     });
     Floating::new(base, links).expect("numbers that a robot can have")

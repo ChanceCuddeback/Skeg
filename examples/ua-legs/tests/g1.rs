@@ -4,9 +4,10 @@ use skeg::{
     Controller, Elapsed,
     nalgebra::{Quaternion, SVector, UnitQuaternion, Vector2, Vector3},
 };
-use skeg_body::{Aim, Effort, Pose, Seen, State, Walk, WalkState, Whole, Wish};
+use skeg_body::{Aim, Effort, Floating, Link, Pose, Seen, State, Walk, WalkState, Whole, Wish};
 use ua_legs::g1::{
-    CORNERS, JOINTS, control, effort, effort_calm, feet, limbs, robot, standing, walk,
+    CORNERS, JOINTS, PARTS, control, effort, effort_calm, feet, limbs, robot, standing, walk,
+    without_battery,
 };
 
 fn numbers(text: &str, name: &str) -> Vec<f64> {
@@ -19,7 +20,13 @@ fn numbers(text: &str, name: &str) -> Vec<f64> {
 
 #[test]
 fn it_is_the_robot_that_unitree_describes() {
-    let robot = robot();
+    // That description has no battery, and the same motor in each joint.
+    let robot = without_battery(&PARTS);
+    let links = robot.tree().links().map(|link| Link {
+        rotor: 0.01,
+        ..link
+    });
+    let robot = Floating::new(*robot.base(), links).unwrap();
     assert!((robot.total_mass() - 33.341_142).abs() < 1e-6);
     let text = include_str!("reference/g1.txt");
     let of = |name: &str, i: usize, size: usize| -> Vec<f64> {

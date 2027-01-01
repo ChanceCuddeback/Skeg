@@ -20,9 +20,12 @@ from pathlib import Path
 
 import numpy as np
 
-from mujoco_legs import ROOT, simulate, stays_up
+import mujoco_legs
+from mujoco_legs import ROOT, is_upright, simulate, stays_up
 from mujoco_sight import Sight
 
+# As hard as the ground was for a real robot that landed, see `docs/real/LANDINGS.md`. `--ground 0.02` is the soft one of MuJoCo.
+mujoco_legs.GROUND = float(sys.argv[sys.argv.index("--ground") + 1]) if "--ground" in sys.argv else 0.008
 SHOVES = (300, 360, 450)
 GROUNDS = {"level": {}, "8° up": dict(slope=8), "10° down": dict(slope=-10), "12° up": dict(slope=12), "friction of 0.2": dict(friction=0.2), "snow, 3 cm": dict(friction=0.4, sink=0.03)}
 
@@ -48,7 +51,7 @@ def leap(job):
     calm = run[:, 0] < 3.5
     # Whoever never jumped down stays up, too, so its feet have to be where they should be.
     is_there = abs(feet[-1, 2] - feet[0, 2] - rises) < 0.05
-    return is_there and run[-1, 0] > 5.9 and run[-1, 3] > 0.79 * run[0, 3] + rises, feet[-1, 0] - feet[0, 0], np.degrees(np.arctan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))), flies[calm].sum() * 1e-3 * round((run[1, 0] - run[0, 0]) * 1e3)
+    return is_there and is_upright(run) and run[-1, 0] > 5.9 and run[-1, 3] > 0.79 * run[0, 3] + rises, feet[-1, 0] - feet[0, 0], np.degrees(np.arctan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))), flies[calm].sum() * 1e-3 * round((run[1, 0] - run[0, 0]) * 1e3)
 
 
 def explore(seed):
@@ -56,7 +59,7 @@ def explore(seed):
     rng = np.random.default_rng(seed)
     course = [(edge + rng.uniform(-0.15, 0.15), high + rng.uniform(-0.03, 0.03) if high else 0) for edge, high in COURSE]
     run = simulate(0.4, 0.6, WHAT, [], 45, how="looks+ahead+explores", late=1, unlike=0.05, seed=seed, stairs=[*course, (10.5, 0), (15.0, 0)], edge=course[0][0], sight=Sight(seed=seed, foot=FOOT, head=ROBOT))
-    return sum(run[-1, 1] > edge for edge, _ in course), run[-1, 0] > 44.9
+    return sum(run[-1, 1] > edge for edge, _ in course), is_upright(run) and run[-1, 0] > 44.9
 
 
 def judge(job):
@@ -67,13 +70,13 @@ def judge(job):
         flies = run[:, 126:150].reshape(len(run), 8, 3)[:, :, 2].sum(axis=1) < 1
         if not middle.any():
             return False, 0, 0
-        return time[-1] > 13.9 and run[-1, 3] > 0.8 * run[0, 3], np.ptp(run[middle, 1]) / 3, flies[middle].mean()
+        return is_upright(run) and time[-1] > 13.9 and run[-1, 3] > 0.8 * run[0, 3], np.ptp(run[middle, 1]) / 3, flies[middle].mean()
     if what in GROUNDS:
         return stays_up((WHAT, 0.4, 18.0, how, GROUNDS[what], seed))[0], 0, 0
     rng = np.random.default_rng([seed, 7])
     moment, way = rng.uniform(3, 9), rng.uniform(0, 2 * np.pi)
     run = simulate(0.4, 0.6, WHAT, [(moment, 0.1, (HEAVY * what * np.cos(way), HEAVY * what * np.sin(way), 0))], moment + 2.5, how=how, late=1, load=2.0 * HEAVY, rough=0.02, unlike=0.05, seed=seed)
-    return run[-1, 0] > moment + 2.4 and run[-1, 3] > 0.8 * run[0, 3], 0, 0
+    return is_upright(run) and run[-1, 0] > moment + 2.4 and run[-1, 3] > 0.8 * run[0, 3], 0, 0
 
 
 def film(looks, seed):
@@ -115,7 +118,10 @@ if __name__ == "__main__":
                 found = pool.map(leap, [(name, seed) for seed in range(first, first + count)], chunksize=1)
                 good = np.array([run[1:] for run in found if run[0]]).reshape(-1, 3)
                 more = f"feet {good[:, 0].mean():.2f} m ahead, turned by {good[:, 1].mean():.0f}°, {good[:, 2].mean():.2f} s in the air" if len(good) else ""
-                print(f"{name:>17}  {len(good)} of {len(found)}  {more}", flush=True)
+                # Whoever stumbles on after it landed stays up, too.
+                _, _, ahead, turns = LEAPS[name]
+                its = f", {sum(abs(good[:, 0] - ahead) + abs(good[:, 1] - turns) / 100 < 0.15)} of them end where they should" if ahead is not None and len(good) else ""
+                print(f"{name:>17}  {len(good)} of {len(found)}  {more}{its}", flush=True)
             found = pool.map(explore, range(first, first + count), chunksize=1)
             print(f"{'course':>17}  {sum(passed == len(COURSE) and stays for passed, stays in found)} of {len(found)}  edges passed: {[int(passed) for passed, _ in found]}")
         sys.exit()

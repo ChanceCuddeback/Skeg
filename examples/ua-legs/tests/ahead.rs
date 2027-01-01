@@ -400,11 +400,12 @@ fn a_shove_makes_it_step() {
         Vector3::new(0.0, 250.0, 0.0),
         Vector3::new(-250.0, 0.0, 0.0),
     ] {
-        let run = humanoid(7.0, push, |_| walks(Vector2::zeros(), 0.0));
-        let (shoved, rest) = (way(&run, 3.0, 7.0), way(&run, 6.5, 7.0));
+        // With its battery, it needs up to 5 s until it stands still again.
+        let run = humanoid(9.0, push, |_| walks(Vector2::zeros(), 0.0));
+        let (shoved, rest) = (way(&run, 3.0, 7.0), way(&run, 8.5, 9.0));
         println!("{shoved} {rest}");
         assert!(shoved.norm() > 0.05, "{shoved}");
-        assert!(rest.norm() < 0.05, "{rest}");
+        assert!(rest.norm() < 0.02, "{rest}");
     }
 }
 
@@ -663,7 +664,8 @@ fn it_does_not_learn_from_a_start() {
     for k in 0..1000 {
         more = plan(&mut strides, 0.1 + 0.0005 * f64::from(k));
     }
-    assert!(more.abs() < 1e-9, "{more}");
+    // The last plan may be up to 5 steps old, and somebody wants a bit more in each step. If it had learned something, this would be above 0.
+    assert!(more < 1e-9 && more > -0.0026, "{more}");
     // But if it stays too slow, it learns that.
     for _ in 0..1000 {
         more = plan(&mut strides, 0.6);

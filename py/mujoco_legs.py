@@ -51,6 +51,10 @@ EDGE = 0.4
 # How many stairs there are. Behind them, it is level.
 STAIRS = 12
 SECONDS, EVERY, STEP = 10.5, 2, 0.001
+# How long the ground gives way, in s (`solref`). This is MuJoCo's own number. For a robot that lands from a jump, it is too soft: `docs/real/LANDINGS.md` finds 0.008, and `mujoco_ahead.py` has that.
+GROUND = 0.02
+# If somebody measured the friction in its joints: so much more or less can it be on the day of the test.
+RUBS = 0.2
 # Robots that are not the G1, although they have flat feet: whose shapes they have.
 BIG = dict(atlas="atlas")
 # The shapes of its hips are inside of that of its pelvis. The description also lets them go through each other.
@@ -65,7 +69,12 @@ class Controller:
         self.links, self.base, self.feet, self.ends, self.start = (self.read(name) for name in ("links", "base", "feet", "ends", "start"))
         self.radius, self.sticky, *more = self.read("more")
         # For each motor: how hard it pushes and brakes, up to which speed, and the speed where nothing is left. A controller by somebody else may not say that.
-        self.sensor, self.motors = more[:3], np.reshape(more[3:], (-1, 4))
+        n = len(self.links) // 25
+        self.sensor, self.motors, more = more[:3], np.reshape(more[3 : 3 + 4 * n], (-1, 4)), more[3 + 4 * n :]
+        # If somebody measured it, the friction of each joint. And joints that share two motors, two by two.
+        self.pairs = np.reshape(more[n:], (-1, 2)).astype(int)
+        if more:
+            self.sticky = np.array(more[:n])
         self.feet = self.feet.reshape(-1, 4)
 
     def read(self, name):
@@ -223,7 +232,7 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, h
     if stage:
         world += stage.world
         snow += stage.things
-    robot = Robot(control.links, control.base, [0, 0, -9.81], extra=shapes, world=world, ends=control.ends.reshape(-1, 2), sticky=control.sticky, assets=assets, after=snow, through=THROUGH.get(what, ()), sensors='<gyro site="sensor"/><accelerometer site="sensor"/>',
+    robot = Robot(control.links, control.base, [0, 0, -9.81], extra=shapes, world=world, ends=control.ends.reshape(-1, 2), sticky=control.sticky, pairs=control.pairs, assets=assets, after=snow, through=THROUGH.get(what, ()), sensors='<gyro site="sensor"/><accelerometer site="sensor"/>',
                   options=f'timestep="{STEP}" cone="elliptic" impratio="10" integrator="implicitfast"')
     model, data = robot.model, robot.data
     own = np.random.default_rng(seed)
@@ -234,6 +243,14 @@ def simulate(believed, friction, what="stand", shoves=SHOVES, seconds=SECONDS, h
     model.body_mass[parts] *= scales
     model.body_inertia[parts] *= scales[:, None]
     strength = other.uniform(1 - unlike, 1 + unlike, size=n)
+    if unlike > 0 and np.ndim(control.sticky) > 0:
+        # The robot measured how much its joints rub, but that changes with the load and the cold.
+        rubs = np.random.default_rng([seed, 2]).uniform(1 - RUBS, 1 + RUBS, size=n)
+        model.dof_frictionloss[robot.order[6:]] *= rubs
+        for a, b in control.pairs:
+            for way in (1, -1):
+                model.tendon_frictionloss[model.tendon(f"motor{a}_{b}_{way}").id] *= rubs[a]
+    model.geom_solref[model.geom_solref[:, 0] == 0.02, 0] = GROUND
     # In N m. A robot that is five times as heavy has motors that are as many times stronger, and so is their noise.
     rough_motors = 1.6 if what in BIG else 0.3
     mujoco.mj_setConst(model, data)
@@ -323,7 +340,7 @@ def survives(job):
     run = simulate(0.4 if what == "walk" else 0.3, 0.6, what, [(moment, 0.1, force)], moment + 2.5, **dict(more, how=also(more.get("how", ""))))
     n = 29 if what == "walk" else 12
     asked, gave = run[:, 14 + 2 * n : 14 + 3 * n], run[:, -n:]
-    return run[-1, 0] > moment + 2.4 and run[-1, 3] > 0.8 * run[0, 3], np.mean(np.abs(asked - gave) > 1e-6)
+    return is_upright(run) and run[-1, 0] > moment + 2.4 and run[-1, 3] > 0.8 * run[0, 3], np.mean(np.abs(asked - gave) > 1e-6)
 
 
 def table(which=""):
@@ -359,6 +376,13 @@ def varied(seed, friction=0.6, slope=0.0, stairs=None, sink=0.0):
     return more
 
 
+def is_upright(run):
+    """Whether it leans over by less than 45° in the last half second. Its height alone does not tell: a robot that lies on its hands may have its pelvis nearly as high as one that stands.
+    Before that, it may lean as far as it wants: after a leap down, a G1 can lean over by 65° and still catch itself."""
+    end = run[run[:, 0] > run[-1, 0] - 0.5]
+    return bool((1 - 2 * (end[:, 5] ** 2 + end[:, 6] ** 2)).min() > 0.7)
+
+
 def stays_up(job):
     """Whether it is still up at the end, and for how long it was."""
     what, believed, seconds, how, ground, seed = job
@@ -370,7 +394,7 @@ def stays_up(job):
         from mujoco_sight import Sight
         more["sight"] = Sight(seed=seed, foot=dict(walk=0.1, atlas=0.14).get(what, 0.06), head=BIG.get(what, "g1"))
     run = simulate(believed, more.pop("friction"), what, [], seconds, how=also(how), **more)
-    is_up = run[-1, 0] > seconds - 0.1 and run[-1, 3] - height(run[-1, 1], more["slope"], more.get("stairs"), more["edge"]) > 0.8 * run[0, 3]
+    is_up = is_upright(run) and run[-1, 0] > seconds - 0.1 and run[-1, 3] - height(run[-1, 1], more["slope"], more.get("stairs"), more["edge"]) > 0.8 * run[0, 3]
     return is_up, run[-1, 0]
 
 

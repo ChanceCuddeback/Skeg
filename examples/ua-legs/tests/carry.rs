@@ -125,8 +125,10 @@ fn its_hands_feel_what_they_hold() {
     for off in [0.0, 0.02] {
         let Touched { pushes, .. } = feels(carry::touch(), &PRESSES, off);
         let feet: Vector3<f32> = pushes[..FELT - 2].iter().sum();
+        // Real wrists have light motors, so a push beside a palm seems to pull it down, and its feet seem to carry that: 10 % too much. With heavier motors, it was 5 %.
+        let most = if off == 0.0 { 0.01 } else { 0.12 };
         assert!(
-            (f64::from(feet.z) - weight).abs() < 0.06 * weight,
+            (f64::from(feet.z) - weight).abs() < most * weight,
             "{off}: {feet}"
         );
         for (felt, press) in pushes[FELT - 2..].iter().zip(&PRESSES) {
