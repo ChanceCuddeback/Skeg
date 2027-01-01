@@ -92,6 +92,7 @@ pub struct Report {
 #[derive(Clone, Debug, Default)]
 struct Past {
     seen: Vec<f32>,
+    known: Vec<f32>,
     last: Vec<f32>,
     means: Vec<f32>,
     actions: Vec<f32>,
@@ -106,6 +107,8 @@ pub struct Ppo {
     nets: Nets,
     optimizer: ModuleOptimizer,
     scale: Scale,
+    /// The same for what the teacher knows.
+    truth: Scale,
     rate: f64,
     device: Device,
     rng: StdRng,
@@ -113,6 +116,8 @@ pub struct Ppo {
     age: usize,
     /// What the robots see now. Empty before the first step.
     seen: Vec<f32>,
+    /// What the teacher knows now.
+    known: Vec<f32>,
     /// The rewards of the try that runs in each world, and for how many steps it does.
     running: Vec<(f32, u32)>,
 }
@@ -160,22 +165,22 @@ pub fn advantages(
 }
 
 impl Ppo {
-    /// One that knows nothing, for robots that see and do so many numbers.
+    /// One that knows nothing, for the robots in these worlds.
     ///
     /// # Panics
     ///
     /// If a step, a round, a part or a hidden layer is missing.
     #[must_use]
-    pub fn new(settings: Settings, sees: usize, does: usize, device: &Device) -> Self {
+    pub fn new(settings: Settings, worlds: &impl Worlds, device: &Device) -> Self {
         assert!(
             settings.steps > 0 && settings.rounds > 0 && settings.parts > 0,
             "it needs steps, rounds and parts"
         );
         device.seed(settings.seed);
         let device = device.clone();
+        let [sees, knows, does] = [worlds.sees(), worlds.knows(), worlds.does()];
         let nets = Nets::new(
-            sees,
-            does,
+            [sees, knows, does],
             &settings.hidden,
             settings.tries,
             &device.clone().autodiff(),
@@ -187,12 +192,14 @@ impl Ppo {
             nets,
             optimizer,
             scale: Scale::new(sees),
+            truth: Scale::new(knows),
             rate: settings.rate,
             age: 0,
             rng: StdRng::seed_from_u64(settings.seed),
             settings,
             device,
             seen: Vec::new(),
+            known: Vec::new(),
             running: Vec::new(),
         }
     }
@@ -205,21 +212,26 @@ impl Ppo {
     pub fn learn(&mut self, worlds: &mut impl Worlds) -> anyhow::Result<Report> {
         let begun = Instant::now();
         if self.seen.is_empty() {
-            self.seen = worlds.start()?;
+            [self.seen, self.known] = worlds.start()?;
             self.scale.learn(&self.seen);
+            self.truth.learn(&self.known);
             self.running = vec![(0.0, 0); worlds.count()];
         }
         let mut report = Report::default();
         let (past, raw) = self.live(worlds, &mut report)?;
         anyhow::ensure!(
-            past.rewards.iter().chain(&past.seen).all(|x| x.is_finite()),
+            past.rewards
+                .iter()
+                .chain(&past.known)
+                .all(|x| x.is_finite()),
             "a simulation went wrong: something is no number"
         );
         let simulated = begun.elapsed().as_secs_f64();
         self.update(&past, worlds.count())?;
         // Only now, because all of the past was seen with the old numbers.
         if self.age < self.settings.settles {
-            self.scale.learn(&raw);
+            self.scale.learn(&raw[0]);
+            self.truth.learn(&raw[1]);
         }
         self.age += 1;
         report.tries = self.spread().iter().map(|x| x.exp()).sum::<f32>() / worlds.does() as f32;
@@ -234,19 +246,21 @@ impl Ppo {
         numbers(self.nets.tries())
     }
 
-    /// Some steps in all worlds. The second answer is all that they saw, before it was scaled.
+    /// Some steps in all worlds. The second answer is all that they saw and what the teacher knew, before it was scaled.
     fn live(
         &mut self,
         worlds: &mut impl Worlds,
         report: &mut Report,
-    ) -> anyhow::Result<(Past, Vec<f32>)> {
-        let (mut past, mut raw) = (Past::default(), Vec::new());
+    ) -> anyhow::Result<(Past, [Vec<f32>; 2])> {
+        let (mut past, mut raw) = (Past::default(), [vec![], vec![]]);
         let (actor, spread) = (self.nets.valid(), self.spread());
         let (mut out, mut done) = (Batch::default(), Vec::new());
         for _ in 0..self.settings.steps {
-            raw.extend_from_slice(&self.seen);
-            let mut seen = self.seen.clone();
+            raw[0].extend_from_slice(&self.seen);
+            raw[1].extend_from_slice(&self.known);
+            let (mut seen, mut known) = (self.seen.clone(), self.known.clone());
             self.scale.apply(&mut seen);
+            self.truth.apply(&mut known);
             let means = numbers(actor.does(rows(seen.clone(), worlds.sees(), &self.device)));
             let actions: Vec<f32> = means
                 .iter()
@@ -267,8 +281,9 @@ impl Ppo {
                 }
             }
             let mut last = out.last.clone();
-            self.scale.apply(&mut last);
+            self.truth.apply(&mut last);
             past.seen.extend(seen);
+            past.known.extend(known);
             past.last.extend(last);
             past.means.extend(means);
             past.actions.extend(actions);
@@ -276,6 +291,7 @@ impl Ppo {
             past.ended.extend_from_slice(&out.ended);
             past.over.extend(over);
             self.seen.clone_from(&out.seen);
+            self.known.clone_from(&out.known);
         }
         let of =
             |f: fn(&(f32, u32, bool)) -> f32| done.iter().map(f).sum::<f32>() / done.len() as f32;
@@ -299,12 +315,13 @@ impl Ppo {
             ..
         } = self.settings;
         let all = past.rewards.len();
-        let (sees, does) = (past.seen.len() / all, past.means.len() / all);
+        let [sees, knows, does] =
+            [&past.seen, &past.known, &past.means].map(|numbers| numbers.len() / all);
         let device = self.device.clone().autodiff();
         let critic = self.nets.valid();
         let expects =
-            |seen: &Vec<f32>| numbers(critic.expects(rows(seen.clone(), sees, &self.device)));
-        let (expected, after) = (expects(&past.seen), expects(&past.last));
+            |known: &Vec<f32>| numbers(critic.expects(rows(known.clone(), knows, &self.device)));
+        let (expected, after) = (expects(&past.known), expects(&past.last));
         let better = advantages(
             (&past.rewards, &expected, &after),
             (&past.ended, &past.over),
@@ -320,6 +337,7 @@ impl Ppo {
             .collect();
 
         let seen = rows(past.seen.clone(), sees, &device);
+        let known = rows(past.known.clone(), knows, &device);
         let means = rows(past.means.clone(), does, &device);
         let actions = rows(past.actions.clone(), does, &device);
         let (better, goals) = (rows(better, 1, &device), rows(goals, 1, &device));
@@ -335,7 +353,7 @@ impl Ppo {
                 let part = Tensor::<1, Int>::from_data(part, &device);
                 let of = |x: &Tensor<2>| x.clone().select(0, part.clone());
                 let seen = of(&seen);
-                let (now, before) = (self.nets.does(seen.clone()), of(&means));
+                let (now, before) = (self.nets.does(seen), of(&means));
                 let tries: Tensor<2> = self.nets.tries().unsqueeze();
                 let changed = differs((&before, &spread), (&now, &tries));
                 let changed = changed.mean();
@@ -346,7 +364,9 @@ impl Ppo {
                 let free = ratio.clone() * better.clone();
                 let held = ratio.clamp(1.0 - most, 1.0 + most) * better;
                 let gain = free.min_pair(held).mean();
-                let wrong = (self.nets.expects(seen) - of(&goals)).powi_scalar(2).mean();
+                let wrong = (self.nets.expects(of(&known)) - of(&goals))
+                    .powi_scalar(2)
+                    .mean();
                 let loss = wrong - gain - tries.sum() * curious;
 
                 let changed = numbers(changed)[0];
@@ -399,7 +419,12 @@ impl Ppo {
         self.nets.valid().save_file(folder.join("nets"))?;
         std::fs::write(
             folder.join("scale.txt"),
-            format!("{} {:?}\n{}", self.age, self.rate, self.scale.text()),
+            format!(
+                "{} {:?}\n{}",
+                self.age,
+                self.rate,
+                self.scale.text() + &self.truth.text()
+            ),
         )?;
         self.policy().save(folder.join("policy.txt"))?;
         Ok(())
@@ -416,9 +441,12 @@ impl Ppo {
         let (first, scale) = text.split_once('\n').context("a line is missing")?;
         let (age, rate) = first.split_once(' ').context("a number is missing")?;
         (self.age, self.rate) = (age.parse()?, rate.parse()?);
-        self.scale = Scale::read(scale)
-            .filter(|scale| scale.numbers().len() == self.scale.numbers().len())
-            .context("it saw other things")?;
+        let mut lines = scale.lines();
+        for its in [&mut self.scale, &mut self.truth] {
+            *its = Scale::read(&mut lines)
+                .filter(|scale| scale.numbers().len() == its.numbers().len())
+                .context("it saw other things")?;
+        }
         self.nets = self.nets.load_file(folder.join("nets"));
         Ok(self)
     }
@@ -447,7 +475,7 @@ mod tests {
 
     #[test]
     fn the_policy_in_plain_rust_does_what_the_network_does() {
-        let mut ppo = Ppo::new(Settings::default(), 2, 1, &device());
+        let mut ppo = Ppo::new(Settings::default(), &Push::new(64, 1), &device());
         ppo.learn(&mut Push::new(64, 1)).unwrap();
         let policy = ppo.policy();
         for seen in [[0.0, 0.0], [0.7, -0.3], [-5.0, 2.0], [1e3, 1e3]] {

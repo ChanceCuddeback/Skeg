@@ -1,0 +1,413 @@
+use std::ops::Range;
+
+use rand::{RngExt, SeedableRng, rngs::StdRng};
+
+use crate::{Batch, Engine, Machine, Moved, Mujoco, Worlds};
+
+/// How a robot should walk: ahead and to the left in m/s, and how fast it should turn to the left in rad/s. All of that as the robot itself sees it.
+pub type Told = [f32; 3];
+
+/// How often somebody tells each robot to walk in another way, in s.
+const CHANGES: f32 = 5.0;
+/// How long a try lasts, in s.
+const LONG: f32 = 20.0;
+/// How often somebody shoves each robot on average, in s, and how much faster it is then in each direction, in m/s.
+const SHOVES: (f32, f32) = (8.0, 0.6);
+/// How much an answer of 1 moves the goal of a joint, in rad.
+const FAR: f32 = 0.25;
+/// How wrong its sensors are, at most: how it turns in rad/s, which way is up, its joints in rad, and how fast they turn in rad/s.
+const WRONG: [f32; 4] = [0.2, 0.05, 0.01, 1.5];
+/// A foot that pushes harder than that touches the ground, in N.
+const TOUCHES: f32 = 5.0;
+/// How it should walk, in the directions of [`Told`].
+const WISHES: [Range<f32>; 3] = [-1.0..1.0, -0.5..0.5, -1.0..1.0];
+/// What is different in each world.
+const VARIES: &str = r#"{"friction": [0.4, 1.2], "mass": [0.9, 1.1], "load": [0.0, 2.0], "rubs": [0.5, 2.0], "strong": [0.9, 1.1], "hard": [0.006, 0.02]}"#;
+
+/// What nobody can ask the simulation for, because only the lesson knows it.
+#[derive(Clone, Debug)]
+struct Pupil {
+    told: Told,
+    /// Its answers in the last step, and in the one before.
+    did: [Vec<f32>; 2],
+    /// How fast its joints turned in the step before.
+    turned: Vec<f32>,
+    /// For how long each foot has been in the air, in s.
+    airs: Vec<f32>,
+    /// How old its try is, in steps.
+    age: u32,
+}
+
+/// Robots with legs that should walk as somebody tells them.
+///
+/// **What a robot sees** is only what its own sensors say: how it turns, which way is up, and its joints. And what it was told, and what it did last. All of that is a bit wrong, each time in another way. It does not know how fast it walks, as no
+/// sensor says that.
+///
+/// **No two worlds are the same.** The floor is more or less slippery and soft, each part of the robot is heavier or lighter than it should be, its motors are stronger or weaker, and its joints rub more or less. Somebody shoves it from
+/// time to time.
+#[derive(Debug)]
+pub struct Walk {
+    robots: Mujoco,
+    moved: Moved,
+    pupils: Vec<Pupil>,
+    rng: StdRng,
+    /// If it is not empty, all robots do that, and nobody shoves them.
+    always: Option<Told>,
+}
+
+impl Walk {
+    /// So many of the robots in `examples/train/robots`.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Mujoco::new`].
+    pub fn new(robot: &str, count: usize, engine: &Engine, seed: u64) -> anyhow::Result<Self> {
+        let robots = Mujoco::new(robot, count, engine, VARIES, seed)?;
+        let Machine { motors, feet, .. } = *robots.machine();
+        let pupil = Pupil {
+            told: [0.0; 3],
+            did: [vec![0.0; motors], vec![0.0; motors]],
+            turned: vec![0.0; motors],
+            airs: vec![0.0; feet],
+            age: 0,
+        };
+        Ok(Self {
+            robots,
+            moved: Moved::default(),
+            pupils: vec![pupil; count],
+            rng: StdRng::seed_from_u64(seed),
+            always: None,
+        })
+    }
+
+    /// From now on, all robots should walk like that, and nobody shoves them. For an exam.
+    pub fn tell(&mut self, told: Told) {
+        self.always = Some(told);
+    }
+
+    /// Where the robots are.
+    #[must_use]
+    pub fn moved(&self) -> &Moved {
+        &self.moved
+    }
+
+    /// What kind of robot it is.
+    #[must_use]
+    pub fn machine(&self) -> &Machine {
+        self.robots.machine()
+    }
+
+    /// How fast a robot really moves ahead and to the left, in m/s, and how fast it turns to the left, in rad/s.
+    #[must_use]
+    pub fn goes(&self, i: usize) -> Told {
+        let (place, speed) = self.of(i);
+        let [x, y, _] = back(turn(place), [speed[0], speed[1], speed[2]]);
+        [x, y, speed[5]]
+    }
+
+    /// Where a robot is, and how it moves.
+    fn of(&self, i: usize) -> (&[f32], &[f32]) {
+        let Machine { places, speeds, .. } = *self.robots.machine();
+        (
+            &self.moved.places[i * places..][..places],
+            &self.moved.speeds[i * speeds..][..speeds],
+        )
+    }
+
+    fn wish(rng: &mut StdRng) -> Told {
+        // Some should learn to stand still.
+        if rng.random_bool(0.1) {
+            [0.0; 3]
+        } else {
+            WISHES.map(|range| rng.random_range(range))
+        }
+    }
+
+    /// Puts some robots back on their feet, each a bit different.
+    fn begin(&mut self, which: &[usize]) -> anyhow::Result<()> {
+        let machine = self.robots.machine().clone();
+        let (mut places, mut speeds) = (Vec::new(), Vec::new());
+        for i in which {
+            let heading = self.rng.random_range(-3.1..3.1_f32) / 2.0;
+            let mut place = machine.stands.clone();
+            (place[0], place[1]) = (0.0, 0.0);
+            place[2] += 0.02;
+            place[3..7].copy_from_slice(&[heading.cos(), 0.0, 0.0, heading.sin()]);
+            for joint in &mut place[7..] {
+                *joint *= self.rng.random_range(0.9..1.1);
+            }
+            let speed = (0..machine.speeds).map(|k| {
+                let most = if k < 6 { 0.3 } else { 0.0 };
+                most * self.rng.random_range(-1.0..1.0_f32)
+            });
+            speeds.extend(speed);
+            places.extend(place);
+            let pupil = &mut self.pupils[*i];
+            pupil.told = self.always.unwrap_or_else(|| Self::wish(&mut self.rng));
+            pupil.age = 0;
+            pupil.airs.fill(0.0);
+            pupil.turned.fill(0.0);
+            for did in &mut pupil.did {
+                did.fill(0.0);
+            }
+        }
+        // So that nobody looks at where they were before.
+        let (q, v, f) = (machine.places, machine.speeds, machine.feet);
+        for (k, i) in which.iter().enumerate() {
+            self.moved.places[i * q..][..q].copy_from_slice(&places[k * q..][..q]);
+            self.moved.speeds[i * v..][..v].copy_from_slice(&speeds[k * v..][..v]);
+            self.moved.feet[i * f..][..f].fill(0.0);
+        }
+        self.robots.put(which, &places, &speeds)
+    }
+
+    /// What a robot sees, and what its teacher knows.
+    fn look(&mut self, i: usize, seen: &mut Vec<f32>, known: &mut Vec<f32>) {
+        let feet = self.robots.machine().feet;
+        let (place, speed) = self.of(i);
+        let pupil = &self.pupils[i];
+        let (down, going) = (back(turn(place), [0.0, 0.0, -1.0]), self.goes(i));
+        let stands = &self.robots.machine().stands[7..];
+        let begun = known.len();
+        known.extend(&speed[3..6]);
+        known.extend(down);
+        known.extend(pupil.told);
+        known.extend(place[7..].iter().zip(stands).map(|(q, stands)| q - stands));
+        known.extend(&speed[6..]);
+        known.extend(&pupil.did[0]);
+        let all = known[begun..].to_vec();
+        // And only the teacher knows these.
+        known.extend([going[0], going[1], speed[2], place[2]]);
+        known.extend(
+            self.moved.feet[i * feet..][..feet]
+                .iter()
+                .map(|push| f32::from(*push > TOUCHES)),
+        );
+        known.extend(&pupil.airs);
+
+        let motors = stands.len();
+        let rng = &mut self.rng;
+        seen.extend(all.iter().enumerate().map(|(k, x)| {
+            let wrong = match k {
+                0..3 => WRONG[0],
+                3..6 => WRONG[1],
+                6..9 => 0.0,
+                k if k < 9 + motors => WRONG[2],
+                k if k < 9 + 2 * motors => WRONG[3],
+                _ => 0.0,
+            };
+            x + wrong * rng.random_range(-1.0..1.0)
+        }));
+    }
+
+    /// How good the last step of a robot was. `goals` is where its joints should be.
+    fn reward(&mut self, i: usize, goals: &[f32]) -> f32 {
+        let machine = self.robots.machine();
+        let (step, feet) = (machine.step, machine.feet);
+        let (place, speed) = self.of(i);
+        let (going, down) = (self.goes(i), back(turn(place), [0.0, 0.0, -1.0]));
+        let square = |x: f32| x * x;
+        let squares = |x: &mut dyn Iterator<Item = f32>| x.map(square).sum::<f32>();
+        let pupil = &self.pupils[i];
+        let told = pupil.told;
+        let wrong = square(going[0] - told[0]) + square(going[1] - told[1]);
+        let walks = told.iter().any(|x| x.abs() > 0.1);
+
+        let (joints, turns) = (&place[7..], &speed[6..]);
+        let torques = squares(&mut (0..joints.len()).map(|k| {
+            let most = machine.strongest[k];
+            (machine.pulls[k] * (goals[k] - joints[k]) - machine.damps[k] * turns[k])
+                .clamp(-most, most)
+        }));
+        let jerks = squares(&mut turns.iter().zip(&pupil.turned).map(|(a, b)| (a - b) / step));
+        let [did, before] = &pupil.did;
+        let changes = squares(&mut did.iter().zip(before).map(|(a, b)| a - b));
+        let bent = joints
+            .iter()
+            .zip(&machine.stands[7..])
+            .map(|(a, b)| (a - b).abs())
+            .sum::<f32>();
+
+        let touches: Vec<bool> = self.moved.feet[i * feet..][..feet]
+            .iter()
+            .map(|push| *push > TOUCHES)
+            .collect();
+        // A foot that comes down after a while did a real step. Short ones are worse than none.
+        let strides: f32 = touches
+            .iter()
+            .zip(&pupil.airs)
+            .filter(|(touches, air)| **touches && **air > 0.0)
+            .map(|(_, air)| air.min(0.5) - 0.25)
+            .sum();
+
+        let good = 1.5 * (-wrong / 0.25).exp()
+            + 0.75 * (-square(going[2] - told[2]) / 0.25).exp()
+            - 2.0 * square(speed[2])
+            - 0.05 * (square(speed[3]) + square(speed[4]))
+            - 2.5 * (square(down[0]) + square(down[1]))
+            - 2e-4 * torques
+            - 2.5e-7 * jerks
+            - 0.01 * changes
+            - if walks { 0.1 } else { 0.5 } * bent
+            // This one comes once for each stride, and not all the time.
+            + if walks { 2.0 * strides / step * 0.1 } else { 0.0 };
+
+        let turns = turns.to_vec();
+        let pupil = &mut self.pupils[i];
+        pupil.turned = turns;
+        for (air, touches) in pupil.airs.iter_mut().zip(touches) {
+            *air = if touches { 0.0 } else { *air + step };
+        }
+        // Never below 0: otherwise, falling down early would be better than a bad walk.
+        good.max(0.0) * step
+    }
+
+    /// Whether it fell, or is nowhere any more.
+    fn fell(&self, i: usize) -> bool {
+        let (place, speed) = self.of(i);
+        let is_fine = place.iter().chain(speed).all(|x| x.is_finite());
+        !is_fine
+            || back(turn(place), [0.0, 0.0, -1.0])[2] > -0.5
+            || place[2] < 0.5 * self.machine().stands[2]
+    }
+}
+
+/// How the base is turned: w, x, y and z.
+fn turn(place: &[f32]) -> [f32; 4] {
+    [place[3], place[4], place[5], place[6]]
+}
+
+/// A direction of the room, as somebody sees it who is turned like that.
+fn back([w, x, y, z]: [f32; 4], [a, b, c]: [f32; 3]) -> [f32; 3] {
+    // The rows of the matrix are the columns of the one that turns from the robot to the room.
+    [
+        (1.0 - 2.0 * (y * y + z * z)) * a + 2.0 * (x * y + w * z) * b + 2.0 * (x * z - w * y) * c,
+        2.0 * (x * y - w * z) * a + (1.0 - 2.0 * (x * x + z * z)) * b + 2.0 * (y * z + w * x) * c,
+        2.0 * (x * z + w * y) * a + 2.0 * (y * z - w * x) * b + (1.0 - 2.0 * (x * x + y * y)) * c,
+    ]
+}
+
+impl Worlds for Walk {
+    fn count(&self) -> usize {
+        self.robots.count()
+    }
+
+    fn sees(&self) -> usize {
+        9 + 3 * self.robots.machine().motors
+    }
+
+    fn knows(&self) -> usize {
+        self.sees() + 4 + 2 * self.robots.machine().feet
+    }
+
+    fn does(&self) -> usize {
+        self.robots.machine().motors
+    }
+
+    fn start(&mut self) -> anyhow::Result<[Vec<f32>; 2]> {
+        let (machine, count) = (self.robots.machine().clone(), self.count());
+        self.moved = Moved {
+            places: vec![0.0; count * machine.places],
+            speeds: vec![0.0; count * machine.speeds],
+            feet: vec![0.0; count * machine.feet],
+        };
+        self.begin(&(0..count).collect::<Vec<_>>())?;
+        let (mut seen, mut known) = (Vec::new(), Vec::new());
+        for i in 0..count {
+            if self.always.is_none() {
+                // Not all tries end at the same time.
+                self.pupils[i].age = self.rng.random_range(0..(LONG / machine.step) as u32);
+            }
+            self.look(i, &mut seen, &mut known);
+        }
+        Ok([seen, known])
+    }
+
+    fn step(&mut self, actions: &[f32], out: &mut Batch) -> anyhow::Result<()> {
+        let machine = self.robots.machine().clone();
+        let (count, motors, v) = (self.count(), machine.motors, machine.speeds);
+        let stands = machine.stands[7..].iter().cycle();
+        let goals: Vec<f32> = actions
+            .iter()
+            .zip(stands)
+            .map(|(x, stands)| stands + FAR * x.clamp(-10.0, 10.0))
+            .collect();
+        self.robots.step(&goals, &mut self.moved)?;
+
+        *out = Batch::default();
+        let (mut again, mut shoved) = (Vec::new(), Vec::new());
+        let mut ignored = Vec::new();
+        for i in 0..count {
+            let fell = self.fell(i);
+            let pupil = &mut self.pupils[i];
+            pupil.age += 1;
+            pupil.did.swap(0, 1);
+            pupil.did[0].copy_from_slice(&actions[i * motors..][..motors]);
+            let cut = pupil.age as f32 * machine.step >= LONG;
+            if fell {
+                // Where it is may be no number, and nothing comes after this anyway.
+                out.rewards.push(0.0);
+                out.last.extend(std::iter::repeat_n(0.0, self.knows()));
+            } else {
+                let reward = self.reward(i, &goals[i * motors..][..motors]);
+                out.rewards.push(reward);
+                ignored.clear();
+                self.look(i, &mut ignored, &mut out.last);
+            }
+            out.ended.push(fell);
+            out.cut.push(cut && !fell);
+            if fell || cut {
+                again.push(i);
+            } else if self.always.is_none() {
+                let changes = (CHANGES / machine.step) as u32;
+                if self.pupils[i].age.is_multiple_of(changes) {
+                    self.pupils[i].told = Self::wish(&mut self.rng);
+                }
+                if self.rng.random_bool(f64::from(machine.step / SHOVES.0)) {
+                    for k in 0..2 {
+                        self.moved.speeds[i * v + k] += self.rng.random_range(-SHOVES.1..SHOVES.1);
+                    }
+                    shoved.push(i);
+                }
+            }
+        }
+        let (mut places, mut speeds) = (Vec::new(), Vec::new());
+        for i in &shoved {
+            let (place, speed) = self.of(*i);
+            places.extend(place);
+            speeds.extend(speed);
+        }
+        self.robots.put(&shoved, &places, &speeds)?;
+        self.begin(&again)?;
+        for i in 0..count {
+            self.look(i, &mut out.seen, &mut out.known);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn directions_turn_back() {
+        // Turned to the left by 90°: what is ahead of it in the room is on its right.
+        let half = core::f32::consts::FRAC_1_SQRT_2;
+        let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-6);
+        assert!(near(
+            back([half, 0.0, 0.0, half], [1.0, 0.0, 0.0]),
+            [0.0, -1.0, 0.0]
+        ));
+        // Its nose up by 90° (about y, and the other way round): down is behind it.
+        assert!(near(
+            back([half, 0.0, -half, 0.0], [0.0, 0.0, -1.0]),
+            [-1.0, 0.0, 0.0]
+        ));
+        // On its left side.
+        assert!(near(
+            back([half, -half, 0.0, 0.0], [0.0, 0.0, -1.0]),
+            [0.0, 1.0, 0.0]
+        ));
+    }
+}

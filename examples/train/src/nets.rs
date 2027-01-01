@@ -72,11 +72,16 @@ pub struct Nets {
 }
 
 impl Nets {
-    /// New ones that know nothing. `hidden` are the sizes of the layers in between, and `tries` is how far it tries at first.
+    /// New ones that know nothing. The first one sees `sees` numbers, and the second one `knows`. `hidden` are the sizes of the layers in between, and `tries` is how far it tries at first.
     #[must_use]
-    pub fn new(sees: usize, does: usize, hidden: &[usize], tries: f32, device: &Device) -> Self {
-        let sizes = |last| {
-            [sees]
+    pub fn new(
+        [sees, knows, does]: [usize; 3],
+        hidden: &[usize],
+        tries: f32,
+        device: &Device,
+    ) -> Self {
+        let sizes = |first, last| {
+            [first]
                 .into_iter()
                 .chain(hidden.iter().copied())
                 .chain([last])
@@ -84,8 +89,8 @@ impl Nets {
         };
         Self {
             // At first, it does nearly nothing, whatever it sees.
-            actor: Layers::new(&sizes(does), 0.01, device),
-            critic: Layers::new(&sizes(1), 1.0, device),
+            actor: Layers::new(&sizes(sees, does), 0.01, device),
+            critic: Layers::new(&sizes(knows, 1), 1.0, device),
             tries: Param::from_tensor(Tensor::full([does], tries.ln(), device)),
         }
     }
@@ -96,10 +101,10 @@ impl Nets {
         self.actor.forward(seen)
     }
 
-    /// How much good it still expects, for each row of `seen`.
+    /// How much good it still expects, for each row of `known`.
     #[must_use]
-    pub fn expects(&self, seen: Tensor<2>) -> Tensor<2> {
-        self.critic.forward(seen)
+    pub fn expects(&self, known: Tensor<2>) -> Tensor<2> {
+        self.critic.forward(known)
     }
 
     /// The logarithm of how far it tries around what it would do.

@@ -63,7 +63,7 @@ fn it_learns_to_push_nearly_as_well_as_anybody_can() {
     let lazy = costs(|_| 0.0, later);
 
     let mut worlds = Push::new(256, 1);
-    let mut ppo = Ppo::new(settings, worlds.sees(), worlds.does(), &device());
+    let mut ppo = Ppo::new(settings, &worlds, &device());
     let mut learned = f32::INFINITY;
     for round in 0..200 {
         let report = ppo.learn(&mut worlds).unwrap();
@@ -128,7 +128,7 @@ fn what_it_learned_survives_a_file() {
         hidden: vec![16, 8],
         ..Settings::default()
     };
-    let new = || Ppo::new(settings.clone(), 2, 1, &device());
+    let new = || Ppo::new(settings.clone(), &Push::new(1, 1), &device());
     let mut worlds = Push::new(64, 1);
     let mut ppo = new();
     for _ in 0..3 {

@@ -76,9 +76,9 @@ impl Scale {
         )
     }
 
-    /// From such a text, if it is one.
-    pub(crate) fn read(text: &str) -> Option<Self> {
-        let mut lines = text.lines().map(|line| {
+    /// From the next lines of such a text, if they are right.
+    pub(crate) fn read<'a>(lines: &mut impl Iterator<Item = &'a str>) -> Option<Self> {
+        let mut lines = lines.map(|line| {
             let numbers: Option<Vec<f64>> = line.split(' ').map(|x| x.parse().ok()).collect();
             numbers
         });

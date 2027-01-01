@@ -61,17 +61,22 @@ impl Worlds for Push {
         2
     }
 
+    fn knows(&self) -> usize {
+        2
+    }
+
     fn does(&self) -> usize {
         1
     }
 
-    fn start(&mut self) -> anyhow::Result<Vec<f32>> {
+    fn start(&mut self) -> anyhow::Result<[Vec<f32>; 2]> {
         for i in 0..self.count() {
             self.begin(i);
             // Not all of them end at the same time.
             self.ages[i] = self.rng.random_range(0..Self::LONG);
         }
-        Ok(self.states.as_flattened().to_vec())
+        let seen = self.states.as_flattened().to_vec();
+        Ok([seen.clone(), seen])
     }
 
     fn step(&mut self, actions: &[f32], out: &mut Batch) -> anyhow::Result<()> {
@@ -90,6 +95,7 @@ impl Worlds for Push {
             }
         }
         out.seen = self.states.as_flattened().to_vec();
+        out.known.clone_from(&out.seen);
         Ok(())
     }
 }
