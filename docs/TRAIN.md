@@ -81,24 +81,22 @@ shoves them.
 
 ## The second lesson: a G1
 
-[`g1.txt`](../examples/train/policies/g1.txt) has the same 1024 robots and the same small network, and got 29 million steps in about 1.6 hours on the same two cores. 100 others for each line:
+The same 1024 robots and the same small network on the same two cores, from nothing: 12 million steps in 40 minutes (`-- g1 --engine cores --count 1024 --rounds 500 --hidden 128,64,32 --curious 0.01 --seed 2`). After 5 million steps, most of them stay up while they walk. [`g1.txt`](../examples/train/policies/g1.txt) is what they learned. 100 others for each line:
 
 | Told: ahead, left, turning (m/s, rad/s) | They do | Fell |
 |---|---|---|
-| 0, 0, 0 | 0.00, 0.02, -0.02 | 4 of 100 |
-| 0.5, 0, 0 | 0.55, 0.01, 0.05 | 0 of 100 |
-| 1, 0, 0 | 0.97, 0.05, 0.02 | 0 of 100 |
-| -0.5, 0, 0 | -0.44, 0.05, 0.03 | 0 of 100 |
-| 0, 0.3, 0 | -0.03, 0.24, 0.05 | 0 of 100 |
-| 0, 0, 0.8 | -0.05, 0.06, **0.29** | 0 of 100 |
-| 0.8, 0, 0.8 | 0.84, 0.00, **0.18** | 0 of 100 |
-| 0.5, -0.3, -0.5 | 0.58, -0.22, **-0.17** | 0 of 100 |
+| 0, 0, 0 | -0.02, 0.02, -0.04 | 1 of 100 |
+| 0.5, 0, 0 | 0.46, -0.04, -0.02 | 0 of 100 |
+| 1, 0, 0 | 1.01, 0.01, -0.02 | 0 of 100 |
+| -0.5, 0, 0 | -0.49, 0.06, 0.06 | 0 of 100 |
+| 0, 0.3, 0 | -0.03, 0.30, -0.02 | 0 of 100 |
+| 0, 0, 0.8 | -0.01, -0.01, **0.48** | 0 of 100 |
+| 0.8, 0, 0.8 | 0.76, -0.10, **0.32** | 0 of 100 |
+| 0.5, -0.3, -0.5 | 0.50, -0.24, **-0.31** | 0 of 100 |
 
-It walks as fast as it is told, but turns much too slowly. Its trunk also turns left and right with each step, by 0.6 rad/s, maybe because its arms do not swing. It was still getting better when we stopped.
+It walks as fast as it is told, but turns too slowly. Its trunk also turns left and right with each step, by 0.4 rad/s, maybe because its arms do not swing. Both were still getting better when it stopped.
 
-**What did not work:** without the march, they stood there after 5 million steps, and still did after 13 million. Standing is safe, and whoever lifts a foot falls at first. Rewards for lifting a foot, and then for bending a leg, did not change that in the 2 to 11 million steps that they had. With the march, they took steps after 2.5 million more.
-
-**How it was made:** first 11 million steps without the march, until they stood well, and from there 18 million with it (`--from`).
+**What did not work:** without the march, they stood there after 5 million steps, and still did after 13 million. Standing is safe, and whoever lifts a foot falls at first. Rewards for lifting a foot, and then for bending a leg, did not change that in the 11 and 2 million steps that they had. Learning to stand first, and only then to march, works, but takes longer: after 29 million steps, those still turned more slowly than these, and 4 of 800 fell.
 
 To see it with its real shape, take its files from [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie): `python py/train_show.py g1 walk.csv --look mujoco_menagerie/unitree_g1/scene.xml`. The joints of both files are in the same places.
 
