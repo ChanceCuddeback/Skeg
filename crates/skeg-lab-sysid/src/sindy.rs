@@ -59,26 +59,30 @@ pub fn monomial_exponents(n: usize, order: usize) -> Vec<Vec<usize>> {
 pub fn term_names(vars: &[&str], order: usize) -> Vec<String> {
     monomial_exponents(vars.len(), order)
         .iter()
-        .map(|e| {
-            let parts: Vec<String> = e
-                .iter()
-                .zip(vars)
-                .filter(|&(&p, _)| p > 0)
-                .map(|(&p, v)| {
-                    if p == 1 {
-                        (*v).to_string()
-                    } else {
-                        format!("{v}^{p}")
-                    }
-                })
-                .collect();
-            if parts.is_empty() {
-                "1".into()
+        .map(|e| term_name(e, vars))
+        .collect()
+}
+
+/// The name of the monomial with these powers. A variable without a name is a `?`.
+fn term_name(exponents: &[usize], vars: &[&str]) -> String {
+    let parts: Vec<String> = exponents
+        .iter()
+        .enumerate()
+        .filter(|&(_, &p)| p > 0)
+        .map(|(i, &p)| {
+            let v = vars.get(i).copied().unwrap_or("?");
+            if p == 1 {
+                v.to_string()
             } else {
-                parts.join(" ")
+                format!("{v}^{p}")
             }
         })
-        .collect()
+        .collect();
+    if parts.is_empty() {
+        "1".into()
+    } else {
+        parts.join(" ")
+    }
 }
 
 /// Polynomial library `Θ(X)` (`m × p`) for snapshots `x` (`n × m`), with every
@@ -265,7 +269,7 @@ impl Sindy {
     /// `x' = -10.000 x + 10.000 y`. `vars` are the names of the states, and then those of
     /// the inputs.
     pub fn equations(&self, vars: &[&str]) -> Vec<String> {
-        let names = term_names(vars, self.order);
+        let names: Vec<String> = self.exponents.iter().map(|e| term_name(e, vars)).collect();
         (0..self.xi.ncols())
             .map(|j| {
                 let terms: Vec<String> = (0..self.xi.nrows())
@@ -365,6 +369,16 @@ mod tests {
         for i in 0..3 {
             assert!((got[i] - buf[i]).abs() < 1e-9, "{got:?} vs {buf:?}");
         }
+    }
+
+    #[test]
+    fn names_stay_with_their_terms_if_there_are_too_many_or_too_few() {
+        // x' = 2 y^2 and y' = 0 in the library 1, x, y, x^2, x y, y^2.
+        let mut xi = Mat::zeros(6, 2);
+        xi[(5, 0)] = 2.0;
+        let model = Sindy::from_coefficients(xi, 2);
+        assert_eq!(model.equations(&["x", "y", "u"])[0], "x' = 2.000 y^2");
+        assert_eq!(model.equations(&["x"])[0], "x' = 2.000 ?^2");
     }
 
     #[test]
