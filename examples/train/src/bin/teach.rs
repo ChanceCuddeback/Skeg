@@ -73,6 +73,7 @@ fn main() -> anyhow::Result<()> {
     let mut ppo = Ppo::new(settings, &worlds, &device());
     if let Some(from) = from {
         ppo = ppo.load(from)?;
+        worlds.spread();
     }
     println!(
         "{:>6} {:>9} {:>7} {:>7} {:>7} {:>6} {:>8} {:>9} {:>7} {:>6}",

@@ -50,6 +50,8 @@ const BENDS: [(usize, f32); 3] = [(0, -0.3), (3, 0.6), (4, -0.3)];
 
 /// What a G1 moves of its arms: each shoulder ahead and to the side, and each elbow.
 const ARMS: [usize; 6] = [15, 16, 18, 22, 23, 25];
+/// Its arms swing by themselves, each against the leg on its side: its two shoulders, and how far they swing for each m/s that it should go ahead, in rad. It learns to do more or less of that.
+const SWINGS: ([usize; 2], f32) = ([15, 22], 0.3);
 
 impl Manner {
     /// What fits to this robot.
@@ -88,6 +90,8 @@ struct Pupil {
     began: f32,
     /// On which part of the ground it began. The second number is its grade.
     part: [usize; 2],
+    /// How fast it turned to the left lately, on average over about a step, in rad/s. The trunk of somebody with two legs turns left and right with each step, and that is not where they go.
+    turns: f32,
     /// How well it went where it was told so far: the sum of a number from 0 to 1 for each step.
     went: f32,
 }
@@ -138,6 +142,7 @@ impl Walk {
             began: 0.0,
             part: [0; 2],
             went: 0.0,
+            turns: 0.0,
         };
         let mut rng = StdRng::seed_from_u64(seed);
         let mut pupils = vec![pupil; count];
@@ -169,6 +174,15 @@ impl Walk {
     /// From now on, all robots should walk like that, and nobody shoves them. For an exam.
     pub fn tell(&mut self, told: Told) {
         self.always = Some(told);
+    }
+
+    /// From now on, they begin on all grades of the ground, and not only on easy ones. For robots that can walk already.
+    pub fn spread(&mut self) {
+        if let Some(ground) = &self.ground {
+            for pupil in &mut self.pupils {
+                pupil.part[1] = self.rng.random_range(0..ground.parts()[1]);
+            }
+        }
     }
 
     /// On which grade of the ground they are on average. 0 is the easiest.
@@ -285,6 +299,7 @@ impl Walk {
                 .unwrap_or_else(|| Self::wish(&self.manner, &mut self.rng));
             pupil.age = 0;
             pupil.went = 0.0;
+            pupil.turns = 0.0;
             pupil.began = self.rng.random();
             pupil.airs.fill(0.0);
             pupil.turned.fill(0.0);
@@ -412,7 +427,10 @@ impl Walk {
         let touches = self.touches(i);
         // What everybody should do: go where it is told, and that calmly.
         let follows = (-wrong / 0.25).exp();
-        let turning = (-square(going[2] - told[2]) / 0.25).exp();
+        let lately = self.manner.beat.map_or(going[2], |beat| {
+            pupil.turns + (going[2] - pupil.turns) * step / (0.5 * beat)
+        });
+        let turning = (-square(lately - told[2]) / 0.25).exp();
         let rocks = square(speed[3]) + square(speed[4]);
         let leans = square(down[0]) + square(down[1]);
         let good = if let Some(beats) = self.beats(i) {
@@ -450,7 +468,8 @@ impl Walk {
             // Nobody says that its arms should swing. They should only not be anywhere.
             let arms = ARMS.into_iter().map(|k| joints[k] - machine.stands[7 + k]);
             let arms = squares(&mut arms.into_iter());
-            1.0 * follows + 0.5 * turning + 0.15 + steps
+            1.0 * follows + 0.8 * turning + 0.15 + steps
+                - 0.3 * square(going[2] - lately)
                 - 2.0 * square(speed[2])
                 - 0.05 * rocks
                 - 1.0 * leans
@@ -487,6 +506,7 @@ impl Walk {
         let pupil = &mut self.pupils[i];
         pupil.turned = turns;
         pupil.went += follows;
+        pupil.turns = lately;
         for (air, touches) in pupil.airs.iter_mut().zip(touches) {
             *air = if touches { 0.0 } else { *air + step };
         }
@@ -583,6 +603,9 @@ impl Worlds for Walk {
                     for (k, bends) in Self::bends(leg, beat) {
                         goals[k] += bends;
                     }
+                    // That foot comes down at the start of its beat, ahead of it, and the arm is behind it then.
+                    let swings = (core::f32::consts::TAU * beat).cos();
+                    goals[SWINGS.0[leg]] += SWINGS.1 * self.pupils[i].told[0] * swings;
                 }
             }
             for (k, action) in self.manner.moves.iter().zip(actions) {

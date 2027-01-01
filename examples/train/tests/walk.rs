@@ -203,6 +203,13 @@ fn the_teacher_knows_the_ground_as_it_is() {
     let (mut off, mut rough) = (Vec::new(), 0);
     for time in 0..25 {
         worlds.step(&nothing, &mut out).unwrap();
+        // The last 18 numbers that the teacher knows are heights, and the eighth of them is right below the robot.
+        let all = out.known.chunks(worlds.knows());
+        for (known, place) in all.zip(worlds.moved().places.chunks(36)) {
+            let below = ground.at([place[0], place[1]]) - place[2] + worlds.machine().stands[2];
+            let looks = &known[worlds.knows() - 18..];
+            assert!((looks[7] - below).abs() < 1e-5, "{looks:?} {below}");
+        }
         for all in worlds.moved().feet.chunks(20) {
             for (push, sole) in [(&all[..4], &all[8..14]), (&all[4..8], &all[14..])] {
                 // All four corners touch.
@@ -247,4 +254,31 @@ fn both_engines_have_the_same_rough_ground() {
     for (a, b) in highs(&cores).iter().zip(highs(&warp)) {
         assert!((a - b).abs() < 5e-3, "{a} {b}");
     }
+}
+
+#[test]
+#[ignore = "needs Python with mujoco"]
+fn its_arms_swing_against_its_legs() {
+    const COUNT: usize = 64;
+    let mut worlds = Walk::new("g1", COUNT, &Engine::Cores, None, 2).unwrap();
+    worlds.tell([1.0, 0.0, 0.0]);
+    worlds.start().unwrap();
+    let (sees, mut out) = (worlds.sees(), Batch::default());
+    let nothing = vec![0.0; COUNT * worlds.does()];
+    let mut swings = [Vec::new(), Vec::new()];
+    for time in 0..30 {
+        worlds.step(&nothing, &mut out).unwrap();
+        for (seen, place) in out.seen.chunks(sees).zip(worlds.moved().places.chunks(36)) {
+            let beat = seen[sees - 2].atan2(seen[sees - 1]) / core::f32::consts::TAU;
+            // When the left foot comes down ahead, the left arm is behind and the right one ahead. Half a beat later, it is the other way round. Arms need a moment to get there.
+            for (k, comes) in [0.05, 0.55].into_iter().enumerate() {
+                if time > 10 && (beat.rem_euclid(1.0) - comes).abs() < 0.05 {
+                    // Shoulders turn to the back.
+                    swings[k].push(place[7 + 15] - place[7 + 22]);
+                }
+            }
+        }
+    }
+    let [left, right] = swings.map(|all| all.iter().sum::<f32>() / all.len() as f32);
+    assert!(left > 0.2 && right < -0.2, "{left} {right}");
 }
