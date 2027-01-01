@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use anyhow::{Context as _, bail};
 use skeg_train::{Batch, Engine, Policy, Told, Walk, Worlds};
 
-/// What they are told: ahead and to the left in m/s, and turning to the left in rad/s.
+/// What they are told: ahead and to the left in m/s, and turning to the left in rad/s. If a robot did not learn to be that fast, as fast as it can.
 const TOLD: [Told; 8] = [
     [0.0, 0.0, 0.0],
     [0.5, 0.0, 0.0],
@@ -54,6 +54,7 @@ fn main() -> anyhow::Result<()> {
     let mut lines = String::new();
     println!("told: ahead, left, turning    does                     off by (RMS)         fell");
     for told in TOLD {
+        let told = worlds.can(told);
         worlds.tell(told);
         let [mut seen, _] = worlds.start()?;
         let mut out = Batch::default();

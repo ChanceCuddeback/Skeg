@@ -3,7 +3,7 @@
 //! ```text
 //! cargo test --release -p skeg-train --test walk -- --ignored
 //! ```
-use skeg_train::{Batch, Engine, Moved, Mujoco, Walk, Worlds};
+use skeg_train::{Batch, Engine, Machine, Moved, Mujoco, Walk, Worlds};
 
 /// Many of them, each in another world, move their legs for a second.
 fn moves(engine: &Engine) -> Vec<Moved> {
@@ -99,4 +99,55 @@ fn who_falls_starts_again() {
         );
     }
     assert!(fell >= 32, "{fell}");
+}
+
+#[test]
+#[ignore = "needs Python with mujoco"]
+fn a_robot_with_two_legs_has_a_clock_and_feels_its_soles() {
+    const COUNT: usize = 8;
+    let mut worlds = Walk::new("g1", COUNT, &Engine::Cores, 1).unwrap();
+    // It moves its legs, and not its waist and arms.
+    assert_eq!((worlds.does(), worlds.machine().motors), (12, 29));
+    worlds.tell([0.0; 3]);
+    let [mut seen, _] = worlds.start().unwrap();
+    let (sees, mut out) = (worlds.sees(), Batch::default());
+    let still = vec![0.0; COUNT * 12];
+    let mut pushes = 0.0;
+    for _ in 0..20 {
+        worlds.step(&still, &mut out).unwrap();
+        pushes += worlds
+            .moved()
+            .feet
+            .iter()
+            .enumerate()
+            .filter(|(k, _)| k % 20 < 8)
+            .map(|(_, push)| push)
+            .sum::<f32>();
+        for (now, before) in out.seen.chunks(sees).zip(seen.chunks(sees)) {
+            let [now, before] = [now, before].map(|seen| seen[sees - 1].atan2(seen[sees - 2]));
+            // 0.02 s of a beat of 0.8 s.
+            let on = (before - now).rem_euclid(core::f32::consts::TAU);
+            assert!((on - core::f32::consts::TAU / 40.0).abs() < 1e-3, "{on}");
+        }
+        seen.clone_from(&out.seen);
+    }
+    assert!(out.ended.iter().all(|ended| !ended));
+    let Machine { feet, feels, .. } = *worlds.machine();
+    assert_eq!((feet, feels), (8, 8 + 2 * 6));
+    // It stands on both feet, with its weight of 35.8 kg on them, and up to 10 % more or less.
+    let push = pushes / (20 * COUNT) as f32;
+    assert!((280.0..420.0).contains(&push), "{push}");
+    let moved = worlds.moved();
+    let places = moved.places.chunks(worlds.machine().places);
+    for (all, place) in moved.feet.chunks(feels).zip(places) {
+        let [left, right] = [&all[8..14], &all[14..]];
+        // The left one is on its left, wherever it looks. Both are on the ground, and do not slip away.
+        let turned = 2.0 * place[6].atan2(place[3]);
+        let apart = (left[1] - right[1]) * turned.cos() - (left[0] - right[0]) * turned.sin();
+        assert!((0.2..0.3).contains(&apart), "{apart}");
+        for sole in [left, right] {
+            assert!(sole[2].abs() < 0.02, "{sole:?}");
+            assert!(sole[3..].iter().all(|v| v.abs() < 0.5), "{sole:?}");
+        }
+    }
 }

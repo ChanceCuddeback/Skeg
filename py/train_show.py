@@ -2,10 +2,11 @@
 
     python py/train_show.py go2 walk.csv             # in a window
     python py/train_show.py go2 walk.csv walk.mp4    # as a film. Needs imageio and imageio-ffmpeg
+    python py/train_show.py g1 walk.csv --look mujoco_menagerie/unitree_g1/scene.xml
 
-The robot only has balls as feet in its file, so its legs are drawn as lines between its joints.
+The robot only has balls as feet in its file, so its limbs are drawn as lines between its joints. `--look` takes another file of the same robot that has its real shape, with the same joints in the same order.
 """
-import sys
+import argparse
 import time
 from pathlib import Path
 
@@ -31,7 +32,7 @@ def model(robot):
 
     base = spec.body("base")
     places = np.array([child.pos for child in base.bodies])
-    base.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[np.abs(places[:, 0]).max(), np.abs(places[:, 1]).max(), 0.05], **look)
+    base.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[*np.maximum(np.abs(places[:, :2]).max(axis=0), 0.05), 0.05], **look)
     draw(base)
     spec.add_texture(name="tiles", type=mujoco.mjtTexture.mjTEXTURE_2D, builtin=mujoco.mjtBuiltin.mjBUILTIN_CHECKER, rgb1=[0.27, 0.28, 0.3], rgb2=[0.22, 0.23, 0.25], width=512, height=512)
     spec.add_material(name="tiles", texrepeat=[2, 2], texuniform=True).textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = "tiles"
@@ -41,18 +42,32 @@ def model(robot):
 
 
 def main():
-    robot, rows = model(sys.argv[1]), np.loadtxt(sys.argv[2], delimiter=",")
+    words = argparse.ArgumentParser()
+    words.add_argument("robot")
+    words.add_argument("run")
+    words.add_argument("film", nargs="?")
+    words.add_argument("--look")
+    words = words.parse_args()
+    robot, rows = model(words.robot), np.loadtxt(words.run, delimiter=",")
+    if words.look:
+        other = mujoco.MjModel.from_xml_path(words.look)
+        if other.nq != robot.nq:
+            raise SystemExit(f"{words.look} has {other.nq} places, and {words.robot} has {robot.nq}")
+        other.vis.global_.offwidth, other.vis.global_.offheight = 960, 720
+        robot = other
+    # From so far away one sees all of it. Its back is its first body.
+    far, back = (3.0 if rows[0, 2] > 0.5 else 1.8), 1
     data = mujoco.MjData(robot)
 
     def put(row):
         data.qpos[:] = row[: robot.nq]
         mujoco.mj_forward(robot, data)
 
-    if len(sys.argv) < 4:
+    if not words.film:
         from mujoco import viewer
 
         with viewer.launch_passive(robot, data) as window:
-            window.cam.type, window.cam.trackbodyid, window.cam.distance = mujoco.mjtCamera.mjCAMERA_TRACKING, robot.body("base").id, 2.0
+            window.cam.type, window.cam.trackbodyid, window.cam.distance = mujoco.mjtCamera.mjCAMERA_TRACKING, back, far
             for row in rows:
                 if not window.is_running():
                     return
@@ -66,8 +81,8 @@ def main():
     font = ImageFont.load_default(28)
 
     eye = mujoco.MjvCamera()
-    eye.type, eye.trackbodyid, eye.distance, eye.azimuth, eye.elevation = mujoco.mjtCamera.mjCAMERA_TRACKING, robot.body("base").id, 1.8, 130, -18
-    with mujoco.Renderer(robot, 720, 960) as pen, imageio.get_writer(sys.argv[3], fps=25) as film:
+    eye.type, eye.trackbodyid, eye.distance, eye.azimuth, eye.elevation = mujoco.mjtCamera.mjCAMERA_TRACKING, back, far, 130, -12 if far > 2 else -18
+    with mujoco.Renderer(robot, 720, 960) as pen, imageio.get_writer(words.film, fps=25) as film:
         for row in rows[::2]:
             put(row)
             pen.update_scene(data, eye)

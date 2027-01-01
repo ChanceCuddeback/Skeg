@@ -40,6 +40,9 @@ const STANDS: f32 = 0.55;
 /// How high the middle of a foot should be while it swings, in m.
 const LIFTS: f32 = 0.08;
 
+/// A leg with six joints lifts its foot like that (a reference motion): hip, knee and ankle, and how far each bends, in rad. To find that by chance takes them very long.
+const BENDS: [(usize, f32); 3] = [(0, -0.3), (3, 0.6), (4, -0.3)];
+
 impl Manner {
     /// What fits to this robot.
     fn of(machine: &Machine) -> Self {
@@ -121,6 +124,13 @@ impl Walk {
             rng: StdRng::seed_from_u64(seed),
             always: None,
         })
+    }
+
+    /// The same, or as fast as these robots learn to be if that is less.
+    #[must_use]
+    pub fn can(&self, told: Told) -> Told {
+        let wishes = &self.manner.wishes;
+        core::array::from_fn(|j| told[j].clamp(wishes[j].start, wishes[j].end))
     }
 
     /// From now on, all robots should walk like that, and nobody shoves them. For an exam.
@@ -207,6 +217,18 @@ impl Walk {
         self.robots.put(which, &places, &speeds)
     }
 
+    /// How far the joints of a leg bend at this time of its beat, see [`BENDS`]: all the way in the middle of its swing, and not at all while it stands.
+    fn bends(leg: usize, beat: f32) -> [(usize, f32); 3] {
+        let swings = (beat - STANDS).max(0.0) / (1.0 - STANDS);
+        let part = (core::f32::consts::PI * swings).sin();
+        BENDS.map(|(k, most)| (6 * leg + k, part * most))
+    }
+
+    /// Whether it is told to go anywhere.
+    fn walks(&self, i: usize) -> bool {
+        self.pupils[i].told.iter().any(|x| x.abs() > 0.1)
+    }
+
     /// Which feet touch the ground.
     fn touches(&self, i: usize) -> Vec<bool> {
         let Machine { feet, feels, .. } = *self.robots.machine();
@@ -274,7 +296,7 @@ impl Walk {
         let pupil = &self.pupils[i];
         let told = pupil.told;
         let wrong = square(going[0] - told[0]) + square(going[1] - told[1]);
-        let walks = told.iter().any(|x| x.abs() > 0.1);
+        let walks = self.walks(i);
 
         // Only of the joints that it learns to move. The others follow the rest of it.
         let (joints, turns) = (&place[7..][..moves], &speed[6..]);
@@ -297,15 +319,28 @@ impl Walk {
             let soles = &self.moved.feet[i * machine.feels + machine.feet..];
             let (soles, _) = soles.as_chunks::<6>();
             let mut steps = 0.0;
-            for ((sole, touches), beat) in soles.iter().zip(&touches).zip(beats) {
-                // Who should stand still keeps both feet down.
-                let should = beat < STANDS || !walks;
-                steps += if *touches == should { 0.18 } else { 0.0 };
+            let pushes: Vec<f32> = self.moved.feet[i * machine.feels..][..machine.feet]
+                .chunks(self.manner.points)
+                .map(|points| points.iter().sum())
+                .collect();
+            let all = pushes.iter().sum::<f32>().max(TOUCHES);
+            let feet = soles.iter().zip(&touches).zip(&pushes).zip(beats);
+            for (leg, (((sole, touches), push), beat)) in feet.enumerate() {
                 if *touches {
                     // It slips.
                     steps -= 0.2 * squares(&mut sole[3..].iter().copied());
+                }
+                // Who should stand still keeps both feet down.
+                if beat < STANDS || !walks {
+                    steps += if *touches { 0.2 } else { 0.0 };
                 } else {
-                    steps -= 20.0 * square(sole[2] - LIFTS);
+                    // Lifting a foot takes two things, and each little bit of them counts: first, no weight on it, and then, it goes up. With only the second, they stand there forever.
+                    steps += 0.2 * (1.0 - 2.0 * push / all).clamp(0.0, 1.0);
+                    steps += 0.3 * (sole[2] / LIFTS).clamp(0.0, 1.0);
+                    // And it bends about as it should.
+                    let off = Self::bends(leg, beat)
+                        .map(|(k, bends)| joints[k] - machine.stands[7 + k] - bends);
+                    steps += 0.6 * (-2.0 * squares(&mut off.into_iter()).sqrt()).exp();
                 }
             }
             // Hips that roll or turn make it walk with its legs apart.
@@ -418,7 +453,19 @@ impl Worlds for Walk {
         let (count, motors, v) = (self.count(), machine.motors, machine.speeds);
         let moves = self.manner.moves;
         let mut goals = machine.stands[7..].repeat(count);
-        for (goals, actions) in goals.chunks_mut(motors).zip(actions.chunks(moves)) {
+        for (i, (goals, actions)) in goals
+            .chunks_mut(motors)
+            .zip(actions.chunks(moves))
+            .enumerate()
+        {
+            if let Some(beats) = self.beats(i).filter(|_| self.walks(i)) {
+                // It marches on the spot by itself. It learns what it takes not to fall then, and to get anywhere.
+                for (leg, beat) in beats.into_iter().enumerate() {
+                    for (k, bends) in Self::bends(leg, beat) {
+                        goals[k] += bends;
+                    }
+                }
+            }
             for (goal, action) in goals.iter_mut().zip(actions) {
                 *goal += FAR * action.clamp(-10.0, 10.0);
             }

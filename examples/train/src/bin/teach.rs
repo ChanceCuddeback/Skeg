@@ -24,7 +24,11 @@ fn main() -> anyhow::Result<()> {
     let (mut count, mut rounds, mut seed) = (4096, 1500, 1);
     let (mut engine, mut card) = ("warp".to_owned(), "cuda:0".to_owned());
     let (mut to, mut from) = (format!("output/{robot}"), None);
-    let mut hidden = Settings::default().hidden;
+    let Settings {
+        mut hidden,
+        mut curious,
+        ..
+    } = Settings::default();
     while let Some(word) = words.next() {
         let value = words
             .next()
@@ -37,6 +41,7 @@ fn main() -> anyhow::Result<()> {
                 hidden = sizes?;
             }
             "--seed" => seed = value.parse()?,
+            "--curious" => curious = value.parse()?,
             "--engine" => engine = value,
             "--device" => card = value,
             "--to" => to = value,
@@ -53,6 +58,7 @@ fn main() -> anyhow::Result<()> {
     let settings = Settings {
         seed,
         hidden,
+        curious,
         ..Settings::default()
     };
     let steps = settings.steps;
