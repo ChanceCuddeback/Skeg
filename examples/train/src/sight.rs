@@ -221,8 +221,7 @@ impl Sight {
     }
 
     /// The same places in the room, if the robot is there.
-    #[cfg(test)]
-    fn asks(at: &At) -> impl Iterator<Item = Vector2<f32>> {
+    pub(crate) fn asks(at: &At) -> impl Iterator<Item = Vector2<f32>> {
         let (place, ahead) = (at.place, (at.turn * Vector3::x()).xy().normalize());
         ASKS.0.into_iter().flat_map(move |x| {
             ASKS.1

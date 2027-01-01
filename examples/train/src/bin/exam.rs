@@ -69,6 +69,7 @@ fn main() -> anyhow::Result<()> {
         "eyes are none, lidar or shut"
     );
     let (mut lines, mut names, mut maps) = (String::new(), Vec::new(), Vec::new());
+    let mut sights = String::new();
     let mut exam = |name: &str, ground: Option<Ground>, told: &[Told]| -> anyhow::Result<()> {
         if let Some(ground) = &ground {
             names.push(name.to_owned());
@@ -89,12 +90,14 @@ fn main() -> anyhow::Result<()> {
                 fell,
                 edges,
                 way,
+                saw,
             } = walk(&mut worlds, &policy, told)?;
             let [[a, b, c], [x, y, z], [d, e, f]] = [told, does, off];
             println!(
                 "{name:<12} {a:>6.2} {b:>6.2} {c:>6.2}   {x:>6.2} {y:>6.2} {z:>6.2}   {d:>6.2} {e:>6.2} {f:>6.2}   {fell:>4} of {count}   {edges:>3.0} %"
             );
             lines += &way;
+            sights += &saw;
         }
         Ok(())
     };
@@ -117,6 +120,13 @@ fn main() -> anyhow::Result<()> {
     }
     if let Some(to) = to {
         std::fs::write(&to, lines)?;
+        // What it saw.
+        let seen = format!("{to}.seen");
+        if sights.is_empty() {
+            let _ = std::fs::remove_file(seen);
+        } else {
+            std::fs::write(seen, sights)?;
+        }
         // And the ground below it, for those who want to see that.
         let grounds = format!("{to}.grounds");
         if names.is_empty() {
@@ -141,6 +151,8 @@ struct Found {
     edges: f32,
     /// Where the first one was, one line for each step.
     way: String,
+    /// What it saw of the ground, as x, y and z of each point.
+    saw: String,
 }
 
 /// All of them walk for a while as somebody tells them.
@@ -148,6 +160,7 @@ fn walk(worlds: &mut Walk, policy: &Policy, told: Told) -> anyhow::Result<Found>
     worlds.tell(told);
     let [mut seen, _] = worlds.start()?;
     let (mut out, mut way) = (Batch::default(), String::new());
+    let mut saw = String::new();
     let step = worlds.machine().step;
     let (steps, begins) = ((LONG / step) as usize, (BEGINS / step) as usize);
     let (mut sums, mut squares, mut counts) = ([0.0_f64; 3], [0.0_f64; 3], 0.0);
@@ -177,6 +190,11 @@ fn walk(worlds: &mut Walk, policy: &Policy, told: Told) -> anyhow::Result<Found>
             write!(way, "{place:.4},")?;
         }
         writeln!(way, "{},{},{}", told[0], told[1], told[2])?;
+        let points = worlds.sights(0);
+        if !points.is_empty() {
+            let points: Vec<_> = points.iter().flatten().map(|x| format!("{x:.3}")).collect();
+            writeln!(saw, "{}", points.join(","))?;
+        }
     }
     Ok(Found {
         does: sums.map(|sum| (sum / counts) as f32),
@@ -184,5 +202,6 @@ fn walk(worlds: &mut Walk, policy: &Policy, told: Told) -> anyhow::Result<Found>
         fell: fell.iter().filter(|fell| **fell).count(),
         edges: 100.0 * stands[1] as f32 / stands[0].max(1) as f32,
         way,
+        saw,
     })
 }

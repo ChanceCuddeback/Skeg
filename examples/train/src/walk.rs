@@ -308,7 +308,21 @@ impl Walk {
         })
     }
 
-    /// How many flat feet of a robot stand now, and how many of them on an edge: the ground below them is more than 3 cm higher in one corner than in another.
+    /// What a robot sees of the ground around it, as points in the room, in m. Nothing without a lidar. To show it to somebody.
+    #[must_use]
+    pub fn sights(&self, i: usize) -> Vec<[f32; 3]> {
+        let Some(sight) = self.sights.get(i) else {
+            return Vec::new();
+        };
+        let (at, usual, mut seen) = (self.place(i), self.machine().stands[2], Vec::new());
+        sight.sees(usual, &mut seen);
+        let points = Sight::asks(&at).zip(seen);
+        points
+            .map(|(place, high)| [place.x, place.y, high + at.place.z - usual])
+            .collect()
+    }
+
+    /// How many flat feet of a robot stand now, and how many of them on an edge: the ground below them is more than 3 cm higher in one corner than in another. On hills of 15°, that is nearly always so.
     #[must_use]
     pub fn edges(&self, i: usize) -> [usize; 2] {
         let Machine { feet, feels, .. } = *self.robots.machine();

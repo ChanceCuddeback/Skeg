@@ -58,7 +58,7 @@ If Python is not called `python`, say so first: `$env:SKEG_PYTHON = "C:\path\to\
 - its arms swing by themselves, each against the leg on its side. It learns to do more or less of that, with its shoulders and elbows. Waist and wrists stay where they are;
 - how fast it turns counts on average over a step, because its trunk turns left and right with each of them. And that costs something, too.
 
-**Rough ground** ([`Ground`](../examples/train/src/ground.rs)): with `--ground rough`, they learn on a course of bumps (up to 6 cm above or below the middle), hills and hollows (up to 15° steep), and square stones (as high as the bumps, but with edges). There are ten grades of each. Who walks well to the end goes on to a harder one, and who falls, to an easier one. **The robots do not see the ground.** They have to feel it. Only the teacher knows how high it is around them.
+**Rough ground** ([`Ground`](../examples/train/src/ground.rs)): with `--ground rough`, they learn on a course of bumps (up to 6 cm above or below the middle), hills and hollows (up to 15° steep), and square stones (as high as the bumps, but with edges). There are ten grades of each. Who walks well to the end goes on to a harder one, and who falls, to an easier one. Without a lidar, **the robots do not see the ground.** They have to feel it. Only the teacher knows how high it is around them. `--hard 1.5` makes the hardest grades half as hard again.
 
 **To teach something else,** write another `Worlds`: what a robot sees, what is good, and when it ends. `Walk` is one of about 300 lines. Another robot with legs needs a file in `examples/train/robots`, and `py/train_robots.py` writes those.
 
@@ -127,6 +127,53 @@ With 1024 robots and a small network on two cores (`--engine cores --count 1024 
 - **Arms matter for turning.** Without a reason to swing them, it swung one. Its trunk turned left and right by 0.8 rad/s at 1 m/s, so that nobody could see whether it turned: 0.12 when told 0.8. Arms that swing the wrong way made that twice as bad. With the three changes above, it is 0.3, and it turns with 0.70.
 - **An older G1 that only learned to move its legs, on level ground,** turned with 0.48, and its trunk by 0.4 rad/s. It walked at 1.01 m/s when told 1, a bit faster than this one.
 
+## The third lesson: with its own lidar
+
+A real G1 has a lidar in its head (a Livox MID-360). With `--eyes lidar`, it learns to use that:
+
+```powershell
+cargo run --release -p skeg-train --features vulkan --bin teach -- g1 --ground rough --hard 1.5 --eyes lidar --curious 0.003 --from output/g1 --to output/g1_lidar
+cargo run --release -p skeg-train --bin exam -- g1 output/g1_lidar/policy.txt --ground rough --eyes lidar --to walk.csv
+```
+
+It goes on from a G1 that walks without one. At first, what it sees changes nothing, so it forgets nothing.
+
+**What it sees is what a real one could know** ([`sight.rs`](../examples/train/src/sight.rs)):
+
+- The lidar hangs where it does on the real robot, upside down, so **it does not see the ground closer than 1 m.** Its shoulders are in the way at the sides. The robot has to remember what it saw.
+- For that, it has [`HeightMap`](../crates/skeg-body/src/map.rs), the same map as our other robots. It fills that with 600 rays ten times per second, less than a tenth of the real ones. Each is off by 2 cm and 0.15°, and comes 0.1 s late.
+- It puts them where it *believes* to be, and it gets lost slowly: in 20 s, its height by about 10 cm. When a foot lands, it corrects that. Nobody tells it where it is. (A test moves what it believes by 5 m, and it still has to see the same.)
+- It lifts its feet higher, the more the ground goes up and down that it sees, up to 70 %. What it learned comes on top.
+
+**How we made it:** from the G1 above, 28 million more steps in four runs, in about two hours. What counts and how hard the ground is changed between them, so nobody ran the command above from start to end. [`g1_lidar.txt`](../examples/train/policies/g1_lidar.txt) is the result. On level ground, 0 of 800 fell, and it goes 0.93 m/s when told 1 and turns with 0.75 rad/s when told 0.8. To the left it is too slow: 0.17 m/s when told 0.3.
+
+Who fell on rough ground, of 300 for each kind (told 0.5 and 1 m/s ahead, and 0.3 m/s to the left):
+
+| | Without lidar | Without, always lifts high | With lidar | The same, eyes shut |
+|---|---|---|---|---|
+| Bumps of 6 cm | 1 | 6 | 2 | 4 |
+| Hill of 15° | 28 | 25 | 8 | 17 |
+| Hollow of 15° | 14 | 10 | 10 | 11 |
+| Stones of 6 cm | 72 | 14 | 7 | 68 |
+| **All of these** | **115** | **55** | **27** | **100** |
+| Bumps of 9 cm | 29 | 21 | 14 | 25 |
+| Hill of 22° | 157 | 118 | 141 | 159 |
+| Hollow of 22° | 129 | 49 | 58 | 128 |
+| Stones of 9 cm | 242 | 99 | 100 | 235 |
+| **All of these** | **557** | **287** | **313** | **547** |
+| Speed on stones of 6 cm, told 1 m/s | 0.85 | 0.70 | 0.85 | 0.83 |
+
+- **It needs its eyes:** if they are shut, it is as bad as without.
+- **But mostly for one thing: how high to lift its feet.** Somebody without eyes who always lifts them 70 % higher gets half of the way, and on the hardest ground all of it. It is slower for that, on level ground, too (0.82 m/s).
+- **It does not choose where to step.** 28 to 33 % of its feet stand on an edge of a stone of 6 cm, as with shut eyes. Edges cost it something, but 6 million steps with harder ground did not change that. Maybe it takes many more, and that is for a graphics card. Nobody knows yet.
+
+**What we learned on the way:**
+
+- **To see is not enough.** In the first 5 million steps, it fell as often with open eyes as with shut ones. Nothing rewarded it for looking: falls are rare, and the edge was a second ago. It began to use its eyes when feet that stand flat and clear the ground ahead counted at once.
+- **Our march was in its way.** It lifts the feet by a fixed amount, and we rewarded it for doing just that. An exam with higher feet halved the falls before it had learned anything.
+- **A perfect lidar would not help.** Without any noise and with five times as many rays, just as many fell.
+- **Too few rays hurt more than noise or getting lost:** with half as many, the map is twice as far off on slopes.
+
 To see it with its real shape, take its files from [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie): `python py/train_show.py g1 walk.csv --look mujoco_menagerie/unitree_g1/scene.xml`. The joints of both files are in the same places.
 
 ## How we know that it is right
@@ -136,7 +183,7 @@ To see it with its real shape, take its files from [MuJoCo Menagerie](https://gi
 - **Both engines against each other.** The same 16 robots in 16 different worlds: after one second, places differ by less than 0.01 mm.
 - **The policy in plain Rust against the network in Burn:** the same to 1e-5.
 - **Through Vulkan:** the same tests pass with the version for graphics cards, with a driver that does everything on the CPU (Mesa's lavapipe). There, it learns to push the mass for 0.4 % more than the best.
-- **Sixteen planted mistakes** are caught, in learning, walking, the ground and the simulation. Eight of them only by the tests that need Python.
+- **Twenty-two planted mistakes** are caught, in learning, walking, seeing, the ground and the simulation. Nine of them only by the tests that need Python.
 - **The ground of the teacher is that of MuJoCo:** where soles lie on rough ground, both agree to 1 cm. On bumps, 16 Go2 that kick around are at nearly the same height in both engines after half a second: 1 mm apart in the middle (median), and 15 mm for the worst. The engines do not do quite the same where a foot pushes the edge between two triangles of the map.
 
 **Two things went wrong on the way:**
