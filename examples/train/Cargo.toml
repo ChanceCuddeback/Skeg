@@ -1,0 +1,26 @@
+[package]
+name = "skeg-train"
+description = "Teaches robots with reinforcement learning, on a GPU if there is one"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+# Burn 0.22 needs Rust 1.95; the library crates keep the workspace MSRV.
+rust-version = "1.95"
+publish = false
+
+[features]
+# Any GPU with a recent driver. Nothing else to install.
+vulkan = ["burn/vulkan"]
+# GPUs of NVIDIA. CUDA 12 must be installed.
+cuda = ["burn/cuda"]
+
+[dependencies]
+anyhow.workspace = true
+burn.workspace = true
+rand.workspace = true
+rand_distr.workspace = true
+
+
+[lints]
+workspace = true
