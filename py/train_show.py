@@ -36,7 +36,7 @@ def model(robot):
     spec.add_texture(name="tiles", type=mujoco.mjtTexture.mjTEXTURE_2D, builtin=mujoco.mjtBuiltin.mjBUILTIN_CHECKER, rgb1=[0.27, 0.28, 0.3], rgb2=[0.22, 0.23, 0.25], width=512, height=512)
     spec.add_material(name="tiles", texrepeat=[2, 2], texuniform=True).textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = "tiles"
     spec.geom("floor").material = "tiles"
-    spec.worldbody.add_light(pos=[0, 0, 4], dir=[0.2, 0.3, -1], type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL)
+    spec.worldbody.add_light(pos=[0, 0, 4], dir=[0.2, 0.3, -1], type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL, castshadow=False)
     return spec.compile()
 
 
@@ -61,6 +61,9 @@ def main():
                 time.sleep(STEP)
         return
     import imageio
+    from PIL import Image, ImageDraw, ImageFont
+
+    font = ImageFont.load_default(28)
 
     eye = mujoco.MjvCamera()
     eye.type, eye.trackbodyid, eye.distance, eye.azimuth, eye.elevation = mujoco.mjtCamera.mjCAMERA_TRACKING, robot.body("base").id, 1.8, 130, -18
@@ -68,7 +71,10 @@ def main():
         for row in rows[::2]:
             put(row)
             pen.update_scene(data, eye)
-            film.append_data(pen.render())
+            picture = Image.fromarray(pen.render())
+            ahead, left, turning = row[robot.nq :]
+            ImageDraw.Draw(picture).text((24, 20), f"told: {ahead:+.1f} m/s ahead, {left:+.1f} m/s left, {turning:+.1f} rad/s turning", font=font, fill="white")
+            film.append_data(np.asarray(picture))
 
 
 if __name__ == "__main__":

@@ -29,7 +29,7 @@ If Python is not called `python`, say so first: `$env:SKEG_PYTHON = "C:\path\to\
 
 **If the card runs out of memory,** take fewer robots: `--count 2048`. **Without a card,** `--engine cores` runs MuJoCo on the CPU, and without `--features vulkan`, the network learns there, too.
 
-`--features cuda` instead of `vulkan` may be faster. It needs CUDA 12 from NVIDIA. **Nobody tried either of them on a card yet,** because this was made on a computer without one. We know that the version for Vulkan compiles, and not even that for CUDA.
+`--features cuda` instead of `vulkan` may be faster. It needs CUDA 12 from NVIDIA. **Nobody tried either of them on a card yet,** because this was made on a computer without one. The version for Vulkan passes its tests on a CPU. The one for CUDA did not even get compiled, as that needs a download that was blocked here.
 
 ## How it works
 
@@ -53,12 +53,34 @@ If Python is not called `python`, say so first: `$env:SKEG_PYTHON = "C:\path\to\
 
 **To teach something else,** write another `Worlds`: what a robot sees, what is good, and when it ends. `Walk` is one of about 300 lines. Another robot with legs needs a file in `examples/train/robots`, and `py/train_robots.py` writes those.
 
+## The first lesson
+
+On two cores of a CPU, 1024 robots learned for an hour: 30 million steps, with a small network (`--engine cores --count 1024 --rounds 1200 --hidden 128,64,32`). After 2 million steps they stand, after 7 million they walk back and turn, and after 13 million they walk ahead. Then the exam: 100 others for each line, for 10 s, and nobody
+shoves them.
+
+| Told: ahead, left, turning (m/s, rad/s) | They do | Fell |
+|---|---|---|
+| 0, 0, 0 | 0.00, 0.01, -0.02 | 0 of 100 |
+| 0.5, 0, 0 | 0.46, 0.02, -0.02 | 0 of 100 |
+| 1, 0, 0 | 0.97, 0.01, -0.01 | 0 of 100 |
+| -0.5, 0, 0 | -0.53, 0.01, 0.00 | 0 of 100 |
+| 0, 0.4, 0 | 0.01, 0.39, 0.02 | 0 of 100 |
+| 0, 0, 1 | -0.02, 0.01, 0.96 | 0 of 100 |
+| 0.8, 0, 0.8 | 0.80, 0.03, 0.76 | 0 of 100 |
+| 0.5, -0.3, -0.5 | 0.46, -0.28, -0.50 | 0 of 100 |
+
+[`go2.txt`](../examples/train/policies/go2.txt) is what they learned.
+
+**This exam is easy:** level ground, and the same kind of worlds as in the lessons. What is missing there, and real: motors that get weaker if they turn fast, sensors and motors that are some ms late, and slopes, stairs and rough ground. Only the feet touch the floor, too. Nobody tried this policy in our other simulations, which have most of that, or on a robot.
+
 ## How we know that it is right
 
-- **Against the best answer that there is.** For a mass on ice, the best way to push it is known exactly (the linear-quadratic regulator). After 200 rounds, what it learned costs 0.3 to 1.5 % more, with three different seeds. (`tests/push.rs`)
+- **Against the best answer that there is.** For a mass on ice, the best way to push it is known exactly (the linear-quadratic regulator). After 200 rounds, what it learned costs 1 to 2 % more, and after 600 about 1 %, with three different seeds. (`tests/push.rs`)
 - **Against the textbook:** how good each step was (generalized advantage estimation), and how much two ways to act differ (Kullback-Leibler divergence), with numbers worked out by hand.
 - **Both engines against each other.** The same 16 robots in 16 different worlds: after one second, places differ by less than 0.01 mm.
 - **The policy in plain Rust against the network in Burn:** the same to 1e-5.
+- **Through Vulkan:** the same tests pass with the version for graphics cards, with a driver that does everything on the CPU (Mesa's llvmpipe). There, it learns to push the mass for 0.4 % more than the best.
+- **Nine planted mistakes** are caught, in learning, walking and the simulation. Two of them only by the tests that need Python.
 
 **Two things went wrong on the way:**
 
