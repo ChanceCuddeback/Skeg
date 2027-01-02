@@ -349,3 +349,31 @@ fn a_heavy_robot_comes_down_on_all_fours() {
     let good = good / count / worlds.machine().step;
     assert!(good > 0.1, "{good}");
 }
+
+#[test]
+#[ignore = "needs Python with mujoco-warp"]
+fn motors_get_weaker_the_faster_they_turn() {
+    // In both engines, somebody asks all joints of an ANYmal in the air to turn as far as possible. Without the limits of its motors, its shins would be at 72 rad/s at once. With them, they only go beyond 8.5 rad/s because they are so light that one step of the simulation is enough for that.
+    for engine in [Engine::Cores, Engine::Warp("cpu".into())] {
+        let mut robots = Mujoco::new("anymal", 2, &engine, "{}", None, 1).unwrap();
+        let machine = robots.machine().clone();
+        assert_eq!(machine.fastest, [8.5; 12]);
+        let mut place = machine.stands.clone();
+        place[2] = 3.0;
+        let still = vec![0.0; 2 * machine.speeds];
+        robots.put(&[0, 1], &place.repeat(2), &still).unwrap();
+        let goals: Vec<f32> = (0..24)
+            .map(|i| machine.stands[7 + i % 12] + if i % 3 == 2 { 3.0 } else { 0.0 })
+            .collect();
+        let (mut moved, mut most) = (Moved::default(), 0.0_f32);
+        for _ in 0..10 {
+            robots.step(&goals, &mut moved).unwrap();
+            let knees = moved.speeds.chunks(18).flat_map(|row| &row[6..]);
+            most = knees
+                .skip(2)
+                .step_by(3)
+                .fold(most, |most, x| most.max(x.abs()));
+        }
+        assert!((8.5..18.0).contains(&most), "{engine:?}: {most}");
+    }
+}

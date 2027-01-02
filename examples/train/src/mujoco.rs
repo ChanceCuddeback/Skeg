@@ -39,7 +39,7 @@ pub struct Machine {
     pub damps: Vec<f32>,
     /// The most that it can do, in N m.
     pub strongest: Vec<f32>,
-    /// How fast each motor can turn its joint at most, in rad/s. The simulation does not know about that.
+    /// How fast each motor can turn its joint at most, in rad/s. At that speed, nothing is left of its torque. But something else can turn it even faster, such as the ground or its own weight.
     pub fastest: Vec<f32>,
     /// How long a step takes, in s.
     pub step: f32,

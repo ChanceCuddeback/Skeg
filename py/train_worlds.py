@@ -4,6 +4,8 @@
 
 With `--engine warp`, it runs on a graphics card of NVIDIA (or, slowly, on the CPU with `--device cpu`), and with `--engine mujoco`, on all cores of the CPU. Both do the same.
 
+The motors are as in `Motor` of `skeg-body`: they have less to give the faster they turn. MuJoCo does not know such motors. So before each step of the simulation, `weaker` moves the goal of each joint closer, so that nobody asks for more than there is.
+
 Nothing here knows what a robot should learn. It only moves them. What it says and hears, all numbers with the lowest byte first:
 
 - First, it says a line of JSON: how many numbers there are for each robot, where its joints are if it stands, and its motors.
@@ -84,6 +86,22 @@ def read():
         return lay(mujoco.MjSpec.from_file(OPTIONS.robot), *read_ground(file))
 
 
+def weaker(goals, places, speeds, pulls, damps, strong, motors):
+    """Goals for the joints that make their motors pull as hard as real ones can at these speeds, and otherwise the same. `strong` is how strong each is compared with how it should be."""
+    pushing, braking, full, fastest = motors.T
+    asked = pulls * (goals - places) - damps * speeds
+    left = np.clip((fastest - np.abs(speeds)) / np.maximum(fastest - full, 1e-9), 0, 1)
+    most = np.where(asked * speeds > 0, pushing, braking) * left * strong
+    return places + (np.clip(asked, -most, most) + damps * speeds) / pulls
+
+
+def gains(model, its):
+    """How hard the motors of each robot pull, how much they damp, and how strong they are compared with how they should be."""
+    pulls = its["actuator_gainprm"][:, :, 0] if "actuator_gainprm" in its else model.actuator_gainprm[None, :, 0]
+    damps = -its["actuator_biasprm"][:, :, 2] if "actuator_biasprm" in its else -model.actuator_biasprm[None, :, 2]
+    return pulls, damps, pulls / model.actuator_gainprm[:, 0]
+
+
 class Warp:
     """All worlds on the graphics card. (MuJoCo Warp.)"""
 
@@ -97,10 +115,28 @@ class Warp:
         feet = int((model.sensor_type == mujoco.mjtSensor.mjSENS_TOUCH).sum())
         self.model = mujoco_warp.put_model(model)
         self.data = mujoco_warp.make_data(model, nworld=count, nconmax=(8 if model.nhfield else 2) * feet + 4, njmax=(32 if model.nhfield else 8) * feet + 2 * model.nv + model.ntendon + 20)
-        for name, numbers in varied(model, count).items():
+        its = varied(model, count)
+        for name, numbers in its.items():
             old = getattr(self.model, name)
             setattr(self.model, name, warp.array(numbers.astype(np.float32), dtype=old.dtype))
         self.count = count
+        self.goals = warp.zeros_like(self.data.ctrl)
+        full = lambda numbers: warp.array(np.broadcast_to(numbers, (count, model.nu)).astype(np.float32), dtype=float)
+        self.gains = [full(numbers) for numbers in gains(model, its)]
+        self.motors = warp.array(model.numeric("motors").data.reshape(-1, 4).astype(np.float32), dtype=warp.vec4)
+
+        # The same as `weaker`.
+        @warp.kernel
+        def weaken(goals: warp.array2d(dtype=float), places: warp.array2d(dtype=float), speeds: warp.array2d(dtype=float), pulls: warp.array2d(dtype=float), damps: warp.array2d(dtype=float),
+                   strong: warp.array2d(dtype=float), motors: warp.array(dtype=warp.vec4), controls: warp.array2d(dtype=float)):
+            world, i = warp.tid()
+            place, speed, pull, damp, motor = places[world, 7 + i], speeds[world, 6 + i], pulls[world, i], damps[world, i], motors[i]
+            asked = pull * (goals[world, i] - place) - damp * speed
+            left = warp.clamp((motor[3] - warp.abs(speed)) / warp.max(motor[3] - motor[2], 1e-9), 0.0, 1.0)
+            most = warp.where(asked * speed > 0.0, motor[0], motor[1]) * left * strong[world, i]
+            controls[world, i] = place + (warp.clamp(asked, -most, most) + damp * speed) / pull
+
+        self.weaken = weaken
         self.graph = None
         if warp.get_device().is_cuda:
             # Records all that a step does once, and then only plays it again.
@@ -110,6 +146,7 @@ class Warp:
 
     def move(self):
         for _ in range(OPTIONS.steps):
+            self.warp.launch(self.weaken, dim=self.goals.shape, inputs=[self.goals, self.data.qpos, self.data.qvel, *self.gains, self.motors], outputs=[self.data.ctrl])
             self.mjw.step(self.model, self.data)
 
     def put(self, which, q, v):
@@ -122,7 +159,7 @@ class Warp:
             array.assign(all)
 
     def step(self, controls):
-        self.data.ctrl.assign(controls)
+        self.goals.assign(controls)
         if self.graph:
             self.warp.capture_launch(self.graph)
         else:
@@ -141,9 +178,12 @@ class Cores:
         # Each has a map of rough ground of its own, and not everybody has memory for thousands of them. So, some robots are the same then.
         some = min(count, 256) if model.nhfield else count
         models = [copy(model) for _ in range(some)]
-        for name, numbers in varied(model, some).items():
-            for its, number in zip(models, numbers):
-                getattr(its, name)[:] = number
+        its = varied(model, some)
+        for name, numbers in its.items():
+            for one, number in zip(models, numbers):
+                getattr(one, name)[:] = number
+        self.gains = [numbers[np.arange(count) % len(numbers)] for numbers in gains(model, its)]
+        self.motors = model.numeric("motors").data.reshape(-1, 4)
         self.models = [models[i % some] for i in range(count)]
         self.data = [mujoco.MjData(model) for _ in range(OPTIONS.threads)]
         self.nq, self.nv = model.nq, model.nv
@@ -156,9 +196,11 @@ class Cores:
         self.states[which, 1 : 1 + self.nq], self.states[which, 1 + self.nq : 1 + self.nq + self.nv] = q, v
 
     def step(self, controls):
-        controls = np.repeat(controls[:, None].astype(float), OPTIONS.steps, axis=1)
-        states, feels = self.pool.rollout(self.models, self.data, self.states, controls)
-        self.states = states[:, -1].copy()
+        for _ in range(OPTIONS.steps):
+            q, v = self.states[:, 1 : 1 + self.nq], self.states[:, 1 + self.nq : 1 + self.nq + self.nv]
+            goals = weaker(controls, q[:, 7:], v[:, 6:], *self.gains, self.motors)
+            states, feels = self.pool.rollout(self.models, self.data, self.states, goals[:, None])
+            self.states = states[:, -1].copy()
         return self.states[:, 1 : 1 + self.nq], self.states[:, 1 + self.nq : 1 + self.nq + self.nv], feels[:, -1]
 
 
@@ -177,7 +219,7 @@ def main():
     worlds = (Warp if OPTIONS.engine == "warp" else Cores)(model, count)
     first = dict(places=nq, speeds=nv, motors=nu, feet=int((model.sensor_type == mujoco.mjtSensor.mjSENS_TOUCH).sum()), feels=model.nsensordata, stands=model.key_qpos[0].tolist(), pulls=model.actuator_gainprm[:, 0].tolist(), damps=(-model.actuator_biasprm[:, 2]).tolist(),
                  strongest=model.actuator_forcerange[:, 1].tolist(), step=model.opt.timestep * OPTIONS.steps)
-    first["fastest"] = model.numeric("fastest").data.tolist()
+    first["fastest"] = model.numeric("motors").data[3::4].tolist()
     first["lidar"] = None
     if (lidar := mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, "lidar")) >= 0:
         data = mujoco.MjData(model)
