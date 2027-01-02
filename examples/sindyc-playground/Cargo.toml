@@ -1,0 +1,23 @@
+[package]
+name = "sindyc-playground"
+description = "Interactive SINDYc and SINDy-PI: push a ball, watch its equation appear, and let an MPC use it"
+version.workspace = true
+edition.workspace = true
+# egui 0.38 needs a newer compiler than the library crates' MSRV.
+rust-version = "1.95"
+license.workspace = true
+publish = false
+
+[dependencies]
+skeg.workspace = true
+skeg-lab-core.workspace = true
+skeg-lab-dynamics.workspace = true
+skeg-lab-sysid.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_plot.workspace = true
+rand.workspace = true
+rand_distr.workspace = true
+
+[lints]
+workspace = true

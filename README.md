@@ -130,12 +130,15 @@ everyone who depends on a crate in here.
 ```sh
 cargo test --workspace
 cargo run --release -p skeg --example cart_pole            # a pendulum on a cart, balanced by skeg
+cargo run -p trajopt-playground --release                  # interactive: watch a solver turn a guess into a swing-up
 cargo run --release -p ua-mpc --bin ilqr_realtime          # ~40 s: a pole planned anew every 25 ms -> output/ua-mpc/*.png
 cargo run --release -p ua-legs --bin humanoid              # a recorded walk of a humanoid, as a figure
 cargo run --release -p ua-legs --bin jump                  # two robots jump as they planned, as a figure
 cargo run -p ch08-control --bin lqg_robustness             # how much an LQG can lose against an LQR
 cargo run -p ch08-cartpole-app --release                   # interactive: tune LQR and LQG on a cart-pendulum
+cargo run -p mpc-playground --release                      # interactive: watch an MPC plan, act and plan again
 cargo run --release -p ch07-dynamics --bin sindy_lorenz    # finds the equations of the Lorenz system in data
+cargo run -p sindyc-playground --release                   # interactive: SINDYc and SINDy-PI find the equation of a pushed ball, and an MPC uses it
 ```
 
 Examples write their figures to `output/`. Some read data sets from the submodule (`skeg_lab_examples::data_path`).
@@ -168,7 +171,7 @@ output/                 generated figures and reference arrays (not committed)
 | `skeg-lab-classify` | k-means (Lloyd, k-means++), hierarchical clustering (7 linkages, dendrogram coordinates, flat clusters), Gaussian mixtures by EM, LDA and QDA, linear and kernel SVM (libsvm's SMO), CART trees, random forests, stratified k-fold |
 | `skeg-lab-dynamics` | RK4 integration, numerical linearization; Lorenz, pendulum, cart-pendulum, logistic map and a slow-manifold system |
 | `skeg-lab-control` | state-space models and transfer functions, controllability, observability, continuous LQR and Kalman design, pole placement, Lyapunov equations and Gramians, zero-order hold, simulation, Bode, margins, H∞ norm, balanced truncation, balanced POD, Butterworth filters |
-| `skeg-lab-sysid` | exact DMD, SINDy (sequentially thresholded least squares, models that can be simulated), EDMD, HAVOK, Hankel matrices, ERA, OKID |
+| `skeg-lab-sysid` | exact DMD, SINDy, SINDYc and SINDy-PI (sequentially thresholded least squares, with inputs, and for equations that are fractions; models that can be simulated), EDMD, HAVOK, Hankel matrices, ERA, OKID |
 | `skeg-lab-nn` | small neural networks on `faer` alone: dense, 2-D convolution and max-pooling layers, backpropagation with a finite-difference check, SGD and Adam with Keras' update rules, early stopping |
 | `skeg-lab-mlc` | binary-coded genetic algorithm, extremum-seeking control |
 | `skeg-lab-rom` | POD of real or complex snapshots, also quadrature-weighted; POD-Galerkin models of `u_t = L u + γ\|u\|²u`; Gauss–Hermite functions; alignment of data that moves along |
@@ -193,15 +196,16 @@ package. (The package names have a historical prefix. The [roadmap](ROADMAP.md) 
 | Topic | Packages |
 |---|---|
 | LQR, LQG, PID, frequency response | `ch08-control`, `ua-lqr`, and two interactive apps without a `--bin`: `ch08-cartpole-app` and `ch08-pole-zero-app` |
-| Model predictive control | `ua-mpc` |
+| Model predictive control | `ua-mpc`, and an interactive app with short lessons, without a `--bin`: `mpc-playground` |
 | Swing-up and trajectory optimization | `ua-swing-up`, `ua-trajopt` |
+| Trajectory optimization, as an interactive app with short lessons, without a `--bin` | `trajopt-playground` |
 | Regions of attraction, planning with feedback | `ua-lyapunov`, `ua-feedback-planning` |
 | Robust, adaptive and learned control | `ua-robust`, `ua-policy-search`, `ch10-data-driven-control` |
 | Arms (a UR5e) | `ua-arm` |
 | Legs: a made-up robot, a Go2, and a humanoid | `ua-legs` |
 | Dynamic programming | `ua-dp`, `sb03-mdp`, `sb04-dp` |
 | Reinforcement learning | `ch11-rl`, `sb01-tic-tac-toe`, `sb02-bandits`, `sb05-monte-carlo`, `sb06-td`, `sb07-n-step`, `sb08-planning`, `sb09-prediction`, `sb10-control`, `sb11-off-policy`, `sb12-traces`, `sb13-policy-gradient`, `sb14-conditioning` |
-| Finding models in data | `ch07-dynamics`, `ch09-balanced` (also makes models smaller) |
+| Finding models in data | `ch07-dynamics`, `ch09-balanced` (also makes models smaller), and an interactive app without a `--bin`: `sindyc-playground` |
 | Reduced-order models, interpolation | `ch11-rom`, `ch12-interp` |
 | SVD, Fourier, wavelets, compressed sensing | `ch01-svd`, `ch02-fourier`, `ch03-sparsity` |
 | Regression, classification, neural networks | `ch04-regression`, `ch05-classify`, `ch06-nn` |

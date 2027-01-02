@@ -23,7 +23,7 @@ use skeg::{
     real::Real,
 };
 
-use crate::{Error, MatRef, Result, sysid::Sindy};
+use crate::{Error, MatRef, Result, dynamics::Dynamics, sysid::Sindy};
 
 /// The same matrix with a fixed size, rounded to `T`.
 ///
@@ -47,10 +47,16 @@ pub fn matrix<T: Real, const R: usize, const C: usize>(m: MatRef<'_>) -> Result<
 ///
 /// # Errors
 ///
-/// [`Error::Dimension`] if `N` or `P` do not fit the model.
+/// [`Error::Dimension`] if `N` or `P` do not fit the model, or if it has inputs: a [`PolynomialModel`] has none.
 pub fn polynomial<T: Real, const N: usize, const P: usize>(
     model: &Sindy,
 ) -> Result<PolynomialModel<T, N, P>> {
+    if model.input_dim() > 0 {
+        return Err(Error::Dimension(format!(
+            "chip::polynomial: the model has {} inputs, expected none",
+            model.input_dim()
+        )));
+    }
     let rows: Vec<usize> = used(model).collect();
     if (rows.len(), model.xi.ncols()) != (P, N) {
         return Err(Error::Dimension(format!(
