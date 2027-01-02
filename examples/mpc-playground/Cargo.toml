@@ -1,0 +1,18 @@
+[package]
+name = "mpc-playground"
+description = "Interactive model predictive control: watch a controller plan, do the first step, and plan again"
+version.workspace = true
+edition.workspace = true
+# egui 0.38 needs a newer compiler than the library crates' MSRV.
+rust-version = "1.95"
+license.workspace = true
+publish = false
+
+[dependencies]
+skeg.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_plot.workspace = true
+
+[lints]
+workspace = true
