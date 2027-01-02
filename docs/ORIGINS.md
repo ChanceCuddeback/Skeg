@@ -52,7 +52,9 @@ crates/
                         truncation, balanced POD; Butterworth filters and sample-by-sample
                         IIR / discretized transfer functions (Ch 10)
   skeg-lab-sysid/       Ch 7: exact DMD, SINDy (polynomial libraries, sequentially thresholded
-                        least squares, simulable models), EDMD, HAVOK; Ch 9: Hankel matrices,
+                        least squares, simulable models; with inputs after Brunton, Proctor &
+                        Kutz 2016, arXiv:1605.06682; ratios with SINDy-PI after Kaheman,
+                        Kutz & Brunton 2020, doi:10.1098/rspa.2020.0279), EDMD, HAVOK; Ch 9: Hankel matrices,
                         snapshot shift pairs, ERA, OKID
   skeg-lab-nn/          Ch 6: small neural-network library on faer alone: dense, 2-D convolution
                         and max-pooling layers; linear/step/logistic/tanh/ReLU/radbas/softmax
