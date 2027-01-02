@@ -26,6 +26,7 @@ words.add_argument("--device", default="cuda:0")
 words.add_argument("--steps", type=int, default=4, help="so many steps of the simulation for each of the controller")
 words.add_argument("--threads", type=int, default=os.cpu_count())
 words.add_argument("--seed", type=int, default=0)
+words.add_argument("--ground", help="a file with the heights of rough ground. Otherwise, it is level")
 words.add_argument("--varies", type=json.loads, default={}, help="the lowest and the highest number of each, as JSON, see `varied`")
 OPTIONS = words.parse_args()
 
@@ -73,6 +74,16 @@ def varied(model, count):
     return its
 
 
+def read():
+    """The robot, and the ground below it."""
+    if not OPTIONS.ground:
+        return mujoco.MjModel.from_xml_path(OPTIONS.robot)
+    from train_ground import lay, read as read_ground
+
+    with open(OPTIONS.ground, "rb") as file:
+        return lay(mujoco.MjSpec.from_file(OPTIONS.robot), *read_ground(file))
+
+
 class Warp:
     """All worlds on the graphics card. (MuJoCo Warp.)"""
 
@@ -85,7 +96,7 @@ class Warp:
         warp.set_device(OPTIONS.device)
         feet = int((model.sensor_type == mujoco.mjtSensor.mjSENS_TOUCH).sum())
         self.model = mujoco_warp.put_model(model)
-        self.data = mujoco_warp.make_data(model, nworld=count, nconmax=2 * feet + 4, njmax=8 * feet + 2 * model.nv + model.ntendon + 20)
+        self.data = mujoco_warp.make_data(model, nworld=count, nconmax=(8 if model.nhfield else 2) * feet + 4, njmax=(32 if model.nhfield else 8) * feet + 2 * model.nv + model.ntendon + 20)
         for name, numbers in varied(model, count).items():
             old = getattr(self.model, name)
             setattr(self.model, name, warp.array(numbers.astype(np.float32), dtype=old.dtype))
@@ -127,10 +138,13 @@ class Cores:
 
         from mujoco import rollout
 
-        self.models = [copy(model) for _ in range(count)]
-        for name, numbers in varied(model, count).items():
-            for its, number in zip(self.models, numbers):
+        # Each has a map of rough ground of its own, and not everybody has memory for thousands of them. So, some robots are the same then.
+        some = min(count, 256) if model.nhfield else count
+        models = [copy(model) for _ in range(some)]
+        for name, numbers in varied(model, some).items():
+            for its, number in zip(models, numbers):
                 getattr(its, name)[:] = number
+        self.models = [models[i % some] for i in range(count)]
         self.data = [mujoco.MjData(model) for _ in range(OPTIONS.threads)]
         self.nq, self.nv = model.nq, model.nv
         self.size = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
@@ -158,11 +172,18 @@ def hear(count, kind):
 
 
 def main():
-    model = mujoco.MjModel.from_xml_path(OPTIONS.robot)
+    model = read()
     count, (nq, nv, nu) = OPTIONS.count, (model.nq, model.nv, model.nu)
     worlds = (Warp if OPTIONS.engine == "warp" else Cores)(model, count)
     first = dict(places=nq, speeds=nv, motors=nu, feet=int((model.sensor_type == mujoco.mjtSensor.mjSENS_TOUCH).sum()), feels=model.nsensordata, stands=model.key_qpos[0].tolist(), pulls=model.actuator_gainprm[:, 0].tolist(), damps=(-model.actuator_biasprm[:, 2]).tolist(),
                  strongest=model.actuator_forcerange[:, 1].tolist(), step=model.opt.timestep * OPTIONS.steps)
+    first["lidar"] = None
+    if (lidar := mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, "lidar")) >= 0:
+        data = mujoco.MjData(model)
+        data.qpos[:] = model.key_qpos[0]
+        mujoco.mj_forward(model, data)
+        # Its base is not turned then.
+        first["lidar"] = [*(data.site_xpos[lidar] - data.qpos[:3]), *data.site_xmat[lidar]]
     SAYS.write(json.dumps(first).encode() + b"\n")
     while True:
         what = HEARS.read(1)

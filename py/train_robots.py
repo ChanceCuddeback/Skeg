@@ -8,6 +8,7 @@ Each joint has a motor that pulls it to where the robot wants it, like a spring 
 import sys
 from pathlib import Path
 
+import mujoco
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -22,9 +23,11 @@ LEG = [100.0, 100.0, 100.0, 150.0, 40.0, 40.0], [2.0, 2.0, 2.0, 4.0, 2.0, 2.0]
 G1 = LEG[0] * 2 + [200.0] * 3 + [60.0] * 14, LEG[1] * 2 + [5.0] * 3 + [2.0] * 14
 
 
-def write(name, what, gains, high=None):
+def write(name, what, gains, high=None, lidar=False):
     """`high`: how big the balls below the soles are, if it has flat feet."""
-    robot = Controller(0.6, what)
+    robot = Controller(0.6, what, "sees" if lidar else "")
+    # The first one of its eyes is the lidar: on which link, where, and how it is turned.
+    eye = robot.read("eyes").reshape(-1, 13)[0] if lidar else None
     robot.program.stdin.close()
     n, text = len(robot.links) // 25, lambda numbers: " ".join(f"{x:.9g}" for x in numbers)
 
@@ -39,6 +42,10 @@ def write(name, what, gains, high=None):
             if foot[0] == link:
                 balls += f'<geom name="foot{i}" type="sphere" size="{radius}" pos="{text(foot[1:])}" mass="0" friction="0.8 0.005 0.0001"/>'
                 balls += f'<site name="foot{i}" type="sphere" size="{2 * radius}" pos="{text(foot[1:])}"/>'
+        if lidar and link == int(eye[0]):
+            turn = np.zeros(4)
+            mujoco.mju_mat2Quat(turn, eye[4:])
+            balls += f'<site name="lidar" pos="{text(eye[1:4])}" quat="{text(turn)}"/>'
         if link in soles:
             balls += f'<site name="sole{link}" pos="{text(robot.feet[robot.feet[:, 0] == link][:, 1:].mean(axis=0))}"/>'
         return balls + (f'<site name="sensor" pos="{text(robot.sensor)}"/>' if link < 0 else "")
@@ -62,4 +69,4 @@ def write(name, what, gains, high=None):
 if __name__ == "__main__":
     TO.mkdir(exist_ok=True)
     write("go2", "go2", GO2)
-    write("g1", "walk", G1, high=0.005)
+    write("g1", "walk", G1, high=0.005, lidar=True)
