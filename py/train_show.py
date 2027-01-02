@@ -84,7 +84,8 @@ def main():
     # So many steps are over.
     past = 0
     # From so far away one sees all of it. Its back is its first body.
-    far, back = (2.3 if rows.shape[1] > 30 else 1.8), 1
+    size = mujoco.MjModel.from_xml_path(str(Path(__file__).resolve().parent.parent / f"examples/train/robots/{words.robot}.xml")).key_qpos[0][2]
+    far, back = (2.3 if size > 0.45 else 1.8), 1
 
     def put(model, data, row):
         data.qpos[:] = row[: model.nq]

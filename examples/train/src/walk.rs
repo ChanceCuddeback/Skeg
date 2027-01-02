@@ -97,7 +97,7 @@ impl Manner {
         }
     }
 
-    /// The most that a robot carries without knowing, in kg. The real ANYmal of `docs/real/ANYMAL.md` had 8 kg on its back.
+    /// The most that a robot carries without knowing, in kg. The real `ANYmal` of `docs/real/ANYMAL.md` had 8 kg on its back.
     fn load(robot: &str) -> f32 {
         if robot == "anymal" { 8.0 } else { 2.0 }
     }
