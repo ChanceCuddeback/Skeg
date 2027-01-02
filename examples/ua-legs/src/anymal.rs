@@ -71,7 +71,7 @@ pub fn ends() -> [[f64; 2]; JOINTS] {
 
 /// Its motors: 80 N m and 8.5 rad/s, as its maker says.
 ///
-/// Nobody says from which speed on they get weaker. Here, it is a third of the fastest one, and that is a guess.
+/// In `tests/reference/anymal.txt`, the real one pushes with up to 88 N m for a moment. Nobody says from which speed on they get weaker. Here, it is a third of the fastest one, and that is a guess.
 pub fn motors() -> [Motor<f64>; JOINTS] {
     [Motor::new(80.0, 80.0, 8.5 / 3.0, 8.5); JOINTS]
 }

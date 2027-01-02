@@ -321,3 +321,31 @@ fn who_sees_stones_lifts_its_feet_higher() {
         "{level} {stones} {shut}"
     );
 }
+
+#[test]
+#[ignore = "needs Python with mujoco"]
+fn a_heavy_robot_comes_down_on_all_fours() {
+    const COUNT: usize = 64;
+    let ground = Ground::course(1.0, 1);
+    let mut worlds = Walk::new("anymal", COUNT, &Engine::Cores, Some(ground), 1).unwrap();
+    worlds.tell([0.0; 3]);
+    worlds.start().unwrap();
+    let (nothing, mut out) = (vec![0.0; COUNT * worlds.does()], Batch::default());
+    let (mut push, mut count, mut good) = (0.0, 0.0, 0.0);
+    // Later, its knees give way with such a load on it: they are soft, and it has to learn to hold itself.
+    for time in 0..14 {
+        worlds.step(&nothing, &mut out).unwrap();
+        assert!(out.ended.iter().all(|ended| !ended), "one fell");
+        if time >= 5 {
+            push += worlds.moved().feet.iter().sum::<f32>();
+            good += out.rewards.iter().sum::<f32>();
+            count += COUNT as f32;
+        }
+    }
+    // While its legs catch it, they push harder than 57 kg and up to 8 kg on its back.
+    let push = push / count;
+    assert!((500.0..1200.0).contains(&push), "{push}");
+    // Even then, something is left of the 2.25 for each second that there are for who does what it was told. What its motors do must not eat all of it up, as it did before effort counted compared with how strong a robot is.
+    let good = good / count / worlds.machine().step;
+    assert!(good > 0.1, "{good}");
+}
