@@ -76,14 +76,18 @@ def capsule(points):
 
 
 def limbs(text):
-    """Capsules around these shapes. What is always inside of others or too small to matter is not there."""
+    """Capsules around these shapes. What is always inside of others or too small to hit anything is in a list of its own."""
+    small = {4: "left ankle", 10: "right ankle", 15: "left inner shoulder", 22: "right inner shoulder", 19: "left inner wrist", 26: "right inner wrist"}
     names = {-1: "pelvis", 14: "torso"} | {6 * leg + i: f"{side} {name}" for leg, side in enumerate(("left", "right")) for i, name in enumerate(("hip", "upper thigh", "thigh", "shin"))}
     names |= {15 + 7 * arm + i: f"{side} {name}" for arm, side in enumerate(("left", "right")) for i, name in ((1, "shoulder"), (2, "upper arm"), (3, "forearm"), (5, "wrist"), (6, "hand"))}
-    around, rows = {}, []
+    around, rows, rest = {}, [], []
     for line in text.splitlines()[1:]:
         link, *numbers = line.split()
         points = np.array(numbers, dtype=float).reshape(-1, 3)
-        name = names.get(int(link))
+        if int(link) in small:
+            rest.append((small[int(link)], int(link), *capsule(points)))
+            continue
+        name = names[int(link)]
         if name == "torso" and name in around:
             # The logo is on the torso, and the head is a shape of its own.
             name = "logo" if "logo" not in around else "head"
@@ -120,11 +124,16 @@ def limbs(text):
         both(f"left {name}", f"right {name}")
     both("left wrist", "right hand")
     both("left hand", "right wrist")
-    lines = "\n".join(f"    // {i}: {name}\n    ({f'Some({link})' if link >= 0 else 'None'}, [{show(ends[:3].round(4))}, {show(ends[3:].round(4))}], {show(radius.round(4) if hasattr(radius, 'round') else radius)[1:-1]})," for i, (name, link, ends, radius) in enumerate(rows))
+    lines = lambda rows: "\n".join(f"    // {i}: {name}\n    ({f'Some({link})' if link >= 0 else 'None'}, [{show(ends[:3].round(4))}, {show(ends[3:].round(4))}], {show(radius.round(4) if hasattr(radius, 'round') else radius)[1:-1]})," for i, (name, link, ends, radius) in enumerate(rows))
     return f"""
 /// The shapes of its parts, a bit larger than they are: their link, both ends of a line in the axes of that link, and how far they reach from that, in m. See [`Limb`](skeg_body::Limb).
 pub const LIMBS: [(Option<usize>, [[f64; 3]; 2], f64); {len(rows)}] = [
-{lines}
+{lines(rows)}
+];
+
+/// The rest of its parts. They are so small or so far inside that nothing hits them, but its eyes see them.
+pub const REST: [(Option<usize>, [[f64; 3]; 2], f64); {len(rest)}] = [
+{lines(rest)}
 ];
 
 /// Those that could hit each other.
@@ -222,9 +231,6 @@ pub struct Part {{
 
 /// The pelvis: its mass, its center and its inertia.
 pub const PELVIS: (f64, [f64; 3], [f64; 6]) = ({show(model.body_mass[base])[1:-1]}, {show(model.body_ipos[base])}, {show(inertia(model, base, np.eye(3)))});
-
-/// What a motor adds to the inertia of its joint, in kg m².
-pub const ROTOR: f64 = {float(model.dof_armature[6])!r};
 
 /// Legs, waist and arms, and left before right.
 pub const PARTS: [Part; {len(rows)}] = [

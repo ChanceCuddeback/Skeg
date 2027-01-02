@@ -35,7 +35,8 @@ use nalgebra::ComplexField;
 use num_traits::float::FloatCore;
 
 use crate::{
-    Controller, Elapsed,
+    Controller, Elapsed, Invalid,
+    format::Format,
     kalman::{Verdict, limit},
     real::{Real, real},
 };
@@ -103,9 +104,24 @@ impl<T: Real, const S: usize> Health<T, S> {
     ///
     /// # Panics
     ///
-    /// If `window` is below 2.
+    /// If `window` is below 2, or if `sigmas` is not finite and above 0.
     pub fn new(window: usize, sigmas: T) -> Self {
-        assert!(window >= 2, "a window needs at least two readings");
+        Self::try_new(window, sigmas).unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// The same as [`new`](Self::new), for numbers that arrive while the program runs.
+    ///
+    /// # Errors
+    ///
+    /// [`Invalid::Window`] if `window` is below 2, and [`Invalid::Limit`] if `sigmas` is not finite and above 0. With NaN, it would call every
+    /// sensor healthy.
+    pub fn try_new(window: usize, sigmas: T) -> Result<Self, Invalid> {
+        if window < 2 {
+            return Err(Invalid::Window);
+        }
+        if !(FloatCore::is_finite(sigmas) && sigmas > T::zero()) {
+            return Err(Invalid::Limit);
+        }
         let tally = Tally {
             readings: 0,
             values: 0,
@@ -113,12 +129,12 @@ impl<T: Real, const S: usize> Health<T, S> {
             lean: T::zero(),
             status: None,
         };
-        Self {
+        Ok(Self {
             window,
             sigmas,
             tolerance: T::zero(),
             tallies: [tally; S],
-        }
+        })
     }
 
     /// Puts up with a constant lean of this many times the expected scatter.
@@ -192,7 +208,11 @@ impl<T: Real, const S: usize> Health<T, S> {
 // `serde` has nothing for arrays of any length.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct HealthState<T, const S: usize>(heapless::Vec<Tally<T>, S>);
+pub struct HealthState<T, const S: usize> {
+    /// It starts at 101, because this began with how many sensors there are when there was no number.
+    format: Format<101>,
+    tallies: heapless::Vec<Tally<T>, S>,
+}
 
 /// So that a middleware can run it behind a filter, such as `surf::control::Timed`.
 impl<T: Real, const S: usize> Controller for Health<T, S> {
@@ -208,11 +228,14 @@ impl<T: Real, const S: usize> Controller for Health<T, S> {
     }
 
     fn state(&self) -> Self::State {
-        HealthState(self.tallies.iter().copied().collect())
+        HealthState {
+            format: Format,
+            tallies: self.tallies.iter().copied().collect(),
+        }
     }
 
     fn restore(&mut self, state: Self::State) {
-        for (tally, saved) in self.tallies.iter_mut().zip(state.0) {
+        for (tally, saved) in self.tallies.iter_mut().zip(state.tallies) {
             *tally = saved;
         }
     }

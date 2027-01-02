@@ -44,7 +44,7 @@ fn an_estimate_is_its_mean_and_the_columns_of_its_covariance() {
 }
 
 #[test]
-fn a_filter_is_its_estimate_the_root_and_an_offset_for_each_sensor() {
+fn a_filter_is_a_format_its_estimate_the_root_and_an_offset_for_each_sensor() {
     // The root of it is [[2, 0], [1, 3]].
     let start = Estimate::new(
         Vector2::new(1.0_f32, 2.0),
@@ -58,7 +58,8 @@ fn a_filter_is_its_estimate_the_root_and_an_offset_for_each_sensor() {
     );
     let root = [2.0, 1.0, 0.0, 3.0];
     let offsets = [0.0; 4];
-    let bytes = [saved(&start), numbers(&root), numbers(&offsets)].concat();
+    // It begins with the number of its format.
+    let bytes = [vec![1], saved(&start), numbers(&root), numbers(&offsets)].concat();
     assert_eq!(saved(&filter.state()), bytes);
     assert_eq!(postcard::from_bytes(&bytes), Ok(filter.state()));
 }

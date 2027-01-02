@@ -14,6 +14,7 @@ on a small chip without being written again.
 | `skeg` | runs: controllers, estimators, filters | `nalgebra`, fixed sizes, `f32`, no heap |
 | `skeg-body` | knows how robots with joints move, for the controllers in `skeg` | as `skeg` |
 | `skeg-ur` | turns that into what one maker's arms expect | as `skeg` |
+| `skeg-urdf` | reads robots from URDF files for `skeg-body` | a computer |
 | Surf | moves data: sensors, timestamps, waves, recording, shutdown | Embassy |
 
 Models of real things and code for their sensors belong into none of them. They start in the demo, the board
@@ -41,6 +42,10 @@ designs over.
   within 2 minutes in 18 of 20 tilted positions, and was sure of itself. Nothing showed its heading, which grew very uncertain. Now none does.
   Two details matter: `root - gain * (jacobian * root)` and not `(1 - gain * jacobian) * root`, which always rounds down, and no
   variance is ever subtracted from another. Filters save their root as well, so states that were saved by 0.1.0 cannot be read.
+- **Each saved state begins with the number of its format.** Its bytes have no names, so those of another version could be read as
+  something else: an old integral as a new derivative. The number is one byte, and takes no memory while a program runs. A state
+  inside another has its own, so a change counts once. `tests/formats.rs` spells out what each saves, and fails if somebody changes that.
+  It cannot see a number that only changes its unit. Recorded inputs and outputs have no number: they have to stay readable.
 - **Sampled designs only.** The continuous LQR of `skeg-lab` is unstable for the cart-pendulum at 10 Hz
   with a low cost for the force. `skeg::design` works on sampled systems, so that cannot happen.
 - **The Riccati equation without large matrices.** Rust cannot express "twice the size of the state" as
@@ -107,6 +112,17 @@ in our tests on a computer.
 - **Steps can get longer again.** With the method from the paper they only get shorter, and in one of our
   tests it then crawled through 20 000 iterations without getting anywhere.
 
+- **A planner does not keep the plan from before the last reading** (December 2026). One wrong reading can make a
+  pendulum that stands upright go around once. We tried to plan from both plans and to keep the cheaper one. With
+  feedback and plans of up to 1.5 s, none of 1440 runs fell then, but the command for the wrong reading still pushed the
+  pendulum by 0.04 rad. If the reading was refused, none fell either, and it stayed within 0.015 rad. That needs no more
+  memory and nothing new, so the docs of `Mpc` say how to do it. To repeat it, run
+  `cargo run --release --bin wrong_reading` in `tools/review`.
+- **Limits on outputs have a price that fits, unless you set one** (December 2026). Without one, a limit that cannot be
+  kept made the prices of a `LinearMpc` grow for seconds. With a fixed one, a target far away was worth breaking a limit: an
+  `ExactMpc` for a cart with at most 0.5 m/s went at 2.6 m/s if the target was 30 m away. And a price in terms of the
+  last cost was 0 if the end cost nothing, so limits did not count at all. Now it follows from how hard it is for the
+  inputs to move the outputs, and from the distance to the target.
 - **One way for all limits.** `Mpc`, `Mhe` and `Optimizer` share it. A number has to be not above 0, or
   exactly 0. Simple shapes are [sets](../crates/skeg/src/optimize/sets.rs) instead, which is much faster.
 
@@ -135,6 +151,12 @@ about 5 of the passes that count now. They were made without feedback.) A pendul
 These change a bit with any change of the last digits. In an earlier count, one of the 60 hovered around
 straight down for 7 s first. From there, all plans of 1 s cost about the same, so nothing tells it where to
 go. `suggest` helps.
+
+**Where does the first plan start?** From inputs of 0, unless you say otherwise. For something that falls over, that can be the wrong
+start. A pendulum 0.3 rad from upright, with a motor that could push it straight back, fell and came up on the other
+side, with plans of 1.5 s from an `Mpc`, an `Ilqr` and a `SamplingMpc`. With plans of 0.75 s, the first two pushed it
+back. `suggest_from` starts from what a `Policy` would do. With the LQR that holds the target, all three
+came straight back.
 
 **How long is a step?** That matters more. With a motor of 5 N and 10 iterations per step, 5 starts with
 each of 5 pendulums, 4 of which are 10 to 20 % heavier, lighter, longer or shorter than the model says:
@@ -200,19 +222,19 @@ to 1 %.
 
 ### Orientations in the optimizer
 
-`Mpc` and `Mhe` only know vectors. For now, the state can be the step from a fixed orientation. The docs of `optimize`
-say how, and what that costs. To do it properly:
+`Mpc` and `Ilqr` plan with any state that is a `Space`, and not only with vectors. What that took:
 
-- **The state has to be a family of types.** A model is written for any `Number`, and the solver runs it once with plain
-  numbers and once with numbers that carry a slope. So `Manifold` would need a way to get from one to the
-  other, for instance an associated type.
-- **Slopes of steps.** `Mpc` asks how `next(state)` changes with each element of the state. For an orientation it would
-  have to ask for the step between `next(state.plus(e))` and `next(state)`, at `e = 0`. The formulas for exponential and logarithm
-  divide 0 by 0 right there, and a `Number` has no `if`. They have to be written so that they need none.
-- **What is remembered.** A plan keeps the state before each step, and its gains multiply how far the real one is
-  from that. That becomes `minus`. `Mhe` needs the same for what it knows about the start of its window.
+- **The state is a family of types.** A model is written for any `Number`, and the solver runs it once with plain
+  numbers and once with numbers that carry a slope. So a `Space` is a `Manifold` that says what the same state is with other numbers in it (`Space::With`).
+- **Slopes of steps.** The solver asks for the step between `next(state.plus(e))` and `next(state)`, at `e = 0`. The formulas for exponential and logarithm
+  divide 0 by 0 right there. So each type looks at the value, and takes the first terms of a series if it is small.
+- **What is remembered.** Gains multiply the step from the planned state to the real one. A plan writes each state down as the step from one that never changes, and turns that back into a state before it
+  computes with it. So it does not matter that such steps jump after half a turn, and saved plans look the same as before.
+- **`AnyTask` next to `Task`.** Every `Task` is an `AnyTask`, so nobody has to change anything. The price is that Rust lets nobody implement `AnyTask` for `f32` and `f64` at once.
+- **A model may change from step to step,** and say something about a step that is no part of the state, such as how hard the ground pushed (`Noted`). Limits can look at that. A robot that jumps needs
+  both.
 
-The solver itself would not change. What it varies are inputs and pushes, and these are vectors either way.
+If somebody turns the whole room, the plan stays the same to 1e-7 (`tests/space.rs`). `Mhe` still needs vectors.
 
 ## Later
 

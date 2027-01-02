@@ -16,12 +16,15 @@ use std::collections::HashMap;
 use cart::{SwingUp, rates};
 use common::Rng;
 use skeg::{
-    Anytime, Controller, Elapsed, Policy,
+    Anytime, Constant, Controller, Elapsed, Policy, design,
     feedback::StateFeedback,
-    nalgebra::{Matrix2, Matrix3, Matrix3x2, SMatrix, SVector, Vector1, Vector2, Vector3, Vector4},
+    nalgebra::{
+        Matrix1, Matrix2, Matrix3, Matrix3x2, SMatrix, SVector, Vector1, Vector2, Vector3, Vector4,
+    },
     optimize::{
         Limit, Mpc, Number, Objective, Plan, Shooting, Status, Task,
         ilqr::Ilqr,
+        sampling::{Combine, SamplingMpc},
         sets::{Ball, Choice, Everything, Range, Set},
     },
     real::{Real, real},
@@ -867,4 +870,242 @@ fn a_plan_can_come_from_a_computer() {
     assert!(new(f32::NAN, *plan.inputs(), *plan.end()).is_none());
     assert!(new(DT, SMatrix::repeat(f32::NAN), *plan.end()).is_none());
     assert!(new(DT, *plan.inputs(), SVector::repeat(f32::INFINITY)).is_none());
+}
+
+/// A pendulum with a motor of 5. It should stand on its head, which is at 0 rad.
+#[derive(Clone, Copy)]
+struct Upright;
+
+impl<S: Real> Task<S, 2, 1> for Upright {
+    fn next<T: Number<S>>(&self, x: &Vector2<T>, u: &Vector1<T>) -> Vector2<T> {
+        let c = T::constant;
+        let speed = x[1] + (x[0].sin() * c(9.81) + u[0]) * c(0.05);
+        Vector2::new(x[0] + speed * c(0.05), speed)
+    }
+    fn cost<T: Number<S>>(&self, _: usize, x: &Vector2<T>, u: &Vector1<T>) -> T {
+        T::one() - x[0].cos() + (x[1].squared() + u[0].squared()) * T::constant(0.01)
+    }
+    fn final_cost<T: Number<S>>(&self, x: &Vector2<T>) -> T {
+        (T::one() - x[0].cos()) * T::constant(50.0) + x[1].squared() * T::constant(5.0)
+    }
+    fn allowed(&self) -> impl Set<S, 1> {
+        Range::within(real(5.0))
+    }
+}
+
+fn upright_after(x: Vector2<f32>, u: f32) -> Vector2<f32> {
+    Task::<f32, 2, 1>::next(&Upright, &x, &Vector1::new(u))
+}
+
+/// What a simple feedback does from a state: straight back.
+fn straight_back<const H: usize>(from: Vector2<f32>) -> SMatrix<f32, 1, H> {
+    let mut x = from;
+    SMatrix::from_fn(|_, _| {
+        let u = (-20.0 * x[0] - 4.0 * x[1]).clamp(-5.0, 5.0);
+        x = upright_after(x, u);
+        u
+    })
+}
+
+/// The docs of `suggest` say that its first input is for the state that comes next, without any time in between.
+#[test]
+fn a_suggested_plan_is_for_a_state_without_time_in_between() {
+    let start = Vector2::new(0.3_f32, 0.0);
+    // The largest angle on the way, if the first step comes after so much time.
+    let furthest = |first: f32| {
+        let mut control = Ilqr::<f32, _, 2, 1, 50>::new(Upright, 0.05);
+        control.suggest(straight_back(start));
+        let (mut x, mut furthest) = (start, 0.0_f32);
+        for n in 0..100 {
+            let time = Elapsed::seconds(if n == 0 { first } else { 0.05 });
+            let decision = control.step(&x, time).unwrap();
+            x = upright_after(x, decision.input[0]);
+            furthest = furthest.max(x[0].abs());
+        }
+        furthest
+    };
+    assert!(furthest(0.0) < 0.31, "{}", furthest(0.0));
+    // Moved on by one step, the same inputs let it fall, and it comes up on the other side.
+    assert!(furthest(0.05) > 3.0, "{}", furthest(0.05));
+}
+
+/// The LQR that holds the pendulum upright, with nothing but the limit of the motor missing.
+fn holds_upright() -> StateFeedback<f32, 2, 1> {
+    let rates = Matrix2::new(0.0, 1.0, 9.81, 0.0);
+    let model = design::sample(&rates, &Vector2::new(0.0, 1.0), 0.05);
+    let gain = design::lqr(&model, &Matrix2::identity(), &Matrix1::new(0.1)).unwrap();
+    StateFeedback::new(gain.cast())
+}
+
+/// From here, the motor can push it straight back. Plans of 1.5 s that start from zeros let it fall first, and come up on the other side.
+/// With 0.75 s they do not.
+#[test]
+fn a_plan_that_starts_from_a_policy_takes_the_short_way() {
+    /// The largest angle on the way, and the last one.
+    macro_rules! way {
+        ($planner:expr, $start:expr, $policy:expr) => {{
+            let (mut control, mut x) = ($planner, Vector2::new($start, 0.0_f32));
+            if let Some(policy) = $policy {
+                assert!(control.suggest_from(&x, &policy));
+            }
+            let mut furthest = 0.0_f32;
+            for n in 0..100 {
+                let time = Elapsed::seconds(if n == 0 { 0.0 } else { 0.05 });
+                let decision = control.step(&x, time).unwrap();
+                x = upright_after(x, decision.input[0]);
+                furthest = furthest.max(x[0].abs());
+            }
+            (furthest, x[0].abs())
+        }};
+    }
+    let none = None::<StateFeedback<f32, 2, 1>>;
+    let mpc = Mpc::<f32, _, 2, 1, 30>::new(Upright, 0.05);
+    let ilqr = Ilqr::<f32, _, 2, 1, 30>::new(Upright, 0.05);
+    let sampling = SamplingMpc::<f32, _, 2, 1, 30>::new(Upright, 0.05, Combine::Best);
+    for start in [0.3, 0.02, -0.3] {
+        let policy = Some(holds_upright());
+        for (name, (furthest, last)) in [
+            ("Mpc", way!(mpc, start, policy)),
+            ("Ilqr", way!(ilqr, start, policy)),
+            ("SamplingMpc", way!(sampling, start, policy)),
+        ] {
+            // The samples of the last one are random, so it is never quite still.
+            assert!(furthest < start.abs() + 0.1, "{name} {start}: {furthest}");
+            assert!(last < 0.05, "{name} {start}: {last}");
+        }
+    }
+    for start in [0.3, -0.3] {
+        for (name, (furthest, _)) in [
+            ("Mpc", way!(mpc, start, none)),
+            ("Ilqr", way!(ilqr, start, none)),
+            ("SamplingMpc", way!(sampling, start, none)),
+        ] {
+            assert!(
+                furthest > 6.0,
+                "{name} {start}: it got better, {furthest}. Update the docs"
+            );
+        }
+    }
+}
+
+/// A solver that looks around can hand over to one that is exact. Each input stays at its own step, whatever rounding does to the
+/// times in between.
+#[test]
+fn a_plan_of_one_solver_starts_another() {
+    let start = Vector2::new(0.3, 0.0_f32);
+    let mut rng = Rng(7);
+    for n in 1..2000_u16 {
+        let step = f32::from(n) * 1e-4;
+        let mut rough = SamplingMpc::<f32, _, 2, 1, 30>::new(Upright, step, Combine::Best);
+        rough.suggest(SMatrix::from_fn(|_, _| {
+            (rng.normal() as f32).clamp(-5.0, 5.0)
+        }));
+        let mut exact = Mpc::<f32, _, 2, 1, 30>::new(Upright, step);
+        assert!(exact.suggest_from(&start, &rough.plan()));
+        assert_eq!(exact.inputs(), rough.inputs(), "steps of {step} s");
+    }
+}
+
+/// Says how old it is, and nothing after 0.12 s.
+struct Aging;
+
+impl Policy for Aging {
+    type Scalar = f32;
+    type State = Vector2<f32>;
+    type Command = Vector1<f32>;
+
+    fn command(&self, _: &Vector2<f32>, age: f32) -> Option<Vector1<f32>> {
+        (age < 0.12).then_some(Vector1::new(age))
+    }
+}
+
+#[test]
+fn a_policy_is_asked_at_the_right_times_and_kept_to_the_limits() {
+    let start = Vector2::new(0.1, 0.0);
+    let mut control = Mpc::<f32, _, 2, 1, 3>::new(Upright, 0.05);
+    assert!(control.suggest_from(&start, &Aging));
+    let asked = control.inputs() - SMatrix::<f32, 1, 3>::new(0.0, 0.05, 0.1);
+    assert!(asked.amax() < 1e-6, "{asked}");
+
+    // The motor cannot do more than 5.
+    assert!(control.suggest_from(&start, &Constant::new(Vector1::new(-80.0))));
+    assert_eq!(*control.inputs(), SMatrix::<f32, 1, 3>::repeat(-5.0));
+
+    // A policy that does not know what to do changes nothing.
+    let mut longer = Ilqr::<f32, _, 2, 1, 4>::new(Upright, 0.05);
+    longer.suggest(SMatrix::repeat(0.5));
+    assert!(!longer.suggest_from(&start, &Aging));
+    assert_eq!(*longer.inputs(), SMatrix::<f32, 1, 4>::repeat(0.5));
+    let nowhere = Vector2::new(f32::NAN, 0.0);
+    assert!(!longer.suggest_from(&nowhere, &holds_upright()));
+    assert_eq!(*longer.inputs(), SMatrix::<f32, 1, 4>::repeat(0.5));
+}
+
+/// The docs of [`Mpc`] and [`Ilqr`] say what one wrong reading does to a plan, and how to refuse it.
+#[test]
+fn a_wrong_reading_that_is_refused_does_no_harm() {
+    const DT: f32 = 0.05;
+    /// Stands upright, and gets one wrong reading. Gives the furthest that it gets from there, and how many readings were
+    /// refused.
+    macro_rules! furthest {
+        ($planner:expr, $refuses:expr, $wrong:expr, $seed:expr) => {{
+            let mut rng = Rng($seed);
+            let mut noise = |size: f32| rng.normal() as f32 * size;
+            let mut control = $planner;
+            let mut x = Vector2::new(noise(0.02), 0.0);
+            control.suggest(straight_back(x));
+            // Where the last plan leads, and the time since then.
+            let (mut expected, mut time) = (None, 0.0);
+            let (mut furthest, mut refused) = (0.0_f32, 0);
+            for i in 0..260 {
+                let mut reading = x + Vector2::new(noise(0.001), noise(0.01));
+                if i == 60 {
+                    reading += $wrong;
+                }
+                let far = |expected: &Vector2<f32>| {
+                    let off = reading - expected;
+                    off[0].abs() > 0.05 || off[1].abs() > 0.5
+                };
+                let u = if let Some(expected) = expected.take().filter(far)
+                    && $refuses
+                {
+                    // Not twice in a row: what the next reading says as well is real.
+                    refused += 1;
+                    time += DT;
+                    control.plan().command(&expected, DT).unwrap()[0]
+                } else {
+                    let decision = control.step(&reading, Elapsed::seconds(time)).unwrap();
+                    expected = Some(upright_after(reading, decision.input[0]));
+                    time = DT;
+                    decision.input[0]
+                };
+                x = upright_after(x, u) + Vector2::new(0.0, noise(0.01));
+                furthest = furthest.max(x[0].abs());
+            }
+            (furthest, refused)
+        }};
+    }
+    // Plans of 1.5 s.
+    let mpc = Mpc::<f32, _, 2, 1, 30>::new(Upright, DT)
+        .with_feedback(Vector2::new(1.0, 0.01), Vector1::new(0.01));
+    let ilqr = Ilqr::<f32, _, 2, 1, 30>::new(Upright, DT);
+    for wrong in [Vector2::new(0.0, 5.0), Vector2::new(1.0, 0.0)] {
+        for seed in 1..=10 {
+            for (furthest, refused) in [
+                furthest!(mpc, true, wrong, seed),
+                furthest!(ilqr, true, wrong, seed),
+                furthest!(ilqr.in_real_time(), true, wrong, seed),
+            ] {
+                assert_eq!(refused, 1, "{wrong} {seed}");
+                assert!(furthest < 0.05, "{wrong} {seed}: {furthest}");
+            }
+        }
+        // Otherwise, it goes around once.
+        for (furthest, _) in [
+            furthest!(mpc, false, wrong, 1),
+            furthest!(ilqr, false, wrong, 1),
+        ] {
+            assert!(furthest > 3.0, "it got better: {furthest}. Update the docs");
+        }
+    }
 }

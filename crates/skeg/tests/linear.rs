@@ -323,32 +323,119 @@ fn a_known_push_leaves_no_error() {
     assert!(settle(false) > 0.05, "{}", settle(false));
 }
 
-/// A gust makes the cart faster than allowed. With a price, that is over as soon as the cart has braked.
-/// Without one, the prices have grown meanwhile.
+/// A gust makes the cart faster than allowed. That is over as soon as the cart has braked, whether it has a price of its own
+/// or the usual one.
 #[test]
 fn a_gust_that_breaks_a_limit() {
     let model = cart(0.1);
     let task = cart_task(1.0).with_outputs(RowVector2::new(0.0, 1.0), Range::within(0.5));
-    let control = LinearMpc::<f64, 2, 1, 20, 1>::new(task, 0.1).unwrap();
-    let mut control = control.with_price(100.0).cast::<f32>();
-    let mut x = Vector2::new(-3.0, 0.0);
-    let (mut stuck, mut last_stuck) = (0, 0);
-    for k in 0..100 {
-        if k == 20 {
-            x[1] += 0.8;
+    let usual = LinearMpc::<f64, 2, 1, 20, 1>::new(task, 0.1).unwrap();
+    // How many plans were stuck, how many were not solved, and the last such step.
+    let run = |control: LinearMpc<f64, 2, 1, 20, 1>| {
+        let mut control = control.cast::<f32>();
+        let mut x = Vector2::new(-3.0, 0.0);
+        let (mut stuck, mut unsolved, mut last) = (0, 0, 0);
+        for k in 0..100 {
+            if k == 20 {
+                x[1] += 0.8;
+            }
+            let decision = control.step(&x.cast(), Elapsed::seconds(0.1)).unwrap();
+            assert!(decision.input.amax() <= 1.0);
+            stuck += u32::from(decision.status == Status::Stuck);
+            if decision.status != Status::Solved {
+                assert!(decision.excess > 0.0);
+                // As hard as it can.
+                assert!(decision.input[0] < -0.99, "{decision:?}");
+                (unsolved, last) = (unsolved + 1, k);
+            }
+            x = model.transition * x + model.input * decision.input.cast();
         }
-        let decision = control.step(&x.cast(), Elapsed::seconds(0.1)).unwrap();
-        assert!(decision.input.amax() <= 1.0);
-        if decision.status == Status::Stuck {
-            assert!(decision.excess > 0.0);
-            // As hard as it can.
-            assert!(decision.input[0] < -0.99, "{decision:?}");
-            (stuck, last_stuck) = (stuck + 1, k);
+        assert!(x.norm() < 0.01, "{x}");
+        (stuck, unsolved, last)
+    };
+    let (stuck, unsolved, last) = run(usual.with_price(100.0));
+    assert!(stuck >= 6 && last < 30, "{stuck} {unsolved} {last}");
+    // The usual price is higher, so it can take more rounds than there are to see that a limit cannot be kept.
+    let (stuck, unsolved, last) = run(usual);
+    assert!(
+        stuck > 0 && unsolved < 10 && last < 30,
+        "{stuck} {unsolved} {last}"
+    );
+    let (stuck, ..) = run(usual.with_price(f64::INFINITY));
+    assert_eq!(stuck, 0, "it got better. Update the docs");
+}
+
+/// The farther the target, the more it is worth to break a limit. The usual price grows along, so the cart still keeps to its
+/// speed limit.
+#[test]
+fn a_target_far_away_is_no_reason_to_speed() {
+    let model = cart(0.1);
+    let task = cart_task(1.0).with_outputs(RowVector2::new(0.0, 1.0), Range::within(0.5));
+    let usual = LinearMpc::<f64, 2, 1, 20, 1>::new(task, 0.1).unwrap();
+    let fastest = |mut control: LinearMpc<f32, 2, 1, 20, 1>, far: f32| {
+        let (mut x, mut fastest) = (Vector2::<f64>::zeros(), 0.0_f64);
+        control.set_target(Vector2::new(far, 0.0), Vector1::zeros());
+        for _ in 0..100 {
+            let decision = control.step(&x.cast(), Elapsed::seconds(0.1)).unwrap();
+            assert!(decision.status != Status::Stuck, "{far}: {decision:?}");
+            x = model.transition * x + model.input * decision.input.cast();
+            fastest = fastest.max(x[1]);
         }
-        x = model.transition * x + model.input * decision.input.cast();
+        fastest
+    };
+    for far in [3.0, 30.0, 300.0, 3000.0] {
+        let speed = fastest(usual.cast(), far);
+        assert!(speed < 0.51, "{far}: {speed}");
     }
-    assert!(stuck >= 6 && last_stuck < 30, "{stuck} {last_stuck}");
-    assert!(x.norm() < 0.01, "{x}");
+}
+
+/// If the limits can be kept, the plan with the usual price is the one that keeps them, whatever the units of the outputs are
+/// and however little the errors cost.
+#[test]
+fn the_usual_price_is_high_enough() {
+    let mut rng = Rng(3);
+    let mut counted = 0;
+    for case in 0..600 {
+        let model = Sampled {
+            transition: Matrix2::new(1.0, 0.1 * rng.normal(), 0.1 * rng.normal(), 1.0),
+            input: Matrix2::from_fn(|_, _| 0.1 * rng.normal()),
+        };
+        let effort = Matrix2::identity() * [0.01, 1.0, 100.0][case % 3];
+        let Ok(mut task) = LinearTask::new(model, Matrix2::identity(), effort, Range::within(1.0))
+        else {
+            continue;
+        };
+        // The end may cost nothing, and errors next to nothing.
+        if case % 2 == 0 {
+            (task.last, task.error) = (Matrix2::zeros(), task.error * 1e-5);
+        }
+        let unit = [1e-3, 1.0, 1e3][case / 6 % 3];
+        let along = RowVector2::new(rng.normal(), rng.normal());
+        let task = task.with_outputs(along * unit, Range::within(0.3 * unit));
+        // It keeps the limit now, but may be far away to its sides.
+        let far = 10.0_f64.powf(rng.normal());
+        let state = Vector2::new(-along[1], along[0]).normalize() * far;
+        let usual = LinearMpc::<f64, 2, 2, 15, 1>::new(task, 0.1).unwrap();
+        let tolerance = 1e-7 * unit.min(1.0);
+        let usual = usual.with_tolerance(tolerance).with_rounds(20_000);
+        let mut strict = usual.with_price(f64::INFINITY);
+        let is_possible = strict.step(&state, start()).unwrap().status == Status::Solved;
+        let mut free = usual.with_price(0.0);
+        free.step(&state, start()).unwrap();
+        if !is_possible || (free.inputs() - strict.inputs()).amax() < 1e-3 {
+            continue;
+        }
+        counted += 1;
+        let mut usual = usual;
+        let decision = usual.step(&state, start()).unwrap();
+        let off = (usual.inputs() - strict.inputs()).amax();
+        assert!(
+            decision.status == Status::Solved && off < 1e-3,
+            "{case}: {off} {decision:?}"
+        );
+    }
+    println!("{counted} plans that a limit changes");
+    assert!(counted > 100, "{counted}");
 }
 
 /// The gains come from sums of squares, so a design in `f32` is as good as one in `f64`, also with short
@@ -493,4 +580,52 @@ fn hopeless_systems_still_get_a_plan() {
     }
     println!("{stuck} plans were stuck or late");
     assert!(stuck > 100, "they are not hopeless enough");
+}
+
+/// One reading that is far off, such as from a sensor with a glitch, asks for what no plan can do. With the usual
+/// price or one of its own, a controller forgets that at once. Limits that count more than anything else take seconds.
+#[test]
+fn one_absurd_reading_does_no_lasting_harm() {
+    let model = cart(0.1);
+    let task = cart_task(2.0).with_outputs(RowVector2::new(1.0, 0.0), Range::within(1.0));
+    let control = LinearMpc::<f64, 2, 1, 20, 1>::new(task, 0.1).unwrap();
+    // How far the cart gets from the middle, how many plans were not solved, and where it ends.
+    let run = |control: LinearMpc<f64, 2, 1, 20, 1>, absurd: Option<f64>| {
+        let (mut control, mut x) = (control, Vector2::new(0.7, 0.6));
+        let mut input = control.step(&x, start()).unwrap().input;
+        let (mut furthest, mut unsolved) = (0.0_f64, 0);
+        for n in 0..100 {
+            x = model.transition * x + model.input * input;
+            furthest = furthest.max(x[0].abs());
+            let reading = match absurd {
+                Some(far) if n == 0 => Vector2::new(far, 0.0),
+                _ => x,
+            };
+            let decision = control.step(&reading, Elapsed::seconds(0.1)).unwrap();
+            unsolved += u32::from(decision.status != Status::Solved);
+            input = decision.input;
+        }
+        (furthest, unsolved, x)
+    };
+    let (usual, ..) = run(control, None);
+    for control in [control, control.with_price(100.0)] {
+        for far in [1e3, 1e6] {
+            let (furthest, unsolved, end) = run(control, Some(far));
+            println!(
+                "{far}: {furthest} m instead of {usual} m, {unsolved} plans not solved, ends at {end}"
+            );
+            // The wall is at 1 m. The command for the absurd reading acts for one step, which costs a few cm.
+            assert!(
+                furthest < 1.0 && furthest < usual + 0.05,
+                "{far}: {furthest}"
+            );
+            assert!(unsolved <= 3, "{far}: {unsolved}");
+            assert!(end.norm() < 0.05, "{far}: {end}");
+        }
+    }
+    let (furthest, unsolved, _) = run(control.with_price(f64::INFINITY), Some(1e3));
+    assert!(
+        furthest > 2.0 && unsolved > 30,
+        "it got better: {furthest} {unsolved}. Update the docs"
+    );
 }

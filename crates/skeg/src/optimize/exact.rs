@@ -56,18 +56,26 @@ use num_traits::float::FloatCore;
 
 use super::{
     Decision, Status,
-    linear::{LinearTask, cast, number, whole_steps},
+    linear::{LinearTask, cast, number, usual_push, whole_steps},
     sets::{Cast, Set},
     tube::{Planner, Tube},
 };
 use crate::{
     Anytime, Controller, Elapsed,
     design::DesignError,
+    format::Format,
     real::{Real, all_finite, real, symmetric},
 };
 
 /// So many turns, it changes all limits that look wrong at once. Then it goes on one after the other.
 const BOLD: u32 = 10;
+
+/// The usual price in terms of what it takes to keep an output from going one unit of the state too far. (Of 2348 random plans that
+/// could keep their limits, 78 broke one with 10, 40 with 20 and 24 with 40. With 100, `f32` loses digits while a limit cannot be kept.)
+const USUAL_PRICE: f64 = 40.0;
+
+/// The usual price is for a target up to this far away, in units of the state. Beyond that, it grows.
+const NEAR: f64 = 4.0;
 
 /// What an [`ExactMpc`] remembers: how hard its last plan pushed against each limit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +88,7 @@ const BOLD: u32 = 10;
     ))
 )]
 pub struct ExactMpcState<S, const V: usize> {
+    format: Format<1>,
     /// Above 0 at an upper limit, below 0 at a lower one, and 0 where there is room.
     pushes: SVector<S, V>,
     /// How much of a step has passed since the plan last moved on.
@@ -89,6 +98,7 @@ pub struct ExactMpcState<S, const V: usize> {
 impl<S: Real, const V: usize> ExactMpcState<S, V> {
     fn blank() -> Self {
         Self {
+            format: Format,
             pushes: SVector::zeros(),
             passed: S::zero(),
         }
@@ -149,7 +159,14 @@ pub struct ExactMpc<
     drift: SVector<S, N>,
     rounds: u32,
     tolerance: S,
-    price: S,
+    /// `None` for the usual one.
+    price: Option<S>,
+    /// What the usual price is close to the target.
+    usual_price: S,
+    /// The least and the largest value of each number of the state in the targets.
+    goals: [SVector<S, N>; 2],
+    /// How hard a limit of an output may push in the present plan.
+    hardest: S,
     /// How much room to leave at both ends of each range.
     room: SVector<S, V>,
     /// The same after the end of the plan, for each input and each output.
@@ -372,7 +389,10 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const V: usize, co
             drift: SVector::zeros(),
             rounds: 100,
             tolerance: real(1e-3),
-            price: task.last.diagonal().max() * real(10.0),
+            price: None,
+            usual_price: S::zero(),
+            goals: [SVector::zeros(); 2],
+            hardest: S::zero(),
             room: SVector::zeros(),
             last_room: (SVector::zeros(), SVector::zeros()),
             has_tube: false,
@@ -381,6 +401,7 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const V: usize, co
             run: None,
         };
         new.find_gains()?;
+        new.usual_price = usual_push(&new.task, &new.gains, &new.inverses) * real(USUAL_PRICE);
         let nothing = (SMatrix::zeros(), SMatrix::zeros());
         for i in 0..N {
             let unit = SVector::from_fn(|j, _| if i == j { S::one() } else { S::zero() });
@@ -509,7 +530,10 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const V: usize, co
             drift: cast(&self.drift),
             rounds: self.rounds,
             tolerance: number(self.tolerance),
-            price: number(self.price),
+            price: self.price.map(number),
+            usual_price: number(self.usual_price),
+            goals: self.goals.map(|goal| cast(&goal)),
+            hardest: number(self.hardest),
             room: cast(&self.room),
             last_room: (cast(&self.last_room.0), cast(&self.last_room.1)),
             has_tube: self.has_tube,
@@ -537,17 +561,19 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const V: usize, co
     }
 
     /// What it may cost at most to keep the limits of the outputs: so much for each unit beyond a limit,
-    /// after each step. It is 10 times the largest cost in [`last`](LinearTask::last) unless you change it.
+    /// after each step. Unless you change it, it is so high that a limit which can be kept nearly always is: in 99 % of the
+    /// random plans that we tried. It follows from how hard it is for the inputs to move the outputs, and doubles whenever the target is twice as
+    /// far away, from 4 units on. So a target far away is no reason to break a limit.
     ///
     /// As long as keeping a limit is worth less, the plan is the same as if it had to be kept. If that is
     /// impossible, there still is a best plan, which breaks the limits as little as makes sense, and its
     /// status is [`Stuck`](Status::Stuck). (This is known as an exact penalty, or soft constraints.)
     ///
-    /// If a limit breaks although it need not, raise it. But a very high one takes more turns, and beyond some 100 times
-    /// that cost, `f32` runs out of digits.
+    /// If a limit breaks although it need not, raise it. But a very high one takes more turns, and in `f32`, it costs digits while a
+    /// limit cannot be kept.
     #[must_use]
     pub const fn with_price(mut self, price: S) -> Self {
-        self.price = price;
+        self.price = Some(price);
         self
     }
 
@@ -619,6 +645,10 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const V: usize, co
     ///
     /// It does not move on by itself. Set it again before each step.
     pub fn set_path(&mut self, states: SMatrix<S, N, H>, inputs: SMatrix<S, M, H>) {
+        self.goals = [
+            SVector::from_fn(|i, _| states.row(i).min()),
+            SVector::from_fn(|i, _| states.row(i).max()),
+        ];
         let mut slopes = (-(self.task.error * states), -(self.task.effort * inputs));
         let last = -(self.task.last * states.column(H - 1));
         slopes.0.set_column(H - 1, &last);
@@ -662,6 +692,23 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const V: usize, co
         })
     }
 
+    /// What keeping a limit may cost in a plan from here.
+    fn price_from(&self, state: &SVector<S, N>) -> S {
+        self.price.unwrap_or_else(|| {
+            let far = self.goals.iter().fold(S::zero(), |far, goal| {
+                FloatCore::max(far, (state - goal).amax())
+            });
+            // In steps, because limits that already push as hard as they may would all have to change with it.
+            let two: S = real(2.0);
+            let (mut price, mut enough) = (self.usual_price, real::<S>(NEAR));
+            while enough < far && FloatCore::is_finite(price) {
+                price *= two;
+                enough *= two;
+            }
+            price
+        })
+    }
+
     /// The limits of a number, and how hard anything may push there.
     fn limits(&self, at: usize) -> (S, S, S) {
         let (i, room) = (at % (M + C), self.room[at]);
@@ -670,8 +717,7 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const V: usize, co
             (low + room, high - room, <S as FloatCore>::infinity())
         } else {
             let (low, high) = self.task.limits.ends(i - M);
-            // The slope of a square is twice the number, and everything here leaves out that 2.
-            (low + room, high - room, self.price * real(0.5))
+            (low + room, high - room, self.hardest)
         }
     }
 
@@ -710,7 +756,8 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const V: usize, co
             let hardest = self.limits(at).2;
             let is_high = push > S::zero();
             let work = &mut self.work;
-            work.pushes[at] = push;
+            // The price may have been higher for the last plan.
+            work.pushes[at] = FloatCore::max(FloatCore::min(push, hardest), -hardest);
             work.sides[at] = match (FloatCore::abs(push) >= hardest, is_high) {
                 (true, true) => Side::OverHigh,
                 (true, false) => Side::OverLow,
@@ -1065,6 +1112,7 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const V: usize, co
             return None;
         }
         self.memory = ExactMpcState {
+            format: Format,
             pushes: self.work.pushes,
             passed: run.passed,
         };
@@ -1117,6 +1165,8 @@ impl<S: Real, const N: usize, const M: usize, const H: usize, const V: usize, co
             self.run = None;
             return false;
         }
+        // The slope of a square is twice the number, and everything here leaves out that 2.
+        self.hardest = self.price_from(state) * real(0.5);
         // The time of a plan that was not finished counts as well.
         let waited = self.run.map_or_else(S::zero, |run| run.waited) + time.since_last;
         let left = whole_steps(self.memory.passed + waited / self.step, H);

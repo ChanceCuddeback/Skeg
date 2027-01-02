@@ -6,8 +6,14 @@ use skeg::{
     real::{Real, real},
 };
 use skeg_body::{
-    Aim, Base, Floating, Foot, Gait, Inertial, Joint, Link, Pose, Sense, State, Step, Touch, Walk,
-    Weights, Whole, WholeBody, Wish,
+    Aim, Base, Feel, Floating, Foot, Gait, Guess, HeightMap, Inertial, Joint, Limb, Link, Look,
+    Motor, Noise, Pose, Sense, State, Step, Touch, Walk, Weights, Whole, WholeBody, Wish,
+};
+
+use crate::{
+    eye::{Eye, Map},
+    jump::Jump,
+    motors,
 };
 
 /// Three for each leg.
@@ -81,6 +87,23 @@ pub fn feet<S: Real>(friction: f64) -> [Foot<S>; FEET] {
     })
 }
 
+/// Its parts, a bit larger than they are: a trunk, and a thigh and a shin for each leg.
+pub fn shape<S: Real>() -> [Limb<S>; 1 + 2 * FEET] {
+    let line = |link, ends: [[f64; 3]; 2], radius| Limb {
+        link,
+        ends: ends.map(|end| Vector3::from(end).map(real)),
+        radius: real(radius),
+    };
+    core::array::from_fn(|i| match i {
+        0 => line(None, [[-0.17, 0.0, 0.0], [0.17, 0.0, 0.0]], 0.08),
+        _ => line(
+            Some(3 * ((i - 1) / 2) + 1 + (i - 1) % 2),
+            [[0.0; 3], [THIGH, 0.0, 0.0]],
+            0.02,
+        ),
+    })
+}
+
 /// It believes that the ground is as slippery as that.
 pub fn control<S: Real>(friction: f64) -> Control<S> {
     WholeBody::new(
@@ -99,6 +122,11 @@ pub fn control<S: Real>(friction: f64) -> Control<S> {
         joints: real(0.01),
         feet: real(10.0),
     })
+}
+
+/// The motors that it really has. It is like robots that you can buy, so they are those of a [Go2](crate::go2), but without the second gear at the knees. Its controller does not know that.
+pub fn motors() -> [Motor<f64>; JOINTS] {
+    [motors::go2(); JOINTS]
 }
 
 /// On its feet with bent knees, on the ground at a height of 0.
@@ -207,9 +235,9 @@ pub fn story<S: Real>(time: S, state: &State<S, JOINTS>) -> Aim<S, JOINTS, FEET>
     aim
 }
 
-/// How it knows how it moves: from cheap sensors in the middle of its body, that expect some shaking.
-pub fn sense<S: Real>() -> Sense<S, JOINTS, FEET> {
-    let inertial = Inertial {
+/// Its gyroscope and its accelerometer: cheap ones that expect some shaking.
+pub fn inertial<S: Real>() -> Inertial<S> {
+    Inertial {
         pose: Pose {
             place: Vector3::new(real(0.02), S::zero(), real(0.03)),
             turn: UnitQuaternion::identity(),
@@ -218,17 +246,69 @@ pub fn sense<S: Real>() -> Sense<S, JOINTS, FEET> {
         acceleration_noise: real(2e-2),
         offset: real(0.02),
         drift: real(1e-4),
-    };
-    Sense::new(robot().cast(), feet(1.0), inertial, real(0.05)).with_round_feet(real(0.02))
+    }
+}
+
+/// How it knows how it moves: from cheap sensors in the middle of its body, that expect some shaking.
+pub fn sense<S: Real>() -> Sense<S, JOINTS, FEET> {
+    Sense::new(robot().cast(), feet(1.0), inertial(), real(0.05)).with_round_feet(real(0.02))
 }
 
 /// How it knows which feet stand if they have no switches.
 pub fn touch<S: Real>() -> Touch<S, JOINTS, FEET, 12> {
-    let sensor = Pose {
-        place: Vector3::new(real(0.02), S::zero(), real(0.03)),
-        turn: UnitQuaternion::identity(),
+    let noise = Noise {
+        speeds: real(0.05),
+        torques: real(0.3),
     };
-    Touch::new(robot().cast(), feet(1.0), sensor, real(8.0), real(0.005))
+    Touch::new(
+        robot().cast(),
+        feet(1.0),
+        inertial(),
+        noise,
+        real(8.0),
+        real(0.005),
+    )
+}
+
+/// A lidar and a depth camera like those of the [humanoid](crate::g1::eyes), at the front of its trunk. As made up as the robot is.
+pub fn eyes() -> [Eye<f64>; 2] {
+    let at = |place: [f64; 3], roll, pitch, noise| Eye {
+        link: None,
+        pose: Pose {
+            place: place.into(),
+            turn: UnitQuaternion::from_euler_angles(roll, pitch, 0.0),
+        },
+        noise,
+    };
+    [
+        at([0.25, 0.0, 0.1], core::f64::consts::PI, 0.0, [0.02, 0.0]),
+        at([0.23, 0.0, 0.05], 0.0, 0.8, [0.0, 0.005]),
+    ]
+}
+
+/// What it knows about the ground, at first nothing.
+pub fn map() -> Map {
+    HeightMap::new(Look {
+        cell: 0.04,
+        foot: 0.06,
+        rough: 0.02,
+        steep: 0.5,
+        // `Sense` drifts by up to 7 cm within 18 s and 4 m on level ground, and not while it stands.
+        wander: [0.002, 0.02],
+        unsure: 0.05,
+    })
+}
+
+/// How it feels what the ground is like. At first, it believes that it is as slippery as that, and it never believes in more.
+pub fn feel<S: Real>(friction: f64) -> Feel<S, JOINTS, FEET> {
+    let guess = Guess {
+        friction: real(friction),
+        slip: real(0.1),
+        noise: real(3e-3),
+        steep: real(0.1),
+        bends: real(0.1),
+    };
+    Feel::new(robot().cast(), feet(1.0), guess).with_round_feet(real(0.02))
 }
 
 /// How it takes steps: a trot, with 0.16 s for each step.
@@ -262,5 +342,23 @@ pub fn stroll<S: Real>(time: S) -> Wish<S> {
     Wish {
         moving: Vector2::new(c(ahead), c(left)),
         turning: c(turning),
+    }
+}
+
+/// A jump over some distance, from standing to standing. It believes that the ground is as slippery as `friction` says.
+pub fn jump(ahead: f64, friction: f64) -> Jump<JOINTS, FEET, { 3 * FEET }> {
+    let start = standing::<f64>();
+    let mut goal = start;
+    goal.pose.place.x += ahead;
+    Jump {
+        robot: robot(),
+        feet: feet(friction),
+        strongest: SVector::repeat(STRONGEST),
+        motors: None,
+        ends: [0, 1].map(|end| SVector::from_fn(|i, _| ENDS[i % 3][end])),
+        start,
+        goal,
+        air: [20, 32],
+        flight: 0.24,
     }
 }

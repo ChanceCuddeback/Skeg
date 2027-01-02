@@ -40,9 +40,6 @@ pub const PELVIS: (f64, [f64; 3], [f64; 6]) = (
     ],
 );
 
-/// What a motor adds to the inertia of its joint, in kg m².
-pub const ROTOR: f64 = 0.01;
-
 /// Legs, waist and arms, and left before right.
 pub const PARTS: [Part; 29] = [
     Part {
@@ -699,6 +696,46 @@ pub const LIMBS: [(Option<usize>, [[f64; 3]; 2], f64); 23] = [
     (Some(5), [[0.01, 0.0, -0.03], [0.01, 0.0, 0.1]], 0.04),
     // 22: right foot
     (Some(11), [[0.01, 0.0, -0.03], [0.01, 0.0, 0.1]], 0.04),
+];
+
+/// The rest of its parts. They are so small or so far inside that nothing hits them, but its eyes see them.
+pub const REST: [(Option<usize>, [[f64; 3]; 2], f64); 6] = [
+    // 0: left ankle
+    (
+        Some(4),
+        [[0.0011, 0.0039, -0.0003], [-0.0084, 0.0171, -0.003]],
+        0.0187,
+    ),
+    // 1: right ankle
+    (
+        Some(10),
+        [[-0.0034, 0.0041, -0.0015], [-0.0072, 0.0153, 0.0013]],
+        0.0195,
+    ),
+    // 2: left inner shoulder
+    (
+        Some(15),
+        [[-0.014, 0.01, 0.04], [0.014, 0.01, 0.04]],
+        0.0322,
+    ),
+    // 3: left inner wrist
+    (
+        Some(19),
+        [[0.0, -0.0003, 0.0379], [-0.0002, -0.0003, 0.0001]],
+        0.0305,
+    ),
+    // 4: right inner shoulder
+    (
+        Some(22),
+        [[-0.014, 0.01, -0.04], [0.014, 0.01, -0.04]],
+        0.0322,
+    ),
+    // 5: right inner wrist
+    (
+        Some(26),
+        [[-0.0001, 0.0003, 0.0367], [0.001, 0.0001, 0.0]],
+        0.0312,
+    ),
 ];
 
 /// Those that could hit each other.

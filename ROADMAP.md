@@ -27,7 +27,8 @@ Version 0.1.1. Done:
   LQR, sampling), tubes against gusts, moving horizon estimation, small least-squares problems, a safety filter,
   allocation, tables, regions and funnels, tuning by trial, extremum seeking, and design for sampled systems.
 - **`skeg-body` and `skeg-ur`:** arms, robots with a free base, whole-body control, steps, and an estimate from a
-  robot's own sensors. In MuJoCo, a robot with four legs and a humanoid walk with it. A UR5e has its numbers.
+  robot's own sensors. In MuJoCo, a made-up robot with four legs, a Go2 and a humanoid walk with it. A UR5e has its numbers.
+- **`skeg-urdf`:** reads other robots from URDF files, and writes them as Rust code for a chip.
 - **`skeg-lab`:** the toolbox, and a comparison of `skeg` with it in
   [`tests/chip.rs`](crates/skeg-lab/tests/chip.rs).
 - **CI:** tests, lints and docs, and builds for Cortex-M0, Cortex-M4F, Cortex-M33 and RISC-V.
@@ -36,41 +37,8 @@ Clock cycles have been counted on an emulated Cortex-M4F. **Nothing has run on r
 
 ## Step 1: do what the docs say
 
-**Problem.** A review found places where the code does less than its docs promise, or where the docs promise too
-little to be safe.
-
-- **`design::lqr` accepts costs that are not valid.** It promises `NoSolution` if `error` is not symmetric or is
-  negative, but it never looks. A copy of its loop in NumPy gave a stabilizing gain for `diag(1, -0.5)`, and an
-  asymmetric cost became the average with its transpose, without a word. `steady_kalman` has the same gap for
-  `drift`. `skeg_lab_optimal::lqr` refuses asymmetric costs, but not negative ones either.
-- **The integral of a `Pid` has no limit of its own.** It only stops growing towards a limit that the output is
-  already at. If the proportional or derivative part holds the output at the opposite limit, the integral goes on
-  growing.
-- **A `Pid` cannot be told what really happened.** If something else takes over, such as a person or a second
-  controller behind it, its integral does not know. And there is no input for a command that is known in advance
-  (feedforward).
-- **Bad numbers panic.** `Pid::new` and `set_gains`, `StateFeedback::with_limit`, `butterworth`,
-  `ExtremumSeeker::new`, `Health::new` and `Mpc::new` do, as documented. That is fine for constants, but not for a
-  gain that arrives over a cable. Some newer constructors return an error already, such as those of `LinearMpc`,
-  `ExactMpc` and `Tube`.
-
-**What we add**
-
-- A check of both matrices in `lqr` and `steady_kalman`, with a tolerance for rounding, and in
-  `skeg_lab_optimal::lqr` as well.
-- Limits for the integral of a `Pid`, a way to tell it the command that was applied, so that it takes over without
-  a jump (tracking, or bumpless transfer), and a feedforward input.
-- A `try_` variant that returns an error for each of these constructors and setters. The ones that panic stay, and
-  call it.
-
-**Done when**
-
-- Random asymmetric and negative costs all give `NoSolution`, and costs that are 0 in some directions still work.
-- In a test, the integral stays within its limits for any sequence of inputs, also while a large derivative holds
-  the output at the other end.
-- After ten seconds of manual control, the first command of the `Pid` differs from the last manual one by no more
-  than what the present error calls for.
-- Every `try_` variant has a test with NaN, infinity and numbers out of range, and none panics.
+Done. [The plan after the review](docs/plans/2026-12-28-after-the-review.md) says what was found, and what nobody has
+looked at.
 
 ## Step 2: evidence without hardware
 
@@ -223,8 +191,6 @@ nothing helps with that. `learn` does not help either: it learns how large noise
 - `Controller` is also what filters and `Health` implement. The output of `Health` is an option, so its `step`
   returns `Option<Option<Report>>`.
 - `None` does not say what was wrong: the time, the input, or a computation that failed.
-- States that were saved by 0.1.0 cannot be read by 0.1.1, and nothing in the bytes says which version they are
-  from. There is no changelog.
 - All crates share one version, so a new kind of plot in the lab would be a new version of `skeg`.
 - [Surf](https://github.com/ChanceCuddeback/Surf) depends on a bare git revision, which says nothing about what
   changed since the last one.
@@ -232,14 +198,12 @@ nothing helps with that. `learn` does not help either: it learns how large noise
 **What we add**
 
 - A name for the trait that fits all that implement it, and a reason instead of `None`.
-- A number for the format of each saved state, and a `CHANGELOG.md` with every change of one.
 - Versions for `skeg`, `skeg-body` and `skeg-ur` that do not follow those of the lab.
 - A git tag for each version. Skeg stays a git dependency, and Surf pins a tag.
 
 **Done when**
 
 - Every refused input in the tests says why, and the enum of reasons can grow.
-- Bytes from another format are refused with an error, and never read as something else.
 - Every tag has an entry in the changelog, and the version in the manifests matches it.
 - Surf builds with the tagged version, and its recordings of the present format either replay to the same bits or
   are refused.
@@ -292,9 +256,10 @@ one to the next.
 
 ## Longer term
 
-- **Orientations in `Mpc` and `Mhe`.** The design is in
+- **Orientations in `Mhe`.** `Mpc` and `Ilqr` have them. How is in
   [`docs/SKEG.md`](docs/SKEG.md#orientations-in-the-optimizer).
 - **Problems written in Python** that become Rust code, as in OpEn. The solver would not have to change.
+- **Motors like real ones.** They get weaker the faster they turn, in the simulations. `WholeBody` can know that. What is left is in [a plan](docs/plans/2026-12-28-real-motors.md): a planner for jumps that uses it well, friction with a source, and heat.
 - **Robots with many joints.** [`docs/MULTIBODY.md`](docs/MULTIBODY.md#what-to-do-next) has its own order: slopes
   in closed form, rougher ground, contact on a computer.
 

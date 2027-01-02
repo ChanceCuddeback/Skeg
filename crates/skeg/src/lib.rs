@@ -11,8 +11,10 @@ mod elapsed;
 pub mod feedback;
 #[cfg(feature = "nalgebra")]
 pub mod filter;
+mod format;
 #[cfg(feature = "nalgebra")]
 pub mod health;
+mod invalid;
 #[cfg(feature = "nalgebra")]
 pub mod kalman;
 #[cfg(feature = "nalgebra")]
@@ -48,6 +50,7 @@ mod uncertain;
 
 pub use either::Either;
 pub use elapsed::{Anytime, Constant, Controller, Elapsed, Policy};
+pub use invalid::Invalid;
 #[cfg(feature = "nalgebra")]
 pub use nalgebra;
 pub use uncertain::Uncertain;

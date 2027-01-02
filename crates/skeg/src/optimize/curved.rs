@@ -29,6 +29,9 @@ pub(super) type Sloped<S, const N: usize, const M: usize> = Curved<S, N, M, Stra
 pub(super) trait Order<S, const N: usize, const M: usize>:
     Copy + Debug + PartialEq + 'static
 {
+    /// What [`Number::ORDER`] is with this.
+    const ORDER: usize;
+
     /// For a number whose slopes never change.
     fn none() -> Self;
 
@@ -62,6 +65,8 @@ pub(super) trait Order<S, const N: usize, const M: usize>:
 pub(super) struct Straight;
 
 impl<S: Real, const N: usize, const M: usize> Order<S, N, M> for Straight {
+    const ORDER: usize = 1;
+
     fn none() -> Self {
         Self
     }
@@ -134,6 +139,8 @@ fn each_lower<S: Real, const D: usize>(
 }
 
 impl<S: Real, const N: usize, const M: usize> Order<S, N, M> for Bends<S, N, M> {
+    const ORDER: usize = 2;
+
     fn none() -> Self {
         Self {
             xx: SMatrix::zeros(),
@@ -255,6 +262,8 @@ impl<S: Real, const N: usize, const M: usize, B: Order<S, N, M>> Curved<S, N, M,
 }
 
 impl<S: Real, const N: usize, const M: usize, B: Order<S, N, M>> Number<S> for Curved<S, N, M, B> {
+    const ORDER: usize = B::ORDER;
+
     fn value(self) -> S {
         self.value
     }

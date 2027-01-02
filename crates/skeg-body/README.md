@@ -72,12 +72,14 @@ A `Tree` stands on the ground. A `Floating` is the same tree on a `Base` that is
 | How heavy is it? | `Floating::mass` | mass matrix |
 | How do points move? | `Floating::point`, `Floating::moving_point`, `Floating::jacobian` | |
 | How much does it move and turn as a whole? | `Floating::momentum`, `Floating::center_of_mass` | centroidal momentum |
-| Where is it a moment later? | `Floating::step` | simulation, by the Runge-Kutta method |
+| Something holds some of its points, such as the ground its feet. How does it speed up, and what pushes them? | `Floating::held` | constrained forward dynamics |
+| Where is it a moment later? | `Floating::step`, and `State::coast` for plans | simulation, by the Runge-Kutta and the semi-implicit Euler method |
 
 The base **moves in the axes of the room, and turns about its own axes.** Position sensors and gyroscopes see it like that, and [MuJoCo](https://mujoco.org) counts like that. A force on the base
 acts at the origin of its axes.
 
-`Pose` and `State` are no vectors, because an orientation is none. They implement `skeg::manifold::Manifold`, so the filters and `StateFeedback` of `skeg` work with them.
+`Pose` and `State` are no vectors, because an orientation is none. They implement `skeg::manifold::Manifold`, so the filters and `StateFeedback` of `skeg` work with them. They are
+also a `Space`, and most methods take numbers that carry slopes. So `Ilqr` and `Mpc` can plan with the whole robot.
 
 ### Standing on something
 
@@ -113,6 +115,36 @@ at a hip is close, but one that swings at it is urgent. These limits give way if
 
 It works for any robot, also for two arms on one table. Nothing plans a way around: a hand that wants to go through a hip stops in front of it.
 
+### Hands, and anything else that should be somewhere
+
+A `Reach` is a part of a robot that should be somewhere: a hand, a tool, a camera or a foot. It works for any link. There are two things to do with it.
+
+**While the robot moves,** `Reach::pulls` says how all joints should speed up so that the hand goes to a place and stays there, and `WholeBody::step_towards` does that along with everything else:
+
+```text
+let pulls = hand.pulls(control.robot(), &state, &sought, 100.0);
+let effort = control.step_towards::<6, J, 16, C>(&state, &aim, &pulls, &bounds);
+```
+
+Here `J` is the number `K` of your `WholeBody`, and 6 more. The aim can come from `Walk`, so a robot can reach for something and still take a step if somebody pushes it.
+
+**Before it moves,** `Posture` finds out how to stand so that the hand is there (inverse kinematics). It works for arms on a table as well as for a whole humanoid. You say what should be where with
+`Reach::steps`, and what must not happen: `Limbs::gaps` keeps limbs apart, and `Floating::balance` keeps the center of mass above the feet. Ends of joints always hold.
+
+Both take the same simple things, a `Pull` and a `Bound`: a direction in which the robot can move, and how far it should go or has to go at least. So you can add your own.
+
+In the example `reach`, a humanoid puts its hand on a shelf, far to its side and close to the ground, to less than 1 mm and in a few ms on a PC. And while it stands in `MuJoCo` and somebody shoves it with 120 N, its hand
+draws a circle, and is never off by more than 13 mm.
+
+### Plans for the whole body
+
+`skeg::optimize::ilqr` can plan with a `Floating`, because that says how everything changes with its state. In the example `jump`, a robot with four legs and a humanoid both plan a jump of 30 cm, with
+the same code. They only know when their feet leave the ground and when they are back. That the ground cannot pull, how slippery it is, and what motors and joints can do are limits of the plan. In `MuJoCo`,
+which knows nothing about the plan, they land 27 cm further ahead and stand.
+
+**This is for a computer.** For 60 steps, the robot with 12 joints takes some seconds, and the humanoid 7 minutes. And a planner uses every mistake of a model: with steps of 20 ms, it first let a hip kick
+with 38 rad/s, and got speed from nowhere. So look at what comes out, and do not trust a plan only because it is `Solved`.
+
 ### Taking steps, on any number of legs
 
 `Walk` decides when a robot takes a step and where to, and `WholeBody` finds the torques for that. You say how fast it should go and turn, and which feet touch the ground. If nobody
@@ -125,60 +157,119 @@ it to keep going. For that, you give it a `Gait`: which feet step together, how 
 groups are. So the same code trots, paces, lifts one leg at a time, and walks on two legs, all with the speed that you ask for. Before it takes the first step, it shifts its weight if it has to.
 If it falls so fast that a step would get too long, it takes it earlier.
 
-In `examples/ua-legs`, it steers two robots in `MuJoCo`: a made-up one with four legs and 12 kg (`trot`), and the G1 of Unitree, a humanoid with 29 joints and 33 kg (`humanoid`). Somebody
-shoves them for 0.1 s. 120 N make the first one 1 m/s faster, and 330 N the second one. How many of 15 shoves they survive, in several directions and at several moments:
+In `examples/ua-legs`, it steers three robots in `MuJoCo`: a made-up one with four legs and 12 kg (`trot`), and two of Unitree, the Go2 with four legs and 16 kg (`tests/go2.rs`), and the G1, a humanoid with 29 joints and 33 kg
+(`humanoid`). **They only have their own sensors:** a gyroscope, an accelerometer, their joints and the currents of their motors, all with noise and errors. Nobody tells them where they are, and their feet have no switches. Their motors get weaker the faster they
+turn, as real ones do (`Motor`).
 
-| | 90 N | 120 N | 150 N | 180 N | 210 N | 240 N | 270 N |
-|---|---|---|---|---|---|---|---|
-| four legs, stands, and may not step | 15 | 6 | 0 | | | | |
-| four legs, stands, and `Walk` may step | | | 15 | 15 | 14 | 15 | 6 |
-| four legs, trots | | | 15 | 15 | 15 | 14 | 7 |
-| humanoid, stands | | | 15 | 15 | 15 | 15 | 15 |
-| humanoid, walks | | | 15 | 15 | 15 | 15 | 15 |
+Somebody shoves them for 0.1 s. 120 N make the first one 1 m/s faster, 160 N the second one, and 330 N the third one. How many of 15 shoves they survive, in several directions and at several moments
+(`python py/mujoco_legs.py --table`):
 
-And of 60, with a delay of 2 ms, 2 kg that they do not know about, and plates of up to 2 cm on the ground (`python py/mujoco_legs.py --table`):
+| | 150 N | 180 N | 210 N | 240 N | 270 N |
+|---|---|---|---|---|---|
+| humanoid, stands | 15 | 15 | 15 | 15 | 15 |
+| humanoid, walks | 15 | 15 | 15 | 15 | 15 |
+
+And of 60, with a delay of 2 ms, 2 kg that they do not know about, and plates of up to 2 cm on the ground:
 
 | | 90 N | 120 N | 150 N | 180 N |
 |---|---|---|---|---|
-| four legs, somebody tells it its state, with noise | 60 | 60 | 60 | 59 |
-| four legs, only its own sensors | 60 | 60 | 60 | 60 |
-| humanoid, somebody tells it its state, with noise | 60 | 59 | 59 | 60 |
-| humanoid, only its own sensors | 60 | 60 | 58 | 58 |
-| four legs, also without switches in its feet | 59 | 60 | 57 | 54 |
-| humanoid, also without switches in its feet | 27 | 28 | 25 | 25 |
+| four legs | 60 | 60 | 58 | 60 |
+| Go2 | 60 | 60 | 60 | 59 |
+| humanoid | 60 | 60 | 58 | 57 |
+| humanoid, if it had switches in its feet | 60 | 58 | 56 | 55 |
+
+So switches in the feet would not help the humanoid. Before `Touch` weighed its sensors, it survived only 25 to 28 of 60 without them.
 
 Arms and legs are solid there. Those of the humanoid have their published shapes, and `Limbs` keeps them apart.
 
+The Go2 comes from its maker's URDF file, through [`skeg-urdf`](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg-urdf). It trots with the numbers of the made-up robot, and none of them was tuned for it. A controller can also
+know how strong its motors are at each speed (`WholeBody::with_motors`), see [what that brings](https://github.com/ChanceCuddeback/Skeg/blob/main/docs/plans/2026-12-28-real-motors.md#what-step-2-came-to).
+
 ### Slopes, ice and snow
 
-`Walk` expects level and firm ground, and `WholeBody` believes the friction that you tell it. How often robots are still up after they walked ahead, to the side and round a curve with their own
-sensors only, of 8 (`python py/mujoco_legs.py --terrain`). In snow, they walk for 4 s:
+Without help, `Walk` expects level and firm ground, and `WholeBody` believes the friction that you tell it. `Feel` and `HeightMap` tell them more. How often the humanoid is still up after it walked ahead, to the side
+and round a curve for 18 s, of 8 (`python py/mujoco_legs.py --terrain humanoid`, with `--how feels` and `--how feels+looks+exact`). In snow, it walks for 4 s. **No two runs are the same,** and the robot does not know any
+of that: where a slope or a stair begins, at which angle of up to 15° it comes to it, how high and deep each stair is, how slippery it is, up to 2 kg on its back, parts and motors that are off by up to 5 %, and a delay of 2 ms.
+It assumes a friction of 0.4 at first:
 
-| | humanoid, assumes a friction of 0.4 | humanoid, assumes 0.2 | four legs, assume 0.4 |
-|---|---|---|---|
-| level | 8 | 8 | 8 |
-| 5° up | 8 | 8 | 8 |
-| 5° down | 8 | 8 | 8 |
-| 8° up | 3 | 8 | 8 |
-| 8° down | 5 | 6 | 8 |
-| 10° up | 0 | 0 | 8 |
-| 10° down | 0 | 0 | 8 |
-| 15° up | 0 | 0 | 4 |
-| 15° down | 0 | 0 | 1 |
-| friction of 0.3 | 8 | 8 | 8 |
-| friction of 0.2 | 0 | 8 | 8 |
-| friction of 0.15 | 0 | 8 | 4 |
-| friction of 0.1 | 0 | 0 | 0 |
-| snow, 1 cm | 6 | 8 | 8 |
-| snow, 2 cm | 3 | 2 | 8 |
-| snow, 3 cm | 1 | 2 | 8 |
-| snow, 4 cm | 0 | 1 | 8 |
-| packed snow (friction of 0.2, 1 cm) | 8 | 8 | 8 |
+| | with `Feel` | with `Feel`, eyes and a planner (`Exact`) |
+|---|---|---|
+| level | 8 | 8 |
+| 5° up | 8 | 8 |
+| 5° down | 8 | 8 |
+| 8° up | 8 | 8 |
+| 8° down | 8 | 6 |
+| 10° up | 7 | 8 |
+| 10° down | 8 | 6 |
+| 15° up | 3 | 5 |
+| 15° down | 0 | 4 |
+| stairs of 5 cm, up | 2 | 1 |
+| stairs of 5 cm, down | 1 | 0 |
+| stairs of 10 cm, up | 0 | 0 |
+| stairs of 10 cm, down | 1 | 0 |
+| friction of 0.3 | 8 | 8 |
+| friction of 0.2 | 6 | 7 |
+| friction of 0.15 | 8 | 6 |
+| friction of 0.1 | 2 | 6 |
+| snow, 1 cm | 4 | 7 |
+| snow, 2 cm | 0 | 2 |
+| snow, 3 cm | 0 | 0 |
+| snow, 4 cm | 1 | 0 |
+| packed snow (friction of 0.2, 1 cm) | 7 | 8 |
+| **all, of 176** | 98 | 106 |
 
-**So tell it less friction than there is.** If it believes in more, it pushes to the side harder than the ground can hold.
+- **Slopes of up to 10° and slippery ground work.** `Feel` alone is enough for that. Eyes and a planner help on 15° and on ice. Over all grounds, the difference is small enough to be chance.
+- **Loose snow and stairs are not solved.** The humanoid stumbles in snow of 2 cm and more, and hardly ever gets over a whole flight of stairs, with a way that also goes to the side and round a curve.
 
 Snow is a simple model there: columns of 5 cm that go down if something presses on them, and stay there. The number says how deep with 32 kPa, as below a humanoid on one foot. Nobody compared it
 with real snow. With `--controller`, the same grounds test any other controller that speaks like `in_mujoco`.
+
+**If `Walk` knows the ground, the body goes along the slope instead of level,** feet turn with the ground, and they go over the edge of a stair and come down behind it. For that, give `Walk::step_on` a `Terrain`, such as `Feel` or a `HeightMap`.
+15° is as far as the ankles of the humanoid turn, so there, a bit less friction or other noise is enough to make it fall.
+
+What was wrong before: a robot that walks *across* a slope has one leg above the other. It expected the ground at the height of the foot that stands, so the lower foot came down too late, and
+it had fallen too far to that side until then. Straight up or down, that hardly matters. That is why it fell in curves.
+
+**Whoever feels or sees a slope has to believe in enough friction for it:** more than the tangent of the slope, and about 0.2 on top for walking. The humanoid that assumes 0.2 walks on 8° as long as it does not
+know about it, and falls if it does, because then it never pushes hard enough along the slope to stay on it.
+
+### Three steps at a time
+
+`Walk::with_plan` looks for the best next three steps together (model predictive control over footsteps). It is a small quadratic program: steps as usual, legs that reach only so far and do not cross, and at the
+end, the robot has to be where it could go on forever. As long as nothing is in the way, the first step is almost the same as without it.
+
+It helps the humanoid a bit after very hard shoves, because later steps make up for what the first one cannot do. On slopes and for four legs, it makes no clear difference:
+
+| still up after a shove | one step | three steps |
+|---|---|---|
+| humanoid, simple floor in Rust, 240, 300 and 360 N, of 96 | 54 | 72 |
+| humanoid, `MuJoCo`, 330 and 400 N, of 30 | 27 | 30 |
+| four legs, `MuJoCo`, 240 and 270 N, of 30 | 20 | 20 |
+
+The two rows from `MuJoCo` are from robots with switches in their feet and ideal motors. Limits for friction in the plan did not help, so there are none.
+
+### Stairs, gaps and stones
+
+`Walk::step_by` asks a `Planner` where to step, so that each foot lands on one flat piece of ground. The planner also chooses how long the step takes, and how to push with flat feet meanwhile. `Pieces` finds those
+pieces in a `HeightMap`. There are six planners to choose from. On paper, `Exact` is the best. But for robots that only have their own sensors, **no planner is better than none so far**. The Go2 trots up stairs of 15 cm with its own eyes in 17 of 20 cases,
+and with a planner in 4: [how they compare, what works, and what does not](../../docs/FOOTHOLDS.md).
+
+### Feeling slopes, ice and snow
+
+`Feel` finds out with the feet alone what the ground is like, so that nobody has to guess it:
+
+- **How steep.** A flat foot shows a plane, and tips of legs remember where they stood. It is a `Terrain`, so `Walk::step_on` puts feet on slopes.
+- **How slippery.** `WholeBody` knows how the ground should push each foot, and `Touch` how it does. If it pushes less, and the foot moves away, that foot slides, and the ground pushes as much as friction
+  allows. Tell `WholeBody::believe` that.
+- **How soft.** If all points of a foot go down after it touched the ground, it sinks in, and the next one will, too.
+
+You say with a `Guess` how much friction it believes in at first, and that is also the most.
+
+It believes in 0.15 to 0.23 where 0.2 is true, and in 0.11 to 0.13 where 0.1 is. Slopes of up to 10° are off by about 1°. **It does not help in loose snow.** It knows that the feet sink in, but a humanoid still
+stumbles there.
+
+After a hard shove, a foot can really slide or seem to, and then it believes for a while that a usual floor is slippery: in 1 of 12 shoves of 180 N, and in 4 of 12 of 240 N, for up to 2.4 s or longer. It survived
+all of them.
 
 ### Knowing where it is
 
@@ -194,11 +285,41 @@ bit by bit, so noise in it hardly shakes the robot.
 
 ### Feeling the ground
 
-Without switches in its feet, a robot can still feel which of them stand. `Touch` knows how heavy the robot is, how it speeds up and what its motors do, so what is missing has to come from the
-ground. On a simple floor, it is off by 3 N of 118 N for the robot with four legs, and wrong about a foot 3 % of the time.
+Many robots have no switches in their feet, and they can still feel which of them stand. `Touch` knows how heavy the robot is, how it speeds up and what its motors do, so what is missing has to come from the
+ground. On a simple floor, it is off by 4 N of 118 N for the robot with four legs, and wrong about a foot 3 % of the time.
 
-**That is enough for four legs, but not yet for two.** On flat ground, the humanoid survives 23 of 30 shoves of 120 N with it, but on plates and with a load less than half, as you can see above. A robot
-with two legs has no other foot that helps if it notices one too late. So give it a sensor in each foot.
+- **Tell it how much noise there is.** The speed of a joint is off by a bit, and a bit within 2 ms is a lot of acceleration. If all joints count the same, that looks like 165 N at a foot of the humanoid, and with that, 76 of 85 steps seemed to land
+  while the foot was still in the air. `Touch` weighs everything by its noise (generalized least squares). That leaves 16 N, and 1 of 85.
+- **Give it what the motors really did,** from their currents, and from the same moment as the joints. If the torques are one step newer, each jump in them looks like a landing.
+- **It learns a load by itself.** If something is missing all the time, the robot carries something. That takes some seconds.
+
+### Seeing the ground
+
+`HeightMap` remembers what a lidar or a camera saw of the ground, as a grid of heights that goes along with the robot. It fuses points that are more or less sure, forgets with time and with the
+way, and is a `Terrain`. `spot` says how high and how steep the ground is below a foot, and `safe` finds the closest place where a foot can stand: flat, no edge, and nothing unknown.
+
+The eyes do not see what is close to the feet, so the robot has to remember that, and meanwhile what it believes about its own height drifts. So tell the map with `feel` when a foot stands. That
+corrects each height by how long ago somebody saw it. `python py/mujoco_sight.py` compares the map with the ground while robots walk with their own sensors, a simulated Livox MID-360 and a `RealSense`
+D435i. The height above the feet that stand is off by, in mm (the median, and what 95 % are below):
+
+| | around the feet, only eyes | around the feet, with `feel` | 0.3 to 1 m ahead |
+|---|---|---|---|
+| humanoid, level | 6 and 16 | 2 and 6 | 4 and 11 |
+| humanoid, 5° up | 7 and 66 | 3 and 10 | 4 and 13 |
+| humanoid, 10° up, until it falls | 7 and 32 | 3 and 13 | 3 and 12 |
+| humanoid, in front of stairs of 10 cm, until it falls | 7 and 35 | 3 and 30 | 6 and 39 |
+| humanoid, plates of up to 2 cm | 7 and 24 | 5 and 17 | 5 and 14 |
+| humanoid, snow of 2 cm, until it falls | 7 and 20 | 7 and 19 | 6 and 14 |
+| four legs, 10° up | 4 and 20 | 2 and 17 | 3 and 12 |
+
+(Most of that table is from before the eyes saw the robot's own legs. In a check on level ground, leaving those out made no difference.)
+
+On stairs, a safe place can be closer to an edge than the circle of a foot allows, by about a cell. For the humanoid, that was at most 4 cm of its 10 cm, except in less than 1 of 100 places.
+
+**Filter what your camera sees in the air.** Near edges, depth cameras mix what is near and far. The map ignores single points like that where it also sees the ground. But where nobody sees the ground, just
+in front of the feet, some of many agree by chance, and it believes them.
+
+In the examples, `Feel` says what is below the feet that stand, and the map what comes. If the map decides both, the humanoid fell more often on slopes, stairs and ice.
 
 ## One interface for all robots
 
@@ -213,8 +334,12 @@ and simulations never notice.
 
 ## Where the numbers come from
 
-From the maker, or from a URDF file. If each joint there has the axis `0 0 1`, the numbers mean the same here. `Tree::new` refuses what cannot be, such as an inertia that
+From the maker, or from a URDF file. [`skeg-urdf`](https://github.com/ChanceCuddeback/Skeg/tree/main/crates/skeg-urdf) reads one on a computer, and can write the links as Rust code for a chip. If you
+copy them by hand: if each joint there has the axis `0 0 1`, the numbers mean the same here. `Tree::new` refuses what cannot be, such as an inertia that
 no body has.
+
+How strong a motor is depends on how fast it turns. `Motor` says how much, from four numbers that some makers publish. With `WholeBody::with_motors`, a controller
+never asks its motors for more than they have at their speed. A Go2 jumps up to 14 % higher with that.
 
 Look out for `Link::rotor`, the inertia of the motor behind its gears. Makers seldom publish it, and for a light wrist it is most of what there is.
 
@@ -231,11 +356,19 @@ In `f32`, on an emulated Cortex-M4F at 168 MHz. A real chip is a bit slower, bec
 | `WholeBody::step` with four feet, if it stands | | 1.3 |
 | the same if something hit it and many limits matter, typically and at most | | 2.6 and 4.1 |
 | `Walk::step` | | 0.3 |
+| the same if it plans three steps, typically and at most | | 0.4 and 1.0 |
 | both together, typically and at most | | 2.0 and 4.0 |
 | `Sense::step`, with two and with four feet on the ground | | 0.6 and 1.0 |
 | `Touch::step` | | 0.3 |
+| `HeightMap::see`, for 100 points with their way from the camera to the room | | 0.46 |
+| `HeightMap::go`, `spot` | | 0.01, 0.03 |
+| `HeightMap::safe`, if the place is good and at most (0.2 m around) | | 0.05 and 1.7 |
+| `HeightMap::feel`, once for each step of a foot | | 1.1 |
+| `Feel::step`, and one `Feel::spot` | | 0.3 and 0.02 |
 
-The humanoid with 29 joints is too much for that chip: `Walk`, `Limbs` and `WholeBody` take 16 ms typically and 20 ms at most, `Sense` 1.1 to 1.8 ms and `Touch` 1.5 ms. `Limbs` alone is 2.9 ms
+`HeightMap` is for 64 x 64 cells there, which take 49 KB.
+
+The humanoid with 29 joints is too much for that chip: `Walk`, `Limbs` and `WholeBody` take 16 ms typically and 20 ms at most, `Sense` 1.1 to 1.8 ms, `Touch` 7.0 ms and `Feel` 0.3 ms. `Limbs` alone is 2.9 ms
 of that, for 90 pairs. On a PC, `Limbs` and `WholeBody` need 0.09 to 0.13 ms for it, so the computer of a real one has time to spare.
 
 The longer times are for a program with both robots, because the compiler then shares code between them. And for the UR5e:
@@ -249,14 +382,17 @@ The longer times are for a program with both robots, because the compiler then s
 
 - **No friction.** It is in the joints of every real robot, and often the largest error.
 - **`Follow` knows no limits** of positions, speeds or torques. For those, there is `skeg::safety`. `WholeBody` knows positions and torques.
-- **It cannot run or climb.** `Walk` always has some feet on the ground, and it expects that this is about level and firm. Plates of 2 cm and slopes of 5° are fine, but the
-  humanoid falls on 10° and in loose snow.
+- **It cannot run or climb.** `Walk` always has some feet on the ground, and it expects that this is about level and firm, unless a `Terrain` says something else. Without one,
+  plates of 2 cm and slopes of 5° are fine, but the humanoid falls on 10°. In loose snow, it falls anyway. On stairs, use `Walk::step_by` with a planner.
 - **`Walk` keeps still what does not walk.** Arms help with the balance, but only because `WholeBody` finds that this is best at the moment. Nothing plans ahead with them.
+- **`Feel` does not see ice before it steps on it.** While a robot stands still, its feet do not push sideways, so they feel nothing. It needs to know the pushes to about 2 % of the load. In the simulation,
+  `Touch` does. With gears that rub, it may not, and then force sensors in the feet are better.
 - **`Limbs` cannot always stop in time.** After hard shoves of 240 N and more, the arms of the humanoid sometimes still touch its body for a moment. It also does not feel that they touch.
 - **`Sense` does not see the room.** Its place, its height and which way it looks drift: in a minute with 14 shoves, its height by 10 cm, and its place by 4 cm. For a goal in the room, somebody
   has to tell it with `Sense::see`. It has to start while the robot stands still, and it expects level ground if feet are round.
 - **No simulation of contact.** `Floating::step` lets robots fall through the floor, unless you say how the floor pushes. For that, we use `MuJoCo`.
-- **No slopes along the state of a robot with a free base.** Only along forces, from `Floating::response`. The safety filter needs no more than that, but planners do.
+- **`Posture` finds the best posture nearby,** and no way there. If it gets stuck, start from somewhere else.
+- **Slopes come from numbers that carry them,** and not from formulas of their own. That is exact, but formulas would be some times faster.
 - **No closed loops of links.**
 
 ## How we know that it is right
@@ -270,7 +406,16 @@ For `WholeBody`, `MuJoCo` provides the numbers of 50 random robots on up to four
 1e-9, and pushes to 0.001 N. And it steers a robot with four legs and a humanoid in `MuJoCo`, with friction, round feet and shoves that it does not know about
 (`py/mujoco_legs.py`). What the ground really does to each foot is never more than 4 N off what it wanted, once it stands.
 
+For the plan of `Walk`, `py/steps_reference.py` moves the pendulum with `SciPy`, adds up all later steps one by one, and lets Clarabel find the best ones, for 60 random robots with 2 to 4 groups of feet.
+Places agree to 1e-5 m, and to 1 mm in `f32`.
+
 For `Sense`, there is a robot whose motion is known exactly. Without noise, it finds that motion to a few mm and mm/s. With noise, its errors are about as large as it says
 (10.4 instead of 9 for the usual measure, NEES, over 20 runs). The rest comes from the gyroscope, which tells the mean over the last step and so is half a step late.
+
+For `HeightMap`, numpy and scipy work out the same in other ways: many readings of a cell as one problem of least squares, what a foot tells as a normal distribution of all cells, and the plane
+below a foot (`py/map_reference.py`). They agree to 1e-7 m or better.
+
+Slopes along the state of a robot with a free base, also if something holds it, are the same as from small steps, and so are the slopes of slopes. For `Posture`, Drake looks for the same with its own inverse kinematics, for
+24 random trees with 12 joints. It never finds anything better.
 
 The numbers of the G1 come from `MuJoCo` Menagerie. Its forces, its center of mass and its feet are the same as those of the original there, to 1e-5 N m and 1e-8 m (`py/g1_links.py`).

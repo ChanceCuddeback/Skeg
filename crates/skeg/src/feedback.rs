@@ -48,7 +48,8 @@ use nalgebra::{SMatrix, SVector};
 use num_traits::float::FloatCore;
 
 use crate::{
-    Controller, Elapsed, Policy,
+    Controller, Elapsed, Invalid, Policy,
+    format::Format,
     kalman::{Actuated, Fused, Kalman, KalmanState, SensorModel},
     manifold::Manifold,
     real::{Real, all_finite},
@@ -96,10 +97,24 @@ impl<T: Real, const N: usize, const M: usize, X: Manifold<T, N>> StateFeedback<T
     ///
     /// If `limit` is not above 0.
     #[must_use]
-    pub fn with_limit(mut self, limit: T) -> Self {
-        assert!(limit > T::zero(), "a limit must be above 0");
+    pub fn with_limit(self, limit: T) -> Self {
+        self.try_with_limit(limit)
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// The same as [`with_limit`](Self::with_limit), for a limit that arrives while the program runs.
+    ///
+    /// # Errors
+    ///
+    /// [`Invalid::Limit`] if it is not above 0.
+    pub fn try_with_limit(mut self, limit: T) -> Result<Self, Invalid> {
+        // NaN is not above anything.
+        let is_above = limit > T::zero();
+        if !is_above {
+            return Err(Invalid::Limit);
+        }
         self.limit = limit;
-        self
+        Ok(self)
     }
 
     /// Where to go from now on.
@@ -186,6 +201,7 @@ pub struct Steering<T, const N: usize, const M: usize> {
     ))
 )]
 pub struct LqgState<T, const N: usize, const M: usize, S> {
+    format: Format<1>,
     filter: KalmanState<T, N, S>,
     command: SVector<T, M>,
 }
@@ -247,6 +263,7 @@ impl<T: Real, const N: usize, const M: usize, S: SensorModel<T, N>> Controller f
 
     fn state(&self) -> Self::State {
         LqgState {
+            format: Format,
             filter: self.filter.state(),
             command: *self.filter.motion().command(),
         }

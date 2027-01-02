@@ -1,0 +1,17 @@
+# Experiments of the review of December 2026, see docs/plans/2026-12-28-after-the-review.md.
+# They print what happens and assert nothing. Not a part of the workspace, like tools/on-chip.
+[package]
+name = "review"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+skeg = { path = "../../crates/skeg" }
+skeg-body = { path = "../../crates/skeg-body" }
+nalgebra = "0.35"
+
+[profile.dev]
+opt-level = 2

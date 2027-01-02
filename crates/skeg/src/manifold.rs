@@ -56,15 +56,21 @@
 //! into the room, it matters whether a step is about the axes of the sensor or those of the room. Models
 //! have to follow the type. [`kalman`](crate::kalman) and [`ukf`](crate::ukf) say what else they need.
 //!
+//! # Plans
+//!
+//! A planner has to know how the next state changes with this one, and gets that from numbers that carry
+//! [slopes](crate::optimize::Number). So it needs the same state with other numbers in it. [`Space`] says how to get
+//! there and back, and [`AnyTask`](crate::optimize::AnyTask) is a task for such a state.
+//!
 //! # What does not work
 //!
 //! **Large uncertainties.** An orientation that is uncertain by more than about 1 rad cannot be told from
 //! one that is turned the other way. No filter in here can handle that, because they all have only one
 //! guess. Start with a rough measurement instead.
 
-use nalgebra::{SMatrix, SVector};
+use nalgebra::{SMatrix, SVector, Scalar};
 
-use crate::real::Real;
+use crate::{optimize::Number, real::Real};
 
 /// Something that can be moved by a step of `N` numbers. See the [module docs](self).
 ///
@@ -142,6 +148,80 @@ impl<T: Real, const N: usize> Manifold<T, N> for SVector<T, N> {
 
     fn minus(&self, from: &Self) -> Self {
         self - from
+    }
+}
+
+/// A [`Manifold`] whose states can also be made of numbers that carry slopes, so that
+/// [`Ilqr`](crate::optimize::ilqr::Ilqr) and [`Mpc`](crate::optimize::Mpc) can plan with it.
+///
+/// A vector is one, and a [`Pair`] of two of them. For your own type `State<S>`, let it hold any
+/// [`Number`]. Then [`With<T>`](Self::With) is `State<T>`.
+///
+/// Solvers only call [`moved`](Self::moved) and [`step_to`](Self::step_to) with numbers that carry slopes for steps that
+/// are 0, or nearly. But the slopes have to be right there, and that is where many formulas divide 0 by 0. Look at the
+/// [value](Number::value) and take the first terms of a series if it is small. `tests/space.rs` has an orientation as an
+/// example.
+///
+/// These have to hold as well:
+///
+/// - `x.moved(step)` and [`x.plus(step)`](Manifold::plus) are the same for plain numbers.
+/// - `x.step_to(y)` and [`y.minus(x)`](Manifold::minus) are, too.
+pub trait Space<S: Real, const N: usize>: Manifold<S, N> {
+    /// Whether [`coordinates`](Self::coordinates) tell everything about a state.
+    ///
+    /// A state can also have notes about the step that led to it, such as the forces that a model worked out on the
+    /// way. Then say `false`, or use [`Noted`]. [`AnyTask::excess`](crate::optimize::AnyTask::excess) can read them, and nothing else, because a
+    /// solver does not keep them.
+    const COMPLETE: bool = true;
+
+    /// The same state, made of other numbers.
+    type With<T: Number<S>>: Copy;
+
+    /// Some state that never changes, such as one that is not turned.
+    fn origin() -> Self;
+
+    /// Where a step leads to from here.
+    fn moved<T: Number<S>>(&self, step: &SVector<T, N>) -> Self::With<T>;
+
+    /// The step that leads from here to another state.
+    fn step_to<T: Number<S>>(&self, to: &Self::With<T>) -> SVector<T, N>;
+
+    /// The state as a vector: the step from the [`origin`](Self::origin) to here.
+    ///
+    /// Good for writing it down, and not for computing with it. For an orientation, it jumps after half a turn.
+    #[must_use]
+    fn coordinates(&self) -> SVector<S, N> {
+        self.minus(&Self::origin())
+    }
+
+    /// The state with these [`coordinates`](Self::coordinates).
+    #[must_use]
+    fn at(coordinates: &SVector<S, N>) -> Self {
+        Self::origin().plus(coordinates)
+    }
+}
+
+impl<S: Real, const N: usize> Space<S, N> for SVector<S, N> {
+    type With<T: Number<S>> = SVector<T, N>;
+
+    fn origin() -> Self {
+        Self::zeros()
+    }
+
+    fn moved<T: Number<S>>(&self, step: &SVector<T, N>) -> SVector<T, N> {
+        SVector::from_fn(|i, _| step[i] + self[i])
+    }
+
+    fn step_to<T: Number<S>>(&self, to: &SVector<T, N>) -> SVector<T, N> {
+        SVector::from_fn(|i, _| to[i] - self[i])
+    }
+
+    fn coordinates(&self) -> Self {
+        *self
+    }
+
+    fn at(coordinates: &Self) -> Self {
+        *coordinates
     }
 }
 
@@ -225,8 +305,89 @@ where
     }
 }
 
+impl<S, const N: usize, A, const NA: usize, B, const NB: usize> Space<S, N> for Pair<A, NA, B, NB>
+where
+    S: Real,
+    A: Space<S, NA>,
+    B: Space<S, NB>,
+{
+    const COMPLETE: bool = A::COMPLETE && B::COMPLETE;
+
+    type With<T: Number<S>> = Pair<A::With<T>, NA, B::With<T>, NB>;
+
+    fn origin() -> Self {
+        Self(A::origin(), B::origin())
+    }
+
+    fn moved<T: Number<S>>(&self, step: &SVector<T, N>) -> Self::With<T> {
+        let (a, b) = split(step);
+        Pair(self.0.moved(&a), self.1.moved(&b))
+    }
+
+    fn step_to<T: Number<S>>(&self, to: &Self::With<T>) -> SVector<T, N> {
+        const { assert!(NA + NB == N, "the sizes of a pair must add up") }
+        let (a, b) = (self.0.step_to(&to.0), self.1.step_to(&to.1));
+        SVector::from_fn(|i, _| if i < NA { a[i] } else { b[i - NA] })
+    }
+}
+
+/// A state, and notes about the step that led to it, for [`AnyTask::excess`](crate::optimize::AnyTask::excess).
+///
+/// Some limits are about what happens during a step, and not about where it leads, such as how hard the ground pushes the foot of
+/// a robot. If the model works that out anyway, it can put it here. The notes are no part of the state: they change
+/// no step between two states, and a state from anywhere else has zeros there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Noted<X, V>(
+    /// The state.
+    pub X,
+    /// The notes, a vector.
+    pub V,
+);
+
+impl<S: Real, X: Manifold<S, N>, const N: usize, const K: usize> Manifold<S, N>
+    for Noted<X, SVector<S, K>>
+{
+    const FLAT: bool = X::FLAT;
+
+    fn plus(&self, step: &SVector<S, N>) -> Self {
+        Self(self.0.plus(step), SVector::zeros())
+    }
+
+    fn minus(&self, from: &Self) -> SVector<S, N> {
+        self.0.minus(&from.0)
+    }
+
+    fn transport(&self, step: &SVector<S, N>) -> SMatrix<S, N, N> {
+        self.0.transport(step)
+    }
+
+    fn carry<const L: usize>(&self, step: &SVector<S, N>, errors: &mut SMatrix<S, N, L>) {
+        self.0.carry(step, errors);
+    }
+}
+
+impl<S: Real, X: Space<S, N>, const N: usize, const K: usize> Space<S, N>
+    for Noted<X, SVector<S, K>>
+{
+    const COMPLETE: bool = false;
+
+    type With<T: Number<S>> = Noted<X::With<T>, SVector<T, K>>;
+
+    fn origin() -> Self {
+        Self(X::origin(), SVector::zeros())
+    }
+
+    fn moved<T: Number<S>>(&self, step: &SVector<T, N>) -> Self::With<T> {
+        Noted(self.0.moved(step), SVector::zeros())
+    }
+
+    fn step_to<T: Number<S>>(&self, to: &Self::With<T>) -> SVector<T, N> {
+        self.0.step_to(&to.0)
+    }
+}
+
 /// The part of a step for each of a pair.
-fn split<T: Real, const N: usize, const NA: usize, const NB: usize>(
+fn split<T: Scalar, const N: usize, const NA: usize, const NB: usize>(
     step: &SVector<T, N>,
 ) -> (SVector<T, NA>, SVector<T, NB>) {
     const { assert!(NA + NB == N, "the sizes of a pair must add up") }

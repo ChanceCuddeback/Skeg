@@ -75,6 +75,7 @@ use super::{
 use crate::{
     Anytime, Controller, Elapsed,
     design::{DesignError, Sampled, lqr},
+    format::Format,
     real::{Real, all_finite, real, symmetric},
 };
 
@@ -178,6 +179,7 @@ impl<T: Real, const N: usize, const M: usize, U> LinearTask<T, N, M, 0, U> {
     ))
 )]
 pub struct LinearMpcState<S, const M: usize, const H: usize, const C: usize = 0> {
+    format: Format<1>,
     /// The copy of the inputs that keeps the limits, and how much the other copy pushed against them.
     inputs: SMatrix<S, M, H>,
     input_prices: SMatrix<S, M, H>,
@@ -191,6 +193,7 @@ pub struct LinearMpcState<S, const M: usize, const H: usize, const C: usize = 0>
 impl<S: Real, const M: usize, const H: usize, const C: usize> LinearMpcState<S, M, H, C> {
     fn blank() -> Self {
         Self {
+            format: Format,
             inputs: SMatrix::zeros(),
             input_prices: SMatrix::zeros(),
             outputs: SMatrix::zeros(),
@@ -205,6 +208,7 @@ impl<S: Real, const M: usize, const H: usize, const C: usize> LinearMpcState<S, 
             return Self::blank();
         };
         Self {
+            format: Format,
             inputs: moved_on(&self.inputs, gone),
             input_prices: moved_on(&self.input_prices, gone),
             outputs: moved_on(&self.outputs, gone),
@@ -265,10 +269,13 @@ fn moved_on<S: Real, const R: usize, const H: usize>(
 /// # What it cannot do
 ///
 /// - **It cannot keep a limit that nobody can keep.** The inputs always keep theirs. But if a gust pushes
-///   the state where no input helps in time, no plan keeps the limits of the outputs. Then it does not
-///   settle, and its prices grow from step to step, which takes long to undo. **[Set a price](Self::with_price)
-///   if that can happen.** On real hardware it can. Look at [`Decision::excess`], and do not rely on this for
-///   safety.
+///   the state where no input helps in time, the plan breaks the limits of the outputs as little as is worth its
+///   [price](Self::with_price), and its status is [`Stuck`](Status::Stuck), or [`OutOfTime`](Status::OutOfTime) if it needs more
+///   rounds to see that. Look at [`Decision::excess`], and do not rely on this for safety.
+/// - **One reading that is far off costs a step or two,** such as from a sensor with a glitch. A cart
+///   that has to stay within 1 m got one reading of 1000 m. It was back to its usual plan after 2 steps. But the
+///   command for the wrong reading goes to the motor. With an infinite price, its plans were not solved for 5 s, and it
+///   went to 4 m.
 /// - **A plan that keeps the limits now may lead where that is impossible.** It only sees `H` steps ahead.
 ///   Plan at least as long as it takes to stop.
 /// - **It does not know how wrong the model is.** A constant push leads to a constant error. If you can
@@ -300,7 +307,10 @@ pub struct LinearMpc<
     drift: SVector<S, N>,
     rounds: u32,
     tolerance: S,
-    price: S,
+    /// `None` for the usual one.
+    price: Option<S>,
+    /// What the usual price is for each unit that the state is away from the target.
+    usual_price: S,
     memory: LinearMpcState<S, M, H, C>,
     run: Option<Run<S, N, M, H, C>>,
 }
@@ -357,6 +367,8 @@ struct Run<S, const N: usize, const M: usize, const H: usize, const C: usize> {
     /// The slopes of the cost if all states and inputs were 0. No round changes them.
     slopes: (SMatrix<S, N, H>, SMatrix<S, M, H>),
     plan: LinearMpcState<S, M, H, C>,
+    /// What it may cost at most to keep a limit of an output.
+    price: S,
     /// The time since the plan that it remembers, in seconds.
     waited: S,
     rounds: u32,
@@ -371,6 +383,11 @@ struct Run<S, const N: usize, const M: usize, const H: usize, const C: usize> {
     settled: bool,
     is_late: bool,
 }
+
+/// The usual price in terms of what it takes to keep an output from going as far as the state is away from the target. If several
+/// limits are in the way, it can be some 100 times more. (Of 9733 random plans that could keep their limits, 13 broke one with 100, and
+/// 1 with 300 or 1000. With more, it takes longer to see that a limit cannot be kept.)
+const USUAL_PRICE: f64 = 300.0;
 
 /// It looks for the first time after so many rounds whether a limit needs a larger weight.
 const LOOK: u32 = 15;
@@ -425,12 +442,15 @@ where
             drift: SVector::zeros(),
             rounds: 100,
             tolerance: real(1e-3),
-            price: <S as FloatCore>::infinity(),
+            price: None,
+            usual_price: S::zero(),
             memory: LinearMpcState::blank(),
             run: None,
         };
         // Without weights at first, to see how strongly everything reacts.
         new.find_gains()?;
+        let gear = &new.usual_gear;
+        new.usual_price = usual_push(&new.task, &gear.gains, &gear.inverses) * real(USUAL_PRICE);
         new.weights = new.even(new.good_weights());
         new.find_gains()?;
         Ok(new)
@@ -466,7 +486,8 @@ where
             drift: cast(&self.drift),
             rounds: self.rounds,
             tolerance: number(self.tolerance),
-            price: number(self.price),
+            price: self.price.map(number),
+            usual_price: number(self.usual_price),
             memory: LinearMpcState::blank(),
             run: None,
         }
@@ -490,16 +511,19 @@ where
     }
 
     /// What it may cost at most to keep the limits of the outputs: so much for each unit beyond a limit,
-    /// after each step. Without this, they count more than anything else.
+    /// after each step. Unless you change it, it is so high that a limit which can be kept nearly always is: in all but 1 of 9733
+    /// random plans. It follows from how hard it is for the inputs to move the outputs, and grows with the distance to the target. So a
+    /// target far away is no reason to break a limit.
     ///
-    /// As long as keeping a limit is worth less, the plan is the same as without a price. If it is
+    /// As long as keeping a limit is worth less, the plan is the same as if it had to be kept. If that is
     /// impossible, there still is a best plan, which breaks the limits as little as makes sense, and its
     /// status is [`Stuck`](Status::Stuck). (This is known as an exact penalty, or soft constraints.)
     ///
-    /// Take 10 to 100 times what a bad plan costs, for each unit.
+    /// Set your own if a limit is only a wish: what it is worth to you, for each unit. With `∞`, limits count more than anything
+    /// else. Then a plan that cannot keep them never settles, and that takes long to undo.
     #[must_use]
     pub const fn with_price(mut self, price: S) -> Self {
-        self.price = price;
+        self.price = Some(price);
         self
     }
 
@@ -718,26 +742,8 @@ where
         }
         let ratio = ComplexField::sqrt(FloatCore::max(most, S::one()));
 
-        // How far the outputs move for each unit of slope.
-        let mut reach = SMatrix::<S, N, N>::zeros();
-        let mut furthest = SVector::<S, C>::zeros();
         let gear = &self.usual_gear;
-        for (gain, inverse) in gear.gains.iter().zip(&gear.inverses) {
-            let closed = transition + input * gain;
-            reach = symmetric(
-                closed * reach * closed.transpose() + input * inverse * input.transpose(),
-            );
-            let moves = (self.task.outputs * reach * self.task.outputs.transpose()).diagonal();
-            furthest = furthest.zip_map(&moves, FloatCore::max);
-        }
-        let output = furthest.map(|far| {
-            if far > <S as FloatCore>::min_positive_value() {
-                S::one() / far
-            } else {
-                // No input moves it, so it makes no difference.
-                S::one()
-            }
-        });
+        let output = output_weights(&self.task, &gear.gains, &gear.inverses);
         (effort * (ratio * real(0.2)), output)
     }
 
@@ -748,6 +754,17 @@ where
             even(&weights.0, &self.task.inputs.groups()),
             even(&weights.1, &self.task.limits.groups()),
         )
+    }
+
+    /// What keeping a limit may cost in a plan from here.
+    fn price_from(&self, state: &SVector<S, N>) -> S {
+        self.price.unwrap_or_else(|| {
+            let targets = self.targets.column_iter();
+            let far = targets.fold(S::one(), |far, target| {
+                FloatCore::max(far, largest(&(state - target)))
+            });
+            self.usual_price * far
+        })
     }
 
     /// One round. Returns whether both copies agree, or `None` if the numbers got out of hand.
@@ -805,7 +822,7 @@ where
             plan.inputs.set_column(k, &best);
             plan.input_prices.set_column(k, &price);
             if C > 0 {
-                let half = self.price * real(0.5);
+                let half = run.price * real(0.5);
                 let wanted = task.outputs * state;
                 let old = plan.outputs.column(k).into_owned();
                 let (best, price) = split(
@@ -1106,6 +1123,56 @@ where
     }
 }
 
+/// For each output, the curvature of the cost that is left if all inputs do their best to move it, where that is easiest. The gains
+/// must be those without any weights.
+fn output_weights<S: Real, const N: usize, const M: usize, const H: usize, const C: usize, U, Y>(
+    task: &LinearTask<S, N, M, C, U, Y>,
+    gains: &[SMatrix<S, M, N>; H],
+    inverses: &[SMatrix<S, M, M>; H],
+) -> SVector<S, C> {
+    let Sampled { transition, input } = &task.model;
+    // How far the outputs move for each unit of slope.
+    let mut reach = SMatrix::<S, N, N>::zeros();
+    let mut furthest = SVector::<S, C>::zeros();
+    for (gain, inverse) in gains.iter().zip(inverses) {
+        let closed = transition + input * gain;
+        reach =
+            symmetric(closed * reach * closed.transpose() + input * inverse * input.transpose());
+        let moves = (task.outputs * reach * task.outputs.transpose()).diagonal();
+        furthest = furthest.zip_map(&moves, FloatCore::max);
+    }
+    furthest.map(|far| {
+        if far > <S as FloatCore>::min_positive_value() {
+            S::one() / far
+        } else {
+            // No input moves it, so it makes no difference.
+            S::one()
+        }
+    })
+}
+
+/// What it takes to keep an output from going one unit of the state too far: about its weight times how far it would go. The
+/// largest one of all outputs. The usual prices are so many times that.
+pub(super) fn usual_push<
+    S: Real,
+    const N: usize,
+    const M: usize,
+    const H: usize,
+    const C: usize,
+    U,
+    Y,
+>(
+    task: &LinearTask<S, N, M, C, U, Y>,
+    gains: &[SMatrix<S, M, N>; H],
+    inverses: &[SMatrix<S, M, M>; H],
+) -> S {
+    let weights = output_weights(task, gains, inverses);
+    let rows = task.outputs.row_iter().zip(weights.iter());
+    rows.fold(S::zero(), |most, (row, weight)| {
+        FloatCore::max(most, row.abs().sum() * *weight)
+    })
+}
+
 /// The new copy that keeps the limits, and the new price. `most` is how high a price may get, and `ahead` how much of the way to
 /// what is `wanted` it goes.
 fn split<S: Real, const D: usize>(
@@ -1243,6 +1310,7 @@ where
             from: *state,
             slopes,
             plan: self.memory.after(waited / self.step),
+            price: self.price_from(state),
             waited,
             rounds: 0,
             look_at: LOOK,

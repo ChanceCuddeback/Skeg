@@ -4,11 +4,11 @@ use num_traits::float::FloatCore;
 use skeg::{
     nalgebra::{Matrix3, SMatrix, SVector, Scalar, Vector3},
     optimize::{Status, squares::Squares},
-    real::{Real, real},
+    real::{Real, all_finite, real},
 };
 
 use crate::{
-    Floating, State, Whole, WholeMass,
+    Floating, Motor, State, Whole, WholeMass,
     floating::{first, joined, last},
     small::Factors,
 };
@@ -81,6 +81,22 @@ pub struct Bound<S, const N: usize> {
     pub least: S,
 }
 
+/// Something that should happen: a direction in which the robot should move by some amount, or as close to that as it can.
+///
+/// All ways to move get multiplied with `along` and added up. That should be `by`. For [`WholeBody::step_towards`], ways to move are accelerations, and for a [`Posture`](crate::Posture), they are
+/// steps.
+///
+/// [`Reach`](crate::Reach) makes such pulls for a hand. You can also make your own from whatever is in proportion to how the robot moves, such as [`Floating::center_moves`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pull<S, const N: usize> {
+    /// How much each way to move counts.
+    pub along: Whole<S, N>,
+    /// How much it should be.
+    pub by: S,
+    /// How bad it is to be off by 1. Twice as much counts four times.
+    pub weight: S,
+}
+
 /// What to do now. From [`WholeBody::step`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Effort<S, const N: usize, const F: usize> {
@@ -124,11 +140,16 @@ pub struct WholeBody<
     robot: Floating<S, N>,
     feet: [Foot<S>; F],
     strongest: SVector<S, N>,
+    motors: Option<[Motor<S>; N]>,
     low: SVector<S, N>,
     high: SVector<S, N>,
     weights: Weights<S>,
+    /// The weight of each joint.
+    each: SVector<S, N>,
     /// Along which axes the center of mass counts instead of the base.
     of_center: [bool; 3],
+    /// What pushes the robot besides the ground.
+    others: Whole<S, N>,
 }
 
 impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, const C: usize>
@@ -168,6 +189,7 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
             robot,
             feet,
             strongest,
+            motors: None,
             low: SVector::repeat(-<S as FloatCore>::infinity()),
             high: SVector::repeat(<S as FloatCore>::infinity()),
             weights: Weights {
@@ -176,7 +198,9 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
                 joints: real(0.01),
                 feet: real(10.0),
             },
+            each: SVector::repeat(real(0.01)),
             of_center: [false; 3],
+            others: Whole::zeros(),
         }
     }
 
@@ -201,7 +225,43 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
             "a weight must be finite and above 0"
         );
         self.weights = weights;
+        self.each = SVector::repeat(joints);
         self
+    }
+
+    /// Another weight for each joint, instead of the same one for all. So arms can stay where they are while legs do what a jump needs. Call it after [`with_weights`](Self::with_weights).
+    ///
+    /// # Panics
+    ///
+    /// If one is not finite and above 0.
+    #[must_use]
+    pub fn with_joints(mut self, weights: SVector<S, N>) -> Self {
+        assert!(
+            weights
+                .iter()
+                .all(|x| FloatCore::is_finite(*x) && *x > S::zero()),
+            "a weight must be finite and above 0"
+        );
+        self.each = weights;
+        self
+    }
+
+    /// What its motors can do at each speed. Then it never asks one for more than it has just now, and lets other joints and other feet help instead.
+    ///
+    /// Without that, it believes that they are always as strong as in [`new`](Self::new). They are never stronger than that with this either.
+    #[must_use]
+    pub const fn with_motors(mut self, motors: [Motor<S>; N]) -> Self {
+        self.motors = Some(motors);
+        self
+    }
+
+    /// The lowest and the highest torque of a motor while its joint moves with this speed.
+    fn range(&self, i: usize, speed: S) -> [S; 2] {
+        let most = self.strongest[i];
+        self.motors.map_or([-most, most], |motors| {
+            let [low, high] = motors[i].range(speed);
+            [FloatCore::max(low, -most), FloatCore::min(high, most)]
+        })
     }
 
     /// The joints have ends. It never lets one move towards its end faster than it can still slow down gently, and brings it back if it is beyond.
@@ -231,6 +291,32 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
         self
     }
 
+    /// The ground is not as slippery everywhere. This is how much each foot can push sideways from now on, as in [`Foot::friction`].
+    ///
+    /// Something that is not finite and above 0 does not count, and leaves that foot as it is.
+    pub fn believe(&mut self, friction: &[S; F]) {
+        for (foot, friction) in self.feet.iter_mut().zip(friction) {
+            if FloatCore::is_finite(*friction) && *friction > S::zero() {
+                foot.friction = *friction;
+            }
+        }
+    }
+
+    /// Something else pushes the robot from now on, such as a box that it holds between its hands, and it reckons with that. At first, nothing does.
+    ///
+    /// Add up what [`Floating::push`] says for each push. It is also the way to press against something: if a wall should push a hand with 30 N, the hand has to press with 30 N. Something that is not finite does not count, and
+    /// changes nothing.
+    pub fn reckon(&mut self, others: &Whole<S, N>) {
+        if all_finite(&others.moving) && all_finite(&others.turning) && all_finite(&others.joints) {
+            self.others = *others;
+        }
+    }
+
+    /// The most that it asks from each motor, as in [`new`](Self::new).
+    pub const fn strongest(&self) -> &SVector<S, N> {
+        &self.strongest
+    }
+
     /// The robot that it knows.
     pub const fn robot(&self) -> &Floating<S, N> {
         &self.robot
@@ -252,21 +338,47 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
         aim: &Aim<S, N, F>,
         bounds: &[Option<Bound<S, N>>; P],
     ) -> Option<Effort<S, N, F>> {
-        const { assert!(D == C + P, "D is one limit more than C for each bound") };
+        self.step_towards::<0, K, P, D>(state, aim, &[], bounds)
+    }
+
+    /// The same, but some more things should happen, such as that a hand goes somewhere. `R` is how many, and `J = K + R`.
+    ///
+    /// They compete with the [`Aim`], as their weights and [its own](Weights) say. The joints in it usually pull an arm back to where it rests, but that has little weight.
+    #[must_use]
+    pub fn step_towards<const R: usize, const J: usize, const P: usize, const D: usize>(
+        &self,
+        state: &State<S, N>,
+        aim: &Aim<S, N, F>,
+        pulls: &[Option<Pull<S, N>>; R],
+        bounds: &[Option<Bound<S, N>>; P],
+    ) -> Option<Effort<S, N, F>> {
+        const {
+            assert!(J == K + R, "J is one number more than K for each pull");
+            assert!(D == C + P, "D is one limit more than C for each bound");
+        };
         let WholeMass {
             base,
             coupling,
             joints: mass,
         } = self.robot.mass(state);
-        let rest = self.robot.forces(state, &Whole::zeros());
+        let mut rest = self.robot.forces(state, &Whole::zeros());
+        rest.moving -= self.others.moving;
+        rest.turning -= self.others.turning;
+        rest.joints -= self.others.joints;
         let wanted = &aim.accelerations;
         // Pushes are easier to compare if they say how much they speed up the whole robot, so each is a number times its mass.
         let share = base[(0, 0)];
         // All in one place, because copies of matrices take time.
         let mut problem = Squares {
-            effect: SMatrix::<S, K, U>::zeros(),
+            effect: SMatrix::<S, J, U>::zeros(),
             demand: SVector::zeros(),
-            pull: SVector::repeat(self.weights.joints),
+            pull: SVector::from_fn(|i, _| {
+                if i < N {
+                    self.each[i]
+                } else {
+                    self.weights.joints
+                }
+            }),
             preferred: SVector::from_fn(|i, _| if i < N { wanted.joints[i] } else { S::zero() }),
             limited: SMatrix::<S, U, D>::zeros(),
             low: SVector::repeat(-<S as FloatCore>::infinity()),
@@ -323,8 +435,8 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
             feet.gemm_tr(-S::one(), grip, by_joints, S::one());
         }
         for i in 0..N {
-            (problem.low[i], problem.high[i]) =
-                (-self.strongest[i] - idle[i], self.strongest[i] - idle[i]);
+            let [low, high] = self.range(i, state.speeds.joints[i]);
+            (problem.low[i], problem.high[i]) = (low - idle[i], high - idle[i]);
         }
         // At its end, a joint must not go on. Before that, it may, as long as a spring and a damper that end there would let it. (An exponential control barrier function.)
         for i in 0..N {
@@ -343,18 +455,29 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
             problem.pull.fixed_rows_mut::<3>(N + 3 * f).copy_from(&pull);
         }
 
-        for (p, bound) in bounds.iter().enumerate() {
-            problem.high[C + p] = <S as FloatCore>::infinity();
-            let Some(Bound { along, least }) = bound else {
-                continue;
-            };
-            // How the base speeds up follows from the numbers.
+        // How much of a direction there is for each of the numbers, and anyway. How the base speeds up follows from the numbers.
+        let seen = |along: &Whole<S, N>| {
             let on_base = joined(&along.moving, &along.turning);
             let mut column = speeding.tr_mul(&on_base);
             let mut own = column.fixed_rows_mut::<N>(0);
             own += along.joints;
-            problem.limited.set_column(C + p, &column);
-            problem.low[C + p] = *least - on_base.dot(&anyway);
+            (column, on_base.dot(&anyway))
+        };
+        for (p, bound) in bounds.iter().enumerate() {
+            problem.high[C + p] = <S as FloatCore>::infinity();
+            if let Some(Bound { along, least }) = bound {
+                let (column, already) = seen(along);
+                problem.limited.set_column(C + p, &column);
+                problem.low[C + p] = *least - already;
+            }
+        }
+        for (r, pull) in pulls.iter().enumerate() {
+            if let Some(Pull { along, by, weight }) = pull {
+                let (column, already) = seen(along);
+                let row = (column * *weight).transpose();
+                problem.effect.set_row(K + r, &row);
+                problem.demand[K + r] = (*by - already) * *weight;
+            }
         }
 
         let best = problem.solve_in_place()?;
@@ -367,8 +490,9 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
         }
         Some(Effort {
             // Exactly, without what rounding left.
-            torques: torques.zip_map(&self.strongest, |torque, most| {
-                FloatCore::max(FloatCore::min(torque, most), -most)
+            torques: SVector::from_fn(|i, _| {
+                let [low, high] = self.range(i, state.speeds.joints[i]);
+                FloatCore::max(FloatCore::min(torques[i], high), low)
             }),
             pushes,
             accelerations: Whole {
@@ -382,9 +506,9 @@ impl<S: Real, const N: usize, const F: usize, const U: usize, const K: usize, co
     }
 
     /// What we want beyond what happens anyway, and what each number does for that.
-    fn ask<const D: usize>(
+    fn ask<const J: usize, const D: usize>(
         &self,
-        problem: &mut Squares<S, U, K, D>,
+        problem: &mut Squares<S, U, J, D>,
         state: &State<S, N>,
         aim: &Aim<S, N, F>,
         feet: &[Contact<S, N>; F],

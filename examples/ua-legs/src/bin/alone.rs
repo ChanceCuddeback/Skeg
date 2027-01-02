@@ -1,7 +1,7 @@
-//! The robot of `trot`, but nobody tells it where it is and how fast it moves.
+//! What the robot of `trot` knows about itself. Nobody tells it where it is and how fast it moves.
 //!
-//! It only has what a real robot has: a gyroscope, an accelerometer, its joints, and which feet touch the ground. All of them have noise and errors that stay the same.
-//! [`Sense`](skeg_body::Sense) works out the rest. As in `trot`, it is hard: a delay of 2 ms, 2 kg that nobody told it about, plates on the ground, and four shoves with 150 N.
+//! It only has what a real robot has: a gyroscope, an accelerometer, its joints, and the currents of their motors. All of them have noise and errors that stay the same.
+//! [`Touch`](skeg_body::Touch) works out which feet stand, and [`Sense`](skeg_body::Sense) the rest. As in `trot`, it is hard: a delay of 2 ms, 2 kg that nobody told it about, plates on the ground, and four shoves with 150 N.
 //!
 //! * Left: its way from above, and where it thinks that it is. It does not see the room, so small errors add up.
 //! * Right: how fast it moves in the room, and how fast it thinks that it does. That is what it needs so as not to fall.
@@ -26,11 +26,11 @@ fn recorded(name: &str, size: usize) -> anyhow::Result<Vec<Vec<f64>>> {
 }
 
 fn main() -> anyhow::Result<()> {
-    let time = recorded("alone.time", 1)?.concat();
+    let time = recorded("hard.time", 1)?.concat();
     let (poses, moving, thinks) = (
-        recorded("alone.pose", 7)?,
-        recorded("alone.moving", 3)?,
-        recorded("alone.thinks", 10)?,
+        recorded("hard.pose", 7)?,
+        recorded("hard.moving", 3)?,
+        recorded("hard.thinks", 10)?,
     );
     let side =
         |rows: &[Vec<f64>], i: usize| -> Vec<f64> { rows.iter().map(|row| row[i]).collect() };

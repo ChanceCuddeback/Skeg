@@ -5,7 +5,8 @@ mod common;
 
 use common::Rng;
 use skeg::{
-    kalman::{Estimate, LinearMotion, Motion, RootEstimate},
+    health::{Condition, Health},
+    kalman::{Estimate, LinearMotion, Motion, RootEstimate, Verdict},
     learn::NoiseLearner,
     nalgebra::{Matrix1, Matrix2, RowVector2, Vector1, Vector2, try_convert},
     real::{Real, real},
@@ -406,4 +407,120 @@ fn about_everything_is_the_usual_correction() {
     let other = about.correct_about(&known, None, residual, jacobian, &noises, &[3, 0, 2, 1]);
     assert_eq!(one.known, other.known);
     assert_eq!(usual, about);
+}
+
+/// A temperature that wanders, and two thermometers that scatter by 0.2 and 5 degrees. A filter follows them the way
+/// that the example of [`skeg::learn`] does it.
+struct Thermometers {
+    /// The standard deviations that the learner starts with, for the motion and both sensors.
+    guess: [f32; 3],
+    gate: Option<f32>,
+    /// That of [`Health`].
+    window: usize,
+    /// The step at which the better sensor freezes.
+    freezes: usize,
+    /// One in so many readings is 50 degrees too high.
+    glitches: usize,
+}
+
+/// As the example is written: everything is guessed as 1, give or take a factor of 10.
+const EXAMPLE: Thermometers = Thermometers {
+    guess: [0.1, 1.0, 1.0],
+    gate: Some(4.0),
+    window: 50,
+    freezes: usize::MAX,
+    glitches: usize::MAX,
+};
+
+impl Thermometers {
+    /// Runs for 9000 readings of 0.1 s. Gives the step at which each sensor was called quiet, and the squared error from
+    /// step `from` on in units of what the filter claims, which is 1 if the claim is right.
+    fn run(&self, seed: u64, from: usize) -> ([Option<usize>; 2], f64) {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let mut learner = NoiseLearner::<f32, 1, 3>::new([10.0; 3]);
+        let mut health = Health::<f32, 2>::new(self.window, 4.0);
+        let mut known = RootEstimate::new(Estimate::new(Vector1::new(20.0), Matrix1::new(100.0)));
+        let (mut truth, mut frozen, mut quiet) = (20.0_f64, None, [None; 2]);
+        let (mut sum, mut count) = (0.0, 0.0);
+        for i in 0..9000 {
+            truth += f64::sqrt(0.01 * 0.1) * rng.normal();
+            let density = (self.guess[0] * learner.scale(0)).powi(2);
+            let step = LinearMotion::random_walk(density).step(&known.estimate().mean, 0.1);
+            known = known.moved(&step);
+            learner.moved(&step.transition, &[(0, step.noise)]);
+
+            let sensor = i % 2;
+            let mut reading = truth + [0.2, 5.0][sensor] * rng.normal();
+            if sensor == 0 && i >= self.freezes {
+                reading = *frozen.get_or_insert(reading);
+            } else if i % self.glitches == self.glitches / 2 {
+                reading += 50.0;
+            }
+            // Nobody listens to a sensor that was called quiet.
+            if quiet[sensor].is_none() {
+                let source = 1 + sensor;
+                let noise = Matrix1::new((self.guess[source] * learner.scale(source)).powi(2));
+                let off = Vector1::new(reading as f32) - known.estimate().mean;
+                let noises = [(source, noise)];
+                let learned = learner.correct(&known, self.gate, off, Matrix1::new(1.0), &noises);
+                known = learned.known;
+                let verdict = Verdict {
+                    sensor,
+                    ..learned.verdict
+                };
+                if learner.doubt(source) < 1.2
+                    && let Some(report) = health.judge(&verdict)
+                    && report.status == Condition::Quiet
+                {
+                    quiet[sensor] = Some(i);
+                }
+            }
+            if i >= from {
+                let estimate = known.estimate();
+                sum += (f64::from(estimate.mean[0]) - truth).powi(2)
+                    / f64::from(estimate.covariance[(0, 0)]);
+                count += 1.0;
+            }
+        }
+        (quiet, sum / count)
+    }
+}
+
+#[test]
+fn a_sensor_that_freezes_is_noticed_and_the_filter_stays_honest() {
+    for guess in [EXAMPLE.guess, [0.1, 0.2, 5.0]] {
+        for window in [50, 200] {
+            let world = Thermometers {
+                guess,
+                window,
+                freezes: 3000,
+                ..EXAMPLE
+            };
+            for seed in 1..=20 {
+                let (quiet, error) = world.run(seed, 8000);
+                // Not before it froze, and within two windows after. The sensor reports every second step.
+                let in_time = 3000..=3000 + 4 * window;
+                assert!(
+                    quiet[0].is_some_and(|i| in_time.contains(&i)) && quiet[1].is_none(),
+                    "{window} {seed}: {quiet:?}"
+                );
+                // Within two of its standard deviations, on average.
+                assert!(error < 4.0, "{window} {seed}: {error}");
+            }
+        }
+    }
+}
+
+#[test]
+fn with_a_gate_a_few_glitches_spoil_nothing() {
+    // An odd number, so that both sensors have some.
+    let world = Thermometers {
+        glitches: 201,
+        ..EXAMPLE
+    };
+    for seed in 1..=20 {
+        let (quiet, error) = world.run(seed, 1000);
+        assert_eq!(quiet, [None; 2], "{seed}");
+        assert!(error < 2.0, "{seed}: {error}");
+    }
 }

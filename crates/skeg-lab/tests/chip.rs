@@ -230,6 +230,15 @@ fn a_found_model_runs_the_same_on_a_chip() {
 }
 
 #[test]
+fn a_found_model_with_inputs_is_not_for_a_chip() {
+    // x' = u in the library 1, x, u.
+    let mut xi = Mat::zeros(3, 1);
+    xi[(2, 0)] = 1.0;
+    let found = Sindy::from_coefficients_with_inputs(xi, 1, 1);
+    assert!(chip::polynomial::<f64, 1, 1>(&found).is_err());
+}
+
+#[test]
 fn both_find_the_same_optimum() {
     // Code 10.4 of the book, whose best input is 5.
     let score = |u: f64| 25.0 - (5.0 - u).powi(2);

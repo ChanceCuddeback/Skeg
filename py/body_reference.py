@@ -1,7 +1,7 @@
 """How robots move according to Drake, for `skeg-body` and `skeg-ur`.
 
 Random trees of hinges and sliders, on a base that does not move and on one that does, and a UR5e with the numbers of its maker, some of them with a load and on a ceiling. Drake gets
-the same links as the Rust tests, so nothing depends on how a file is read.
+the same links as the Rust tests, so nothing depends on how a file is read. It also finds postures for some of them.
 """
 import sys
 from pathlib import Path
@@ -10,8 +10,8 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent / "underactuated"))
 from common import Answers
-from pydrake.all import (FixedOffsetFrame, JacobianWrtVariable, MultibodyForces, MultibodyPlant, PrismaticJoint, Quaternion, RevoluteJoint, RigidTransform,
-                         RollPitchYaw, RotationalInertia, RotationMatrix, SpatialInertia)
+from pydrake.all import (FixedOffsetFrame, InverseKinematics, JacobianWrtVariable, MultibodyForces, MultibodyPlant, PrismaticJoint, Quaternion, RevoluteJoint, RigidTransform,
+                         RollPitchYaw, RotationalInertia, RotationMatrix, SnoptSolver, SolverOptions, SpatialInertia)
 
 rng = np.random.default_rng(5)
 POINT = np.array([0.1, -0.05, 0.2])
@@ -76,7 +76,7 @@ def body(size):
 
 trees = Answers("trees", __file__, crate="skeg-body")
 for n in (1, 2, 5, 12):
-    kept = {}
+    kept, largest = {}, []
     for case in range(25):
         links = []
         for i in range(n):
@@ -86,6 +86,7 @@ for n in (1, 2, 5, 12):
             links.append((parent, rng.random() < 0.3, rng.normal(size=3) * 0.3, turn, rng.uniform(0.2, 3), rng.normal(size=3) * 0.1, body(0.1), rotor))
         gravity = np.array([0, 0, -9.81]) if case % 5 else rng.normal(size=3) * 5
         q, v, a = rng.uniform(-3, 3, size=n), rng.uniform(-3, 3, size=n), rng.uniform(-10, 10, size=n)
+        largest.append(links)
         found = answer(*build(links, gravity), q, v, a)
         for name, value in dict(links=flat(links), gravity=gravity, q=q, v=v, a=a, **found).items():
             kept.setdefault(name, []).append(np.ravel(value))
@@ -186,3 +187,34 @@ for n in (1, 3, 12):
             kept.setdefault(name, []).append(np.ravel(value))
     free.update({f"{n}.{name}": np.array(value) for name, value in kept.items()})
 free.save()
+
+
+def posture(links, rest, low, high, goal):
+    """The joints closest to `rest`, and within their ends, for which the point of the last link is at `goal`. Drake solves that with SNOPT."""
+    plant, bodies, order = build(links, [0, 0, -9.81])
+    problem = InverseKinematics(plant, with_joint_limits=False)
+    q, program = problem.q()[order], problem.prog()
+    program.AddBoundingBoxConstraint(low, high, q)
+    program.AddQuadraticErrorCost(np.eye(len(q)), rest, q)
+    problem.AddPositionConstraint(bodies[-1].body_frame(), POINT, plant.world_frame(), goal, goal)
+    options = SolverOptions()
+    options.SetOption(SnoptSolver.id(), "Major optimality tolerance", 1e-9)
+    options.SetOption(SnoptSolver.id(), "Major feasibility tolerance", 1e-10)
+    result = SnoptSolver().Solve(program, rest[np.argsort(order)], options)
+    return result.is_success(), result.GetSolution(q)
+
+
+# The trees with 12 joints from above.
+reach, kept = Answers("reach", __file__, crate="skeg-body"), {}
+for links in largest:
+    rest = rng.uniform(-1, 1, 12)
+    low, high = rest - rng.uniform(0.05, 0.6, 12), rest + rng.uniform(0.05, 0.6, 12)
+    # Somewhere that it can get to.
+    somewhere = rng.uniform(low, high)
+    goal = answer(*build(links, [0, 0, -9.81]), somewhere, np.zeros(12), np.zeros(12))["point"]
+    solved, q = posture(links, rest, low, high, goal)
+    for name, value in dict(rest=rest, low=low, high=high, goal=goal, solved=float(solved), q=q).items():
+        kept.setdefault(name, []).append(value)
+for name, values in kept.items():
+    reach[name] = np.array(values)
+reach.save(tolerance=1e-5)

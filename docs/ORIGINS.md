@@ -52,7 +52,9 @@ crates/
                         truncation, balanced POD; Butterworth filters and sample-by-sample
                         IIR / discretized transfer functions (Ch 10)
   skeg-lab-sysid/       Ch 7: exact DMD, SINDy (polynomial libraries, sequentially thresholded
-                        least squares, simulable models), EDMD, HAVOK; Ch 9: Hankel matrices,
+                        least squares, simulable models; with inputs after Brunton, Proctor &
+                        Kutz 2016, arXiv:1605.06682; ratios with SINDy-PI after Kaheman,
+                        Kutz & Brunton 2020, doi:10.1098/rspa.2020.0279), EDMD, HAVOK; Ch 9: Hankel matrices,
                         snapshot shift pairs, ERA, OKID
   skeg-lab-nn/          Ch 6: small neural-network library on faer alone: dense, 2-D convolution
                         and max-pooling layers; linear/step/logistic/tanh/ReLU/radbas/softmax
@@ -164,7 +166,8 @@ examples/
                        metastable, identify_cart_pole, adaptive_pendulum, iterative_learning
     ua-arm/            follow_path, keep_distance, in_space (a UR5e with `skeg-body`)
     ua-legs/           rimless_wheel, compass_gait, slip, van_der_pol_orbit, zmp_walking,
-                       four_legs, trot, alone, humanoid (robots that stand and walk in MuJoCo, with `skeg-body`)
+                       four_legs, trot, alone, humanoid (robots that stand and walk in MuJoCo, with `skeg-body`),
+                       reach, jump (postures and plans for the whole body)
 reference/
   databook_python/  git submodule: the book's Python notebooks and DATA/
 docs/             SKEG.md: why there are two libraries. MULTIBODY.md: the plan for robots with many joints
@@ -515,8 +518,8 @@ python py/underactuated/lqr_reference.py --check
 ```
 
 `py/mujoco_reference.py` and `py/mujoco_legs.py` do the same for `skeg-body` with MuJoCo and Clarabel. They need `pip install mujoco clarabel scipy`, and the second one starts the controller, so
-first `cargo build --release -p ua-legs`. `py/g1_links.py` reads the description of the humanoid from a clone of
-[MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie).
+first `cargo build --release -p ua-legs`. `py/mujoco_sight.py` shows how well robots see the ground, and needs that, too. `py/map_reference.py`, `py/steps_reference.py`, `py/pieces_reference.py` (with `pip install drake`) and `py/feel_reference.py` compute the answers for the map, the plan of steps, flat pieces of ground and what feet feel. `py/g1_links.py` reads the description of the humanoid from a clone of
+[MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie). `py/atlas_links.py` does the same for Atlas from a clone of the [models of Drake](https://github.com/RobotLocomotion/models) (made by MIT, license in `examples/ua-legs/src/atlas_license.txt`).
 
 The notebooks follow the 2019 first edition; section numbers may differ from
 the second edition. They convert images with `np.mean(A, -1)`; use

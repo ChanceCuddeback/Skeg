@@ -24,7 +24,8 @@ use skeg::{
     sim::rk4,
 };
 
-use skeg_body::{Aim, Effort, Felt, Floating, Follow, Joints, Pose, Seen, Sense, State, Strained, Touch, Tree, Walk, Wanted, Whole, WholeBody, Wish};
+use skeg_body::{Aim, Effort, Feel, Felt, Floating, Follow, Joints, Pose, Seen, Sense, State, Strained, Terrain, Touch, Tree, Trodden, Walk, Wanted, Whole, Wish};
+use skeg_body::steps::{Choices, EDGES, Edge, Exact, Falling, Grid, Nearest, PAIRS, PIECES, Pair, Pieces, Planner, Region, Route, Situation, Sparse, TreeSearch};
 use skeg_ur::{Ur, ur5e};
 
 #[path = "../../../crates/skeg/examples/cart_pole/model.rs"]
@@ -758,14 +759,47 @@ extern "C" fn ur5e_guarded(steps: u32, _: u32) {
     }
 }
 
+#[path = "../../../examples/ua-legs/src/eye.rs"]
+mod eye;
+
 #[path = "../../../examples/ua-legs/src/four_legs.rs"]
 mod four_legs;
 
 #[path = "../../../examples/ua-legs/src/g1.rs"]
 mod g1;
 
+/// No scene jumps, and planning that needs a heap. But the robots say what a jump would need, so this only has the same shape.
+mod jump {
+    use skeg::nalgebra::SVector;
+    use skeg_body::{Floating, Foot, Motor, State};
+
+    #[allow(dead_code, reason = "see above")]
+    pub struct Jump<const N: usize, const F: usize, const R: usize> {
+        pub robot: Floating<f64, N>,
+        pub feet: [Foot<f64>; F],
+        pub strongest: SVector<f64, N>,
+        pub motors: Option<[Motor<f64>; N]>,
+        pub ends: [SVector<f64, N>; 2],
+        pub start: State<f64, N>,
+        pub goal: State<f64, N>,
+        pub air: [usize; 2],
+        pub flight: f64,
+    }
+}
+
 #[path = "../../../examples/ua-legs/src/g1_links.rs"]
 mod g1_links;
+
+#[path = "../../../examples/ua-legs/src/explore.rs"]
+#[allow(dead_code, reason = "a chip does not explore")]
+mod explore;
+
+#[path = "../../../examples/ua-legs/src/humanoid.rs"]
+#[allow(dead_code, reason = "a chip does not need all of it")]
+mod humanoid;
+
+#[path = "../../../examples/ua-legs/src/motors.rs"]
+mod motors;
 
 /// Asks it something in random states.
 fn ask_on_legs(
@@ -837,9 +871,19 @@ extern "C" fn legs_torques(steps: u32, _: u32) {
     });
 }
 
+/// Four legs, and with `--rounds 1`, their controller knows its motors.
+fn on_legs(friction: f64, rounds: u32) -> four_legs::Control<f32> {
+    let control = four_legs::control(friction);
+    if rounds == 1 {
+        control.with_motors(four_legs::motors().map(|motor| motor.cast()))
+    } else {
+        control
+    }
+}
+
 /// It stands, and is a bit off: up to about so many m and rad, and five times that per second.
-fn stand(steps: u32, off: f64) {
-    let control = four_legs::control::<f32>(0.6);
+fn stand(steps: u32, off: f64, rounds: u32) {
+    let control = on_legs(0.6, rounds);
     let home = four_legs::standing::<f32>();
     let wanted = four_legs::Wanted {
         pose: home.pose,
@@ -868,20 +912,20 @@ fn stand(steps: u32, off: f64) {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn legs_stand(steps: u32, _: u32) {
-    stand(steps, 0.01);
+extern "C" fn legs_stand(steps: u32, rounds: u32) {
+    stand(steps, 0.01, rounds);
 }
 
 /// Something hit it hard. What it wants is too much for friction, so many numbers are at a limit.
 #[unsafe(no_mangle)]
-extern "C" fn legs_bumped(steps: u32, _: u32) {
-    stand(steps, 0.2);
+extern "C" fn legs_bumped(steps: u32, rounds: u32) {
+    stand(steps, 0.2, rounds);
 }
 
 /// It walks and gets hit all the time: `Walk` decides, and `WholeBody` finds the torques for that. The state is one that could be, but it does not follow from the last one.
 #[unsafe(no_mangle)]
-extern "C" fn legs_walk(steps: u32, _: u32) {
-    let control = four_legs::control(0.3);
+extern "C" fn legs_walk(steps: u32, rounds: u32) {
+    let control = on_legs(0.3, rounds);
     walk_with(
         steps,
         |state, aim| black_box(&control).step(state, aim),
@@ -906,6 +950,33 @@ extern "C" fn legs_decide(steps: u32, _: u32) {
     );
 }
 
+/// The same, but it plans three steps ahead.
+#[unsafe(no_mangle)]
+extern "C" fn legs_plan(steps: u32, all: u32) {
+    let control = four_legs::control(0.3);
+    walk_with(
+        steps,
+        |state, aim| black_box(&control).step(state, aim),
+        four_legs::walk().with_plan(),
+        &four_legs::standing(),
+        1.0,
+        all == 1,
+    );
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn human_plan(steps: u32, _: u32) {
+    let control = g1::control(0.4);
+    walk_with(
+        steps,
+        |state, aim| black_box(&control).step(state, aim),
+        g1::walk().with_plan(),
+        &g1::standing(),
+        1.0,
+        false,
+    );
+}
+
 /// It trots, and works out how it moves from its own sensors. They shake.
 #[unsafe(no_mangle)]
 extern "C" fn legs_sense(steps: u32, _: u32) {
@@ -920,6 +991,28 @@ extern "C" fn legs_touch(steps: u32, _: u32) {
     touch_with(steps, four_legs::touch(), &four_legs::standing());
 }
 
+/// It feels the ground with all feet.
+#[unsafe(no_mangle)]
+extern "C" fn legs_feel(steps: u32, _: u32) {
+    feel_with(steps, four_legs::feel(0.4), &four_legs::standing(), false);
+}
+
+/// `Walk` asks for the ground at one place. It does that once for each foot, and twice in a step.
+#[unsafe(no_mangle)]
+extern "C" fn legs_spot(steps: u32, _: u32) {
+    feel_with(steps, four_legs::feel(0.4), &four_legs::standing(), true);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn human_feel(steps: u32, _: u32) {
+    feel_with(steps, g1::feel(0.4), &g1::standing(), false);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn human_spot(steps: u32, _: u32) {
+    feel_with(steps, g1::feel(0.4), &g1::standing(), true);
+}
+
 /// The same for a humanoid with 29 joints. A foot has four corners.
 #[unsafe(no_mangle)]
 extern "C" fn human_sense(steps: u32, _: u32) {
@@ -930,6 +1023,97 @@ extern "C" fn human_sense(steps: u32, _: u32) {
 #[unsafe(no_mangle)]
 extern "C" fn human_touch(steps: u32, _: u32) {
     touch_with(steps, g1::touch(), &g1::standing());
+}
+
+/// The map of the humanoid, with ground that is a bit rough in each of its cells.
+fn mapped(random: &mut Random) -> eye::Map {
+    let mut map = g1::map();
+    for k in 0..64 * 64 {
+        let [x, y] = [k / 64, k % 64].map(|i| (i as f32 - 31.5) * 0.04);
+        // Now and then, a cell sticks out so far that a foot cannot stand there.
+        let height = if random.next() > 0.98 { 0.05 } else { 0.005 * random.next() as f32 };
+        for _ in 0..2 {
+            map.see(&Vector3::new(x, y, height), 0.01);
+        }
+    }
+    map
+}
+
+/// The camera of a humanoid sees 100 points, in its own axes, and all of them go into the map.
+#[unsafe(no_mangle)]
+extern "C" fn map_see(steps: u32, _: u32) {
+    let mut random = Random(12);
+    let (robot, eye) = (g1::robot().cast::<f32>(), g1::eyes()[1].cast());
+    let mut map = mapped(&mut random);
+    for _ in 0..steps {
+        let state = g1::standing::<f32>();
+        let points: [Vector3<f32>; 100] = core::array::from_fn(|_| {
+            let far = 1.3 + 0.2 * random.next() as f32;
+            Vector3::new(1.0, 0.8 * random.next() as f32, 0.5 * random.next() as f32) * far
+        });
+        start();
+        let pose = black_box(&eye).place(&robot, black_box(&state));
+        let mut count = 0;
+        for point in black_box(&points) {
+            let away = pose.turn * point;
+            count += u32::from(map.see(&(pose.place + away), eye.doubt(&away)));
+        }
+        stop(1, 0, count);
+    }
+}
+
+/// It goes on by a bit. Every few steps, a row of the map has to go.
+#[unsafe(no_mangle)]
+extern "C" fn map_go(steps: u32, _: u32) {
+    let mut random = Random(12);
+    let mut map = mapped(&mut random);
+    for step in 0..steps {
+        let to = Vector2::new(0.008, 0.001) * step as f32;
+        start();
+        let went = black_box(&mut map).go(black_box(&to), 0.02);
+        stop(1, 0, u32::from(went));
+    }
+}
+
+/// A foot with four corners stands, and corrects all of it.
+#[unsafe(no_mangle)]
+extern "C" fn map_feel(steps: u32, _: u32) {
+    let mut random = Random(12);
+    let mut map = mapped(&mut random);
+    for _ in 0..steps {
+        let foot = [(-0.05, -0.03), (0.12, -0.03), (-0.05, 0.03), (0.12, 0.03)].map(|(x, y)| Vector3::new(x, y, 0.01 * random.next() as f32));
+        start();
+        let felt = black_box(&mut map).feel(black_box(&foot), 0.01);
+        stop(1, 0, u32::from(felt));
+    }
+}
+
+/// What is the ground like at a place?
+#[unsafe(no_mangle)]
+extern "C" fn map_spot(steps: u32, _: u32) {
+    let mut random = Random(12);
+    let map = mapped(&mut random);
+    for _ in 0..steps {
+        let place = Vector2::new(random.next() as f32, random.next() as f32);
+        start();
+        let spot = black_box(&map).spot(black_box(&place));
+        let Some(spot) = black_box(spot) else { failed() };
+        stop(1, 0, spot.height.to_bits());
+    }
+}
+
+/// Where can a foot stand, within 0.2 m of a place?
+#[unsafe(no_mangle)]
+extern "C" fn map_safe(steps: u32, _: u32) {
+    let mut random = Random(12);
+    let map = mapped(&mut random);
+    for _ in 0..steps {
+        let place = Vector2::new(random.next() as f32, random.next() as f32);
+        start();
+        let safe = black_box(&map).safe(black_box(&place), 0.2);
+        let found = black_box(safe).is_some();
+        stop(1, u32::from(!found), 0);
+    }
 }
 
 /// It looks for limbs that could hit each other, and how to keep them apart.
@@ -945,6 +1129,94 @@ extern "C" fn human_limbs(steps: u32, _: u32) {
         let bounds = black_box(&limbs).bounds::<{ g1::JOINTS }, { g1::NEAR }>(control.robot(), black_box(&state));
         let Some(first) = black_box(bounds)[0] else { failed() };
         stop(1, 0, first.least.to_bits());
+    }
+}
+
+/// Six stairs around a place, as the middle of a foot can be on them.
+fn stairs(place: &Vector2<f32>) -> [Option<Region<f32>>; PIECES] {
+    let near = (place.x / 0.3) as i32 as f32;
+    core::array::from_fn(|i| {
+        let from = (near + i as f32 - 2.5) * 0.3 + 0.1;
+        let mut edges = [None; EDGES];
+        edges[0] = Some(Edge { way: Vector2::x(), most: from + 0.11 });
+        edges[1] = Some(Edge { way: -Vector2::x(), most: -from });
+        edges[2] = Some(Edge { way: Vector2::y(), most: 1.0 });
+        edges[3] = Some(Edge { way: -Vector2::y(), most: 1.0 });
+        Some(Region { edges, at: Vector3::new(from, 0.0, 0.1 * i as f32), up: Vector3::z() })
+    })
+}
+
+/// A humanoid that somebody hit chooses its next three steps on stairs, with this planner: 0 `Exact`, 1 `Nearest`, 2 `Sparse`, 3 `Grid`, 4 `Route`, 5 `TreeSearch`.
+#[unsafe(no_mangle)]
+extern "C" fn human_choose(steps: u32, which: u32) {
+    fn choose(steps: u32, mut planner: impl Planner<f32, 2>) {
+        let mut random = Random(14);
+        let homes = [Vector2::new(0.0, 0.12), Vector2::new(0.0, -0.12)];
+        let mut pairs = [[None; PAIRS]; 2];
+        pairs[0][0] = Some(Pair { other: 1, side: Vector2::y(), least: 0.14 });
+        pairs[1][0] = Some(Pair { other: 0, side: -Vector2::y(), least: 0.14 });
+        for _ in 0..steps {
+            let mut some = |most: f64| Vector2::new((most * random.next()) as f32, (most * random.next()) as f32);
+            let situation = Situation {
+                center: Vector2::zeros(),
+                rest: Vector2::new(0.05, 0.03) + some(0.06),
+                fall: Falling { rate: 3.8 },
+                group: 1,
+                left: 0.25,
+                seconds: 0.4,
+                count: 2,
+                sizes: &[4.0, 4.0],
+                places: &[homes[0] + some(0.03), homes[1] + some(0.03)],
+                homes: &homes,
+                heading: 0.0,
+                turning: 0.0,
+                moving: Vector2::new(0.5, 0.0),
+                reach: [0.4, 0.3],
+                pairs: &pairs,
+                time: Some([0.15, 0.4]),
+                ankle: [0.085, 0.03],
+            };
+            let Some(free) = situation.solve() else { failed() };
+            let choices = Choices {
+                regions: free.places.map(|place| stairs(&place)),
+                kept: Some(free.places[0]),
+                switch: 0.01,
+            };
+            start();
+            let plan = black_box(&mut planner).plan(black_box(&situation), black_box(&choices));
+            let Some((plan, _)) = black_box(plan) else { failed() };
+            stop(1, 0, plan.left.to_bits());
+        }
+    }
+    match which {
+        0 => choose(steps, Exact::default()),
+        1 => choose(steps, Nearest::default()),
+        2 => choose(steps, Sparse::default()),
+        3 => choose(steps, Grid::default()),
+        4 => choose(steps, Route::default()),
+        _ => choose(steps, TreeSearch::default()),
+    }
+}
+
+/// It looks for flat pieces in a map with stairs, 1 m to each side.
+#[unsafe(no_mangle)]
+extern "C" fn map_pieces(steps: u32, _: u32) {
+    let mut random = Random(15);
+    let mut map = g1::map();
+    for k in 0..64 * 64 {
+        let [x, y] = [k / 64, k % 64].map(|i| (i as f32 - 31.5) * 0.04);
+        let height = 0.1 * ((x + 3.1) / 0.3) as i32 as f32 + 0.005 * random.next() as f32;
+        for _ in 0..2 {
+            map.see(&Vector3::new(x, y, height), 0.01);
+        }
+    }
+    let mut pieces = Pieces::<f32, 16>::default();
+    for _ in 0..steps {
+        let place = Vector2::new(0.1 * random.next() as f32, 0.1 * random.next() as f32);
+        start();
+        black_box(&mut pieces).look(black_box(&map), black_box(&place), 1.0);
+        let count = black_box(&pieces).iter().count();
+        stop(1, 0, count as u32);
     }
 }
 
@@ -1010,6 +1282,44 @@ fn touch_with<const N: usize, const F: usize, const U: usize>(
         let touched = black_box(&mut touch).step(black_box(&strained), Elapsed::seconds(0.002));
         let Some(touched) = black_box(touched) else { failed() };
         stop(1, 0, touched.pushes[0].x.to_bits());
+    }
+}
+
+fn feel_with<const N: usize, const F: usize>(steps: u32, mut feel: Feel<f32, N, F>, home: &State<f32, N>, asks: bool) {
+    let mut random = Random(12);
+    for _ in 0..steps {
+        let mut some = |most: f64| Vector3::from_fn(|_, _| (most * random.next()) as f32);
+        let pushes = [Vector3::new(0.0, 0.0, 40.0) + some(5.0); F];
+        let mut state = *home;
+        state.speeds.moving = some(0.02);
+        let trodden = Trodden {
+            state,
+            touching: [true; F],
+            planned: [true; F],
+            effort: Some(Effort {
+                torques: SVector::zeros(),
+                pushes,
+                accelerations: Whole::zeros(),
+                is_best: true,
+                rounds: 0,
+            }),
+            pushes,
+            corrected: some(1e-3),
+        };
+        if !asks {
+            start();
+        }
+        let footing = black_box(&mut feel).step(black_box(&trodden), Elapsed::seconds(0.002));
+        let Some(footing) = black_box(footing) else { failed() };
+        if asks {
+            let place = Vector2::new(0.2, 0.1);
+            start();
+            let spot = black_box(&feel).spot(black_box(&place));
+            let Some(spot) = black_box(spot) else { failed() };
+            stop(1, 0, spot.height.to_bits());
+        } else {
+            stop(1, 0, footing.friction.to_bits());
+        }
     }
 }
 

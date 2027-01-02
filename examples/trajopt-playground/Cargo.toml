@@ -1,0 +1,19 @@
+[package]
+name = "trajopt-playground"
+description = "Interactive trajectory optimization: watch a solver bend a first guess into a motion that a pendulum can do"
+version.workspace = true
+edition.workspace = true
+# egui 0.38 needs a newer compiler than the library crates' MSRV.
+rust-version = "1.95"
+license.workspace = true
+publish = false
+
+[dependencies]
+skeg.workspace = true
+skeg-lab-optimal.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_plot.workspace = true
+
+[lints]
+workspace = true

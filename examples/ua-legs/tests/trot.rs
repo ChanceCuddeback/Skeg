@@ -1,13 +1,15 @@
 //! The robot with four legs takes steps, on a simple floor of springs. (`MuJoCo` has a better one, but that does not run here.)
 
 mod floor;
+mod sensors;
 
 use floor::{STEP, World};
+use sensors::Sensors;
 use skeg::{
     Controller, Elapsed,
     nalgebra::{Quaternion, SVector, UnitQuaternion, Vector2, Vector3},
 };
-use skeg_body::{Effort, Felt, Joints, Seen, Sense, Sight, State, Step, Wish};
+use skeg_body::{Effort, Seen, State, Step, Wish};
 use ua_legs::four_legs::{control, feet, robot, sense, standing, walk};
 
 struct Run {
@@ -20,96 +22,8 @@ struct Run {
     thought: Vec<State<f64, 12>>,
 }
 
-/// The sensors of the robot, with noise and with errors that stay the same.
-struct Sensors {
-    random: u64,
-    sense: Sense<f32, 12, 4>,
-    turning_offset: Vector3<f64>,
-    acceleration_offset: Vector3<f64>,
-    joint_offsets: SVector<f64, 12>,
-    /// The state one step ago.
-    last: State<f64, 12>,
-    /// Whether a camera tells it 10 times per second where it is and which way it looks. That has noise, too.
-    is_seen: bool,
-    steps: u32,
-}
-
-impl Sensors {
-    fn new(seed: u64, state: &State<f64, 12>) -> Self {
-        let mut sensors = Self {
-            random: seed,
-            // The feet of this simulation are points.
-            sense: sense::<f32>().with_round_feet(0.0),
-            turning_offset: Vector3::zeros(),
-            acceleration_offset: Vector3::zeros(),
-            joint_offsets: SVector::zeros(),
-            last: *state,
-            is_seen: false,
-            steps: 0,
-        };
-        sensors.turning_offset = sensors.noise(0.01);
-        sensors.acceleration_offset = sensors.noise(0.05);
-        sensors.joint_offsets = sensors.noise(0.005);
-        sensors
-    }
-
-    /// About normal, with this sigma.
-    fn noise<const K: usize>(&mut self, sigma: f64) -> SVector<f64, K> {
-        SVector::from_fn(|_, _| {
-            let sum: f64 = (0..12)
-                .map(|_| {
-                    self.random = self.random.wrapping_mul(6_364_136_223_846_793_005) + 1;
-                    (self.random >> 11) as f64 / (1_u64 << 53) as f64
-                })
-                .sum();
-            sigma * (sum - 6.0)
-        })
-    }
-
-    /// What it thinks that its state is.
-    fn thinks(&mut self, state: &State<f64, 12>, standing: [bool; 4]) -> State<f32, 12> {
-        let arm = Vector3::new(0.02, 0.0, 0.03);
-        let speed = |state: &State<f64, 12>| {
-            state.speeds.moving + state.pose.turn * state.speeds.turning.cross(&arm)
-        };
-        // Both sensors tell the mean over the last step.
-        let change = (speed(state) - speed(&self.last)) / STEP + Vector3::z() * 9.81;
-        let turning = (state.speeds.turning + self.last.speeds.turning) / 2.0;
-        let felt = Felt {
-            turning: turning + self.turning_offset + self.noise(5e-4 / STEP.sqrt()),
-            acceleration: state.pose.turn.inverse() * change
-                + self.acceleration_offset
-                + self.noise(3e-3 / STEP.sqrt()),
-            joints: Joints {
-                positions: state.positions + self.joint_offsets + self.noise(0.001),
-                speeds: state.speeds.joints + self.noise(0.05),
-            },
-            standing,
-        };
-        self.last = *state;
-        let felt = Felt {
-            turning: felt.turning.cast(),
-            acceleration: felt.acceleration.cast(),
-            joints: Joints {
-                positions: felt.joints.positions.cast(),
-                speeds: felt.joints.speeds.cast(),
-            },
-            standing,
-        };
-        self.steps += 1;
-        if self.is_seen && self.steps.is_multiple_of(50) {
-            let ahead = state.pose.turn * Vector3::x();
-            let heading = ahead.y.atan2(ahead.x) + self.noise::<1>(0.05).x;
-            let sight = Sight {
-                place: Some(((state.pose.place + self.noise(0.03)).cast(), 0.03)),
-                heading: Some((heading as f32, 0.05)),
-            };
-            assert!(self.sense.see(&sight));
-        }
-        self.sense
-            .step(&felt, Elapsed::seconds(STEP as f32))
-            .unwrap()
-    }
+fn sensors(seed: u64, state: &State<f64, 12>) -> Sensors<12, 4> {
+    Sensors::new(seed, sense(), Vector3::new(0.02, 0.0, 0.03), state)
 }
 
 /// `shove` is when, and a force on its body that lasts for 0.1 s.
@@ -122,7 +36,7 @@ fn run_from(
     seconds: f64,
     wish: impl Fn(f64) -> Wish<f64>,
     shove: (f64, Vector3<f64>),
-    mut sensors: Option<Sensors>,
+    mut sensors: Option<Sensors<12, 4>>,
 ) -> Run {
     let mut world = World::new(robot(), feet(1.0), *start);
     let (control, mut walk) = (control::<f32>(0.3), walk::<f32>());
@@ -300,7 +214,7 @@ fn it_walks_with_its_own_sensors() {
         turning: 0.0,
     };
     for (seed, x, y) in [(1, -120.0, 0.0), (2, 0.0, 120.0), (3, 90.0, -90.0)] {
-        let sensors = Sensors::new(seed, &standing());
+        let sensors = sensors(seed, &standing());
         let shove = (1.5, Vector3::new(x, y, 0.0));
         let done = run_from(&standing(), 4.0, |_| wish, shove, Some(sensors));
         // What it thought was about the state before the step.
@@ -337,7 +251,7 @@ fn it_finds_out_where_it_really_is() {
     let mut start = standing::<f64>();
     start.pose.place += Vector3::new(1.0, -0.5, 0.0);
     start.pose.turn = UnitQuaternion::from_scaled_axis(Vector3::z() * 0.6);
-    let mut sensors = Sensors::new(4, &start);
+    let mut sensors = sensors(4, &start);
     sensors.is_seen = true;
     let wish = Wish {
         moving: Vector2::new(0.4, 0.0),
@@ -407,30 +321,30 @@ fn numbers(name: &str) -> Vec<f64> {
     line.split(' ').map(|x| x.parse().unwrap()).collect()
 }
 
-/// `MuJoCo` made it hard: noise, a delay, 2 kg that nobody told it about, plates on the ground, and four shoves of 150 N. (`py/mujoco_legs.py`)
+/// `MuJoCo` made it hard: noise, a delay, 2 kg that nobody told it about, plates on the ground, and four shoves of 150 N. And it only has its own sensors, but none in its feet. (`py/mujoco_legs.py`)
 #[test]
 fn it_walks_in_mujoco() {
     let (times, poses) = (numbers("hard.time"), numbers("hard.pose"));
     assert!(*times.last().unwrap() > 13.4);
-    // It never fell, and it got somewhere. The last shove was a close call: it went down to 23 cm.
+    // It never fell, and it got somewhere.
     assert!(
         poses
             .chunks_exact(7)
-            .all(|pose| pose[2] > 0.2 && pose[3].hypot(pose[6]) > 0.98)
+            .all(|pose| pose[2] > 0.26 && pose[3].hypot(pose[6]) > 0.98)
     );
     let last = &poses[poses.len() - 7..];
     assert!(last[0] > 1.0 && last[1] > 1.0, "{last:?}");
 }
 
-/// The same, and it only has its own sensors.
+/// The same: what it thinks about its motion, compared to how it really moves.
 #[test]
 fn it_knows_how_it_moves_in_mujoco() {
     let (poses, moving, thinks) = (
-        numbers("alone.pose"),
-        numbers("alone.moving"),
-        numbers("alone.thinks"),
+        numbers("hard.pose"),
+        numbers("hard.moving"),
+        numbers("hard.thinks"),
     );
-    assert!(*numbers("alone.time").last().unwrap() > 13.4);
+    assert!(*numbers("hard.time").last().unwrap() > 13.4);
     let turn = |x: &[f64]| UnitQuaternion::new_normalize(Quaternion::new(x[0], x[1], x[2], x[3]));
     let (mut speed, mut worst, mut up, mut count) = (0.0, 0.0_f64, 0.0, 0.0);
     for ((pose, moving), thinks) in poses
@@ -438,7 +352,7 @@ fn it_knows_how_it_moves_in_mujoco() {
         .zip(moving.chunks_exact(3))
         .zip(thinks.chunks_exact(10))
     {
-        assert!(pose[2] > 0.29);
+        assert!(pose[2] > 0.26);
         let off = (Vector3::from_row_slice(moving) - Vector3::from_row_slice(&thinks[7..])).norm();
         let ups = [&pose[3..], &thinks[3..7]].map(|x| turn(x).inverse() * Vector3::z());
         speed += off * off;

@@ -6,6 +6,7 @@
 //! * [`sindy`]: sparse identification of nonlinear dynamics: polynomial libraries,
 //!   sequentially thresholded least squares ([`stlsq`]) and the identified model
 //!   ([`Sindy`]), which can be integrated like any other system (Sec. 7.3).
+//! * [`sindy_pi`](mod@sindy_pi): the same for equations that are a ratio of two sums.
 //! * [`koopman`]: extended DMD ([`edmd`]), a finite-dimensional Koopman fit on a
 //!   dictionary of observables (Secs 7.4–7.5).
 //! * [`havok`](mod@havok): the Hankel alternative view of Koopman ([`havok()`]), a
@@ -20,12 +21,14 @@ pub mod era;
 pub mod havok;
 pub mod koopman;
 pub mod sindy;
+pub mod sindy_pi;
 
 pub use dmd::{CMat, Dmd, dmd};
 pub use era::{Era, era, okid};
 pub use havok::{Havok, central_difference4, havok};
 pub use koopman::{Edmd, edmd};
 pub use sindy::{Sindy, monomial_exponents, polynomial_library, stlsq, term_names};
+pub use sindy_pi::{RationalModel, sindy_pi};
 
 use skeg_lab_core::{Mat, MatRef};
 
