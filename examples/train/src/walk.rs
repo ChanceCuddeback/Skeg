@@ -9,7 +9,7 @@ use skeg::nalgebra::{Quaternion, UnitQuaternion, Vector3};
 
 use crate::{
     Batch, Engine, Ground, Machine, Moved, Mujoco, Worlds,
-    sight::{self, At, Sight},
+    sight::{Asks, At, Eye, Sight},
 };
 
 /// How a robot should walk: ahead and to the left in m/s, and how fast it should turn to the left in rad/s. All of that as the robot itself sees it.
@@ -58,6 +58,8 @@ const STANDS: f32 = 0.55;
 const LIFTS: f32 = 0.08;
 /// Where the corners of a flat foot are, so far ahead of its middle and to the left, in m.
 const UNDER: [[f32; 2]; 4] = [[0.08, 0.03], [0.08, -0.03], [-0.08, 0.03], [-0.08, -0.03]];
+/// The same around a foot that is a ball.
+const BELOW: [[f32; 2]; 4] = [[0.05, 0.0], [-0.05, 0.0], [0.0, 0.05], [0.0, -0.05]];
 /// What a foot in the air can get caught on: below it, and ahead of it.
 const AHEAD: [[f32; 2]; 4] = [[0.0, 0.0], [0.08, 0.0], [0.14, 0.0], [0.2, 0.0]];
 
@@ -75,11 +77,13 @@ const SWINGS: ([usize; 2], f32) = ([15, 22], 0.3);
 impl Manner {
     /// What fits to this robot.
     fn of(machine: &Machine) -> Self {
-        if machine.feels > machine.feet {
+        // Flat feet have a point in each corner. Balls are only one.
+        let points = 6 * machine.feet / (machine.feels - machine.feet);
+        if points == 4 {
             Self {
                 wishes: [-0.5..1.0, -0.3..0.3, -0.8..0.8],
                 moves: (0..12).chain(ARMS).collect(),
-                points: 4,
+                points,
                 reach: 0.3,
                 strong: 1.0,
                 beat: Some(0.8),
@@ -88,7 +92,7 @@ impl Manner {
             Self {
                 wishes: [-1.0..1.0, -0.5..0.5, -1.0..1.0],
                 moves: (0..machine.motors).collect(),
-                points: 1,
+                points,
                 // A robot is about as wide and long as it is high.
                 reach: 0.3_f32.max(machine.stands[2]),
                 strong: machine.strongest[0] / 23.4,
@@ -133,15 +137,16 @@ struct Pupil {
 /// **No two worlds are the same.** The floor is more or less slippery and soft, each part of the robot is heavier or lighter than it should be, its motors are stronger or weaker, and its joints rub more or less. Somebody shoves it from
 /// time to time.
 ///
-/// **On rough ground,** everybody begins on easy parts. Who walks well to the end goes on to a harder one, and who falls, to an easier one. (A curriculum.) Without a lidar, they do not see the ground, and have to feel it.
+/// **On rough ground,** everybody begins on easy parts. Who walks well to the end goes on to a harder one, and who falls, to an easier one. (A curriculum.) Without eyes, they do not see the ground, and have to feel it.
 #[derive(Debug)]
 pub struct Walk {
     robots: Mujoco,
     manner: Manner,
     ground: Option<Ground>,
-    /// What each of them sees with its lidar, and how that sits on its base. Nobody sees anything without one.
+    /// What each of them sees with its eyes, and what those are. Nobody sees anything without them.
     sights: Vec<Sight>,
-    lidar: Option<At>,
+    eyes: Vec<Eye>,
+    asks: Asks,
     /// Its eyes are shut: it only sees that nobody knows how high the ground is.
     is_shut: bool,
     moved: Moved,
@@ -193,7 +198,8 @@ impl Walk {
             manner,
             ground,
             sights: Vec::new(),
-            lidar: None,
+            eyes: Vec::new(),
+            asks: Asks::TWO,
             is_shut: false,
             moved: Moved::default(),
             pupils,
@@ -202,20 +208,21 @@ impl Walk {
         })
     }
 
-    /// Gives each of them its lidar. They remember what they saw, because it does not see what is next to their feet.
+    /// Opens the eyes of each robot: lidars and depth cameras, as many as it has. They remember what they saw, because most eyes do not see what is next to the feet.
     ///
     /// # Errors
     ///
     /// If this robot has none.
-    pub fn with_lidar(mut self) -> anyhow::Result<Self> {
-        let lidar = self.machine().lidar;
-        let lidar = lidar.context("nobody knows where its lidar is")?;
-        self.lidar = Some(At {
-            place: Vector3::new(lidar[0], lidar[1], lidar[2]),
-            turn: sight::turned(&lidar[3..]),
-        });
+    pub fn with_eyes(mut self) -> anyhow::Result<Self> {
+        let eyes = self.machine().eyes.iter();
+        let eyes: Option<Vec<_>> = eyes.map(|(sort, at)| Eye::read(sort, at)).collect();
+        self.eyes = eyes.context("it has an eye that nobody knows")?;
+        anyhow::ensure!(!self.eyes.is_empty(), "nobody knows where its eyes are");
+        if self.manner.beat.is_none() {
+            self.asks = Asks::FOUR;
+        }
         self.sights = (0..self.count())
-            .map(|_| Sight::new(self.rng.random()))
+            .map(|_| Sight::new(self.asks, self.rng.random()))
             .collect();
         Ok(self)
     }
@@ -237,23 +244,17 @@ impl Walk {
 
     /// All of them look where they are after a step.
     fn watch(&mut self) {
-        let Some(lidar) = self.lidar else { return };
-        let Machine {
-            feet, feels, step, ..
-        } = *self.robots.machine();
+        if self.sights.is_empty() {
+            return;
+        }
         let all: Vec<_> = (0..self.sights.len())
             .map(|i| {
-                let touches = self.touches(i);
-                let (soles, _) = self.moved.feet[i * feels + feet..].as_chunks::<6>();
-                let of = |k: usize| {
-                    (
-                        Vector3::new(soles[k][0], soles[k][1], soles[k][2]),
-                        touches[k],
-                    )
-                };
-                (self.place(i), [of(0), of(1)])
+                let soles = self.soles(i).into_iter().zip(self.touches(i));
+                let soles = soles.map(|(at, stands)| (Vector3::new(at[0], at[1], at[2]), stands));
+                (self.place(i), soles.collect::<Vec<_>>())
             })
             .collect();
+        let (eyes, step) = (&self.eyes, self.robots.machine().step);
         let ground = self.ground.as_ref();
         self.sights
             .par_iter_mut()
@@ -266,7 +267,7 @@ impl Walk {
                     .chain(at.turn.coords.iter())
                     .all(|x| x.is_finite())
                 {
-                    sight.step(at, &lidar, soles, ground, step);
+                    sight.step(at, eyes, &soles, ground, step);
                 }
             });
     }
@@ -292,7 +293,7 @@ impl Walk {
         }
     }
 
-    /// How many numbers a robot sees without its lidar.
+    /// How many numbers a robot sees without its eyes.
     fn feels(&self) -> usize {
         9 + 3 * self.manner.moves.len() + if self.manner.beat.is_some() { 2 } else { 0 }
     }
@@ -323,7 +324,7 @@ impl Walk {
         })
     }
 
-    /// What a robot sees of the ground around it, as points in the room, in m. Nothing without a lidar. To show it to somebody.
+    /// What a robot sees of the ground around it, as points in the room, in m. Nothing without eyes. To show it to somebody.
     #[must_use]
     pub fn sights(&self, i: usize) -> Vec<[f32; 3]> {
         let Some(sight) = self.sights.get(i) else {
@@ -331,7 +332,7 @@ impl Walk {
         };
         let (at, usual, mut seen) = (self.place(i), self.machine().stands[2], Vec::new());
         sight.sees(usual, &mut seen);
-        let points = Sight::asks(&at).zip(seen);
+        let points = self.asks.places(&at).zip(seen);
         points
             .map(|(place, high)| [place.x, place.y, high + at.place.z - usual])
             .collect()
@@ -351,9 +352,11 @@ impl Walk {
     /// How many flat feet of a robot stand now, and how many of them on an edge: the ground below them is more than 3 cm higher in one corner than in another. On hills of 15°, that is nearly always so.
     #[must_use]
     pub fn edges(&self, i: usize) -> [usize; 2] {
-        let Machine { feet, feels, .. } = *self.robots.machine();
-        let (soles, _) = self.moved.feet[i * feels..][feet..feels].as_chunks::<6>();
         let place = self.of(i).0;
+        if self.manner.points == 1 {
+            return [self.touches(i).iter().filter(|stands| **stands).count(), 0];
+        }
+        let soles = self.soles(i);
         let stand = soles
             .iter()
             .zip(self.touches(i))
@@ -511,6 +514,18 @@ impl Walk {
         self.pupils[i].told.iter().any(|x| x.abs() > 0.1)
     }
 
+    /// For each foot: where the lowest point of its middle is, and how that moves, in the axes of the room.
+    fn soles(&self, i: usize) -> Vec<[f32; 6]> {
+        let Machine {
+            feet, feels, ball, ..
+        } = *self.robots.machine();
+        let (soles, _) = self.moved.feet[i * feels..][feet..feels].as_chunks::<6>();
+        soles
+            .iter()
+            .map(|[x, y, z, v @ ..]| [*x, *y, z - ball, v[0], v[1], v[2]])
+            .collect()
+    }
+
     /// Which feet touch the ground.
     fn touches(&self, i: usize) -> Vec<bool> {
         let Machine { feet, feels, .. } = *self.robots.machine();
@@ -579,7 +594,7 @@ impl Walk {
         }));
         if let Some(sight) = self.sights.get(i) {
             if self.is_shut {
-                seen.extend([0.0; sight::SEES]);
+                seen.extend(vec![0.0; self.asks.count()]);
             } else {
                 sight.sees(self.robots.machine().stands[2], seen);
             }
@@ -627,10 +642,9 @@ impl Walk {
         let turning = (-square(lately - told[2]) / 0.25).exp();
         let rocks = square(speed[3]) + square(speed[4]);
         let leans = square(down[0]) + square(down[1]);
+        // Where each sole is, and how it moves.
+        let soles = self.soles(i);
         let good = if let Some(beats) = self.beats(i) {
-            // Where each sole is, and how it moves.
-            let soles = &self.moved.feet[i * machine.feels + machine.feet..];
-            let (soles, _) = soles.as_chunks::<6>();
             let (mut steps, lifts) = (0.0, self.lifts(i));
             let pushes: Vec<f32> = self.moved.feet[i * machine.feels..][..machine.feet]
                 .chunks(self.manner.points)
@@ -689,7 +703,22 @@ impl Walk {
                 .filter(|(touches, air)| **touches && **air > 0.0)
                 .map(|(_, air)| air.min(0.5) - 0.25)
                 .sum();
+            // A foot that swings low gets caught, and one on an edge slips off.
+            let mut risks = 0.0;
+            if self.ground.is_some() {
+                for (sole, touches) in soles.iter().zip(&touches) {
+                    if *touches {
+                        let [low, high] = self.around(place, sole, &BELOW);
+                        risks += ((high - low - 0.03) / LIFTS).clamp(0.0, 1.0);
+                    } else {
+                        let high = sole[2] - self.around(place, sole, &AHEAD)[1];
+                        let fast = sole[3].hypot(sole[4]).min(1.0);
+                        risks += fast * (1.0 - high / LIFTS).clamp(0.0, 1.0);
+                    }
+                }
+            }
             1.5 * follows + 0.75 * turning
+                - 0.25 * risks
                 - 2.0 * square(speed[2])
                 - 0.05 * rocks
                 - 2.5 * leans
@@ -752,7 +781,12 @@ impl Worlds for Walk {
     }
 
     fn sees(&self) -> usize {
-        self.feels() + if self.lidar.is_some() { sight::SEES } else { 0 }
+        self.feels()
+            + if self.sights.is_empty() {
+                0
+            } else {
+                self.asks.count()
+            }
     }
 
     fn knows(&self) -> usize {

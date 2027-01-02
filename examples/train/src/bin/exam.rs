@@ -6,7 +6,7 @@
 //!
 //! With `--ground rough`, they walk on each kind of rough ground, half as hard as the hardest of their course, and on the hardest. With the name of a kind, such as `stones`, they only walk on that. `--hard 1.5` takes ground that is harder than all of the course.
 //!
-//! `--eyes lidar` is for those that learned with one, and with `--eyes shut`, those see nothing.
+//! `--eyes open` is for those that learned with one, and with `--eyes shut`, those see nothing.
 //!
 //! `--engine`, `--device`, `--count` and `--seed` are as for `teach`. These robots are others than those that learned. `--to walk.csv` writes where one of them was, and `py/train_show.py` shows that.
 
@@ -67,8 +67,8 @@ fn main() -> anyhow::Result<()> {
         _ => bail!("an engine is warp or cores"),
     };
     anyhow::ensure!(
-        ["none", "lidar", "shut"].contains(&eyes.as_str()),
-        "eyes are none, lidar or shut"
+        ["none", "open", "shut"].contains(&eyes.as_str()),
+        "eyes are none, open or shut"
     );
     let (mut lines, mut names, mut maps) = (String::new(), Vec::new(), Vec::new());
     let mut sights = String::new();
@@ -79,7 +79,7 @@ fn main() -> anyhow::Result<()> {
         }
         let mut worlds = Walk::new(&robot, count, &engine, ground, seed)?;
         if eyes != "none" {
-            worlds = worlds.with_lidar()?;
+            worlds = worlds.with_eyes()?;
         }
         if eyes == "shut" {
             worlds.shut_eyes();

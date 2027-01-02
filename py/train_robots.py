@@ -26,18 +26,18 @@ G1 = LEG[0] * 2 + [200.0] * 3 + [60.0] * 14, LEG[1] * 2 + [5.0] * 3 + [2.0] * 14
 ANYMAL = [100.0] * 12, [3.0] * 12
 
 
-def write(name, what, gains, high=None, lidar=False):
-    """`high`: how big the balls below the soles are, if it has flat feet."""
-    robot = Controller(0.6, what, "sees" if lidar else "")
-    # The first one of its eyes is the lidar: on which link, where, and how it is turned.
-    eye = robot.read("eyes").reshape(-1, 13)[0] if lidar else None
+def write(name, what, gains, high=None, eyes=()):
+    """`high`: how big the balls below the soles are, if it has flat feet. `eyes`: what kind of eye each of its first ones is, see `Sort` in `examples/train/src/sight.rs`."""
+    robot = Controller(0.6, what, "sees" if eyes else "")
+    # For each: on which link, where, and how it is turned.
+    places = robot.read("eyes").reshape(-1, 13) if eyes else []
     robot.program.stdin.close()
     n, text = len(robot.links) // 25, lambda numbers: " ".join(f"{x:.9g}" for x in numbers)
 
     # A flat foot stands on four small balls, one in each corner. Its x points down.
     radius = high or robot.radius
     spots = robot.feet - ([0, radius, 0, 0] if high else 0)
-    soles = list(dict.fromkeys(int(foot[0]) for foot in spots)) if high else []
+    soles = list(dict.fromkeys(int(foot[0]) for foot in spots))
 
     def extra(link):
         balls = ""
@@ -45,16 +45,17 @@ def write(name, what, gains, high=None, lidar=False):
             if foot[0] == link:
                 balls += f'<geom name="foot{i}" type="sphere" size="{radius}" pos="{text(foot[1:])}" mass="0" friction="0.8 0.005 0.0001"/>'
                 balls += f'<site name="foot{i}" type="sphere" size="{2 * radius}" pos="{text(foot[1:])}"/>'
-        if lidar and link == int(eye[0]):
-            turn = np.zeros(4)
-            mujoco.mju_mat2Quat(turn, eye[4:])
-            balls += f'<site name="lidar" pos="{text(eye[1:4])}" quat="{text(turn)}"/>'
+        for i, (kind, eye) in enumerate(zip(eyes, places)):
+            if link == int(eye[0]):
+                turn = np.zeros(4)
+                mujoco.mju_mat2Quat(turn, eye[4:])
+                balls += f'<site name="eye{i}_{kind}" pos="{text(eye[1:4])}" quat="{text(turn)}"/>'
         if link in soles:
             balls += f'<site name="sole{link}" pos="{text(robot.feet[robot.feet[:, 0] == link][:, 1:].mean(axis=0))}"/>'
         return balls + (f'<site name="sensor" pos="{text(robot.sensor)}"/>' if link < 0 else "")
 
     touch = "".join(f'<touch name="foot{i}" site="foot{i}"/>' for i in range(len(robot.feet)))
-    # Where the middle of each sole is, and how it moves. Only the teacher knows that.
+    # Where the middle of each sole is (or of a ball that is a foot), and how it moves. Only the teacher knows that.
     touch += "".join(f'<framepos objtype="site" objname="sole{link}"/><framelinvel objtype="site" objname="sole{link}"/>' for link in soles)
     xml = describe(robot.links.reshape(-1, 25), robot.base, [0, 0, -9.81], extra=extra, sensors=touch, ends=robot.ends.reshape(-1, 2), sticky=robot.sticky, pairs=robot.pairs,
                    world='<geom name="floor" type="plane" size="0 0 1" friction="0.8 0.005 0.0001"/>',
@@ -72,5 +73,5 @@ def write(name, what, gains, high=None, lidar=False):
 if __name__ == "__main__":
     TO.mkdir(exist_ok=True)
     write("go2", "go2", GO2)
-    write("anymal", "anymal", ANYMAL)
-    write("g1", "walk", G1, high=0.005, lidar=True)
+    write("anymal", "anymal", ANYMAL, eyes=["puck"] + ["depth"] * 6)
+    write("g1", "walk", G1, high=0.005, eyes=["mid360"])

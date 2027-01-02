@@ -12,7 +12,7 @@
 //! | `--engine warp` | where `MuJoCo` runs: `warp` is a graphics card of NVIDIA, and `cores` are those of the CPU |
 //! | `--ground rough` | on bumps, hills and loose stones, easy ones first. Otherwise, it is `level` |
 //! | `--hard 1.5` | the hardest part of the rough ground is so many times as hard as usual |
-//! | `--eyes lidar` | it sees the ground with its lidar, if it has one. With `--from` what it learned without one, it goes on from there |
+//! | `--eyes open` | it sees the ground with all its lidars and cameras, if it has some. With `--from` what it learned without them, it goes on from there |
 //! | `--device cuda:0` | which graphics card |
 //! | `--to output/go2` | where it writes what it learned, every 50 rounds |
 //! | `--from output/go2` | goes on from there |
@@ -65,8 +65,8 @@ fn main() -> anyhow::Result<()> {
         _ => bail!("an engine is warp or cores"),
     };
     anyhow::ensure!(
-        ["none", "lidar"].contains(&eyes.as_str()),
-        "eyes are none or lidar"
+        ["none", "open"].contains(&eyes.as_str()),
+        "eyes are none or open"
     );
     let ground = match ground.as_str() {
         "level" => None,
@@ -74,8 +74,8 @@ fn main() -> anyhow::Result<()> {
         _ => bail!("the ground is level or rough"),
     };
     let mut worlds = Walk::new(&robot, count, &engine, ground, seed)?;
-    if eyes == "lidar" {
-        worlds = worlds.with_lidar()?;
+    if eyes == "open" {
+        worlds = worlds.with_eyes()?;
     }
     let settings = Settings {
         seed,

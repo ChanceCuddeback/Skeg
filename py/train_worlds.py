@@ -220,13 +220,14 @@ def main():
     first = dict(places=nq, speeds=nv, motors=nu, feet=int((model.sensor_type == mujoco.mjtSensor.mjSENS_TOUCH).sum()), feels=model.nsensordata, stands=model.key_qpos[0].tolist(), pulls=model.actuator_gainprm[:, 0].tolist(), damps=(-model.actuator_biasprm[:, 2]).tolist(),
                  strongest=model.actuator_forcerange[:, 1].tolist(), step=model.opt.timestep * OPTIONS.steps)
     first["fastest"] = model.numeric("motors").data[3::4].tolist()
-    first["lidar"] = None
-    if (lidar := mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, "lidar")) >= 0:
-        data = mujoco.MjData(model)
-        data.qpos[:] = model.key_qpos[0]
-        mujoco.mj_forward(model, data)
-        # Its base is not turned then.
-        first["lidar"] = [*(data.site_xpos[lidar] - data.qpos[:3]), *data.site_xmat[lidar]]
+    # How big the balls are that are its feet. Flat feet end at the middle of their soles.
+    first["ball"] = float(model.geom("foot0").size[0]) if 7 * first["feet"] == first["feels"] else 0.0
+    data = mujoco.MjData(model)
+    data.qpos[:] = model.key_qpos[0]
+    mujoco.mj_forward(model, data)
+    eyes = [(model.site(i).name.split("_")[1], i) for i in range(model.nsite) if model.site(i).name.startswith("eye")]
+    # Its base is not turned then.
+    first["eyes"] = [(kind, [*(data.site_xpos[i] - data.qpos[:3]), *data.site_xmat[i]]) for kind, i in sorted(eyes, key=lambda eye: model.site(eye[1]).name)]
     SAYS.write(json.dumps(first).encode() + b"\n")
     while True:
         what = HEARS.read(1)

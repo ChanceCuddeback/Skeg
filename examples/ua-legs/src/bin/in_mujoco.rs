@@ -91,7 +91,7 @@ struct Machine<const N: usize, const F: usize> {
     rub: Rub<f32, N>,
     /// What its motors can really do. The controller does not know about that either.
     motors: [Motor<f64>; N],
-    eyes: [Eye<f64>; 2],
+    eyes: Vec<Eye<f64>>,
     /// Its shape, so that it does not take itself for ground.
     shape: Vec<Limb<f64>>,
     /// Whether a foot that comes down has only landed if the ground has stopped it. Legs that swing hard feel like that to the motors, too. For robots that leap.
@@ -567,7 +567,7 @@ fn main() -> anyhow::Result<()> {
                 Rub::new(g1::sticky().map(|x| x as f32), SLOW)
             },
             motors: g1::motors(),
-            eyes: g1::eyes(),
+            eyes: g1::eyes().to_vec(),
             shape,
             is_wary: has("ahead"),
         };
@@ -736,7 +736,7 @@ fn main() -> anyhow::Result<()> {
             sticky: Sticky::Guess(atlas::STICKY),
             rub: Rub::none(),
             motors: atlas::motors(),
-            eyes: atlas::eyes(),
+            eyes: atlas::eyes().to_vec(),
             shape: atlas::shape().to_vec(),
             is_wary: has("ahead"),
         };
@@ -784,11 +784,6 @@ fn main() -> anyhow::Result<()> {
     if what == "anymal" {
         // No controller here steers it. This is for `py/train_robots.py`, which wants to know what it is like.
         let at = anymal::inertial::<f64>().pose;
-        let nobody = Eye {
-            link: None,
-            pose: at,
-            noise: [0.0; 2],
-        };
         let robot = Machine {
             robot: anymal::robot(),
             feet: anymal::feet(),
@@ -799,11 +794,12 @@ fn main() -> anyhow::Result<()> {
             sticky: Sticky::Guess(anymal::STICKY),
             rub: Rub::none(),
             motors: anymal::motors(),
-            eyes: [nobody; 2],
+            eyes: anymal::eyes(),
             shape: vec![],
             is_wary: false,
         };
         robot.describe();
+        robot.describe_eyes();
         return Ok(());
     }
     if what == "go2" || what == "go2-leap" {
@@ -817,7 +813,7 @@ fn main() -> anyhow::Result<()> {
             sticky: Sticky::Guess(go2::STICKY),
             rub: Rub::none(),
             motors: go2::motors(),
-            eyes: go2::eyes(),
+            eyes: go2::eyes().to_vec(),
             shape: go2::shape().to_vec(),
             is_wary: false,
         };
@@ -875,7 +871,7 @@ fn main() -> anyhow::Result<()> {
         sticky: Sticky::Guess(0.0),
         rub: Rub::none(),
         motors: four_legs::motors(),
-        eyes: four_legs::eyes(),
+        eyes: four_legs::eyes().to_vec(),
         shape: four_legs::shape().to_vec(),
         is_wary: false,
     };

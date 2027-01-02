@@ -295,7 +295,7 @@ fn who_sees_stones_lifts_its_feet_higher() {
     let bends = |kind, hard, shut| {
         let ground = Ground::only(kind, hard, 1);
         let worlds = Walk::new("g1", 32, &Engine::Cores, Some(ground), 1).unwrap();
-        let mut worlds = worlds.with_lidar().unwrap();
+        let mut worlds = worlds.with_eyes().unwrap();
         if shut {
             worlds.shut_eyes();
         }

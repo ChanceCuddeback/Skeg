@@ -2,6 +2,7 @@
 //!
 //! The robot comes from the simplified description that its maker, `ANYbotics`, publishes. None of our controllers steers it: `anymal_real` only listens to what somebody recorded. In `skeg-train`, it learns to walk.
 
+use crate::eye::Eye;
 use skeg::{
     Controller, Elapsed,
     nalgebra::{SVector, UnitQuaternion, Vector3},
@@ -56,6 +57,40 @@ pub fn names() -> Vec<String> {
         .joints()
         .iter()
         .map(|joint| joint.name.clone())
+        .collect()
+}
+
+/// Its eyes, all on its trunk: first the lidar on its back (a Velodyne Puck), and then six depth cameras (Intel `RealSense`). Those are in front and at the back, each time one that looks down and one that looks ahead, and one on each side.
+///
+/// Where they are is from `ANYbotics`, too. The lidar is off by up to 3 cm, and the cameras by more the further away something is.
+///
+/// # Panics
+///
+/// As [`robot`].
+pub fn eyes() -> Vec<Eye<f64>> {
+    let robot = file();
+    let eye = |name: &str, noise| {
+        let own = part(&robot, name);
+        Eye {
+            link: None,
+            pose: Pose {
+                place: own.place,
+                turn: UnitQuaternion::from_rotation_matrix(&own.turn),
+            },
+            noise,
+        }
+    };
+    let cameras = [
+        "front_lower",
+        "front_upper",
+        "rear_lower",
+        "rear_upper",
+        "left",
+        "right",
+    ];
+    let cameras = cameras.map(|name| eye(&format!("depth_camera_{name}_camera"), [0.002, 0.007]));
+    std::iter::once(eye("lidar", [0.03, 0.0]))
+        .chain(cameras)
         .collect()
 }
 

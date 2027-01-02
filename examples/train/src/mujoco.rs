@@ -29,8 +29,10 @@ pub struct Machine {
     pub motors: usize,
     /// How many points of its feet feel how hard they push.
     pub feet: usize,
-    /// How many numbers there are for its feet altogether: these, and if it has flat ones, where the middle of each sole is (3) and how that moves (3), in the axes of the room.
+    /// How many numbers there are for its feet altogether: these, and for each foot, where the middle of its sole is (3) and how that moves (3), in the axes of the room.
     pub feels: usize,
+    /// If its feet are balls, how big they are, in m. Then, the middle of such a ball is what counts as the middle of its sole.
+    pub ball: f32,
     /// Where it is if it stands.
     pub stands: Vec<f32>,
     /// How hard each motor pulls its joint to where it should be, in N m/rad.
@@ -43,8 +45,8 @@ pub struct Machine {
     pub fastest: Vec<f32>,
     /// How long a step takes, in s.
     pub step: f32,
-    /// Where its lidar is on its base if it stands, in m, and how that is turned, as the rows of a matrix. Nothing if it has none.
-    pub lidar: Option<[f32; 12]>,
+    /// Its eyes: of which kind, see `py/train_robots.py`, and where each is on its base if it stands, in m, and how that is turned, as the rows of a matrix.
+    pub eyes: Vec<(String, [f32; 12])>,
 }
 
 /// Where all robots are after a step. Each list has the numbers of one robot after the other.
