@@ -1,7 +1,7 @@
 //! What our estimators make of a real `ANYmal` D that starts to walk. `py/anymal_real.py --write` took 4 s from a recording of ETH Zürich, and satellites say how fast it really was.
 
 use skeg::{Elapsed, nalgebra::Vector3};
-use ua_legs::anymal::{FEELS, FEET, Feeler, names, robot};
+use ua_legs::anymal::{FEELS, FEET, Feeler, ends, feet, names, robot, standing};
 
 fn numbers(name: &str) -> Vec<f64> {
     let line = include_str!("reference/anymal.txt")
@@ -54,4 +54,26 @@ fn it_knows_how_fast_a_real_robot_walks_and_which_feet_stand() {
     assert!(fastest > 0.4, "it walks");
     assert!(error < 0.04, "{error}");
     assert!(same > 0.9, "{same}");
+}
+
+#[test]
+fn it_stands_about_as_the_real_one() {
+    // In the first step of the recording, it stands still. Each joint is bent the same way there, and by a similar amount.
+    let (ours, feels) = (standing::<f64>().positions, numbers("feels"));
+    for (i, ours) in ours.iter().enumerate() {
+        let real = feels[i];
+        assert!((ours - real).abs() < 0.6, "{}: {ours} {real}", names()[i]);
+        let [low, high] = ends()[i];
+        assert!((low..high).contains(ours) && (low..high).contains(&real));
+    }
+    // The real one pushes with up to 88 N m there, a bit more than its maker promises. So ours is rather too weak than too strong.
+    let most = feels.chunks_exact(FEELS).flat_map(|row| &row[24..36]);
+    let most = most.fold(0.0_f64, |most, x| most.max(x.abs()));
+    assert!(most > 80.0 && most < 90.0, "{most}");
+    // All four feet are on the ground.
+    let state = standing::<f64>();
+    for foot in feet::<f64>() {
+        let z = robot().point(&state, foot.link, &foot.at).z;
+        assert!(z.abs() < 2e-3, "{z}");
+    }
 }

@@ -23,7 +23,9 @@ use skeg_train::{Engine, Ground, Ppo, Settings, Walk, Worlds, device};
 
 fn main() -> anyhow::Result<()> {
     let mut words = std::env::args().skip(1);
-    let robot = words.next().context("which robot? There are go2 and g1")?;
+    let robot = words
+        .next()
+        .context("which robot? There are go2, anymal and g1")?;
     let (mut count, mut rounds, mut seed) = (4096, 1500, 1);
     let (mut engine, mut card) = ("warp".to_owned(), "cuda:0".to_owned());
     let (mut ground, mut hard) = ("level".to_owned(), 1.0);

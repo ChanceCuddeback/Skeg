@@ -1,6 +1,6 @@
 //! What an `ANYmal` D feels, a real robot with four legs and 57 kg, for our own estimators. See `docs/real/ANYMAL.md`.
 //!
-//! The robot comes from the simplified description that its maker, `ANYbotics`, publishes. Nobody steers it here: `anymal_real` only listens to what somebody recorded.
+//! The robot comes from the simplified description that its maker, `ANYbotics`, publishes. None of our controllers steers it: `anymal_real` only listens to what somebody recorded. In `skeg-train`, it learns to walk.
 
 use skeg::{
     Controller, Elapsed,
@@ -8,7 +8,8 @@ use skeg::{
     real::{Real, real},
 };
 use skeg_body::{
-    Felt, Floating, Foot, Inertial, Joints, Noise, Pose, Sense, State, Strained, Touch,
+    Felt, Floating, Foot, Inertial, Joints, Motor, Noise, Pose, Sense, State, Strained, Touch,
+    Whole,
 };
 use skeg_urdf::{Part, Robot};
 
@@ -18,6 +19,8 @@ pub const JOINTS: usize = 12;
 pub const FEET: usize = 4;
 /// Its feet are balls of this size, in m.
 pub const RADIUS: f64 = 0.031_455;
+/// Friction in each joint, in N m. Nobody measured it. This is from `anybotics_anymal_c` in `MuJoCo` Menagerie, an older robot of the same kind.
+pub const STICKY: f64 = 0.1;
 /// How many numbers it feels in each step: angles, speeds and torques of the joints, the gyroscope and the accelerometer.
 pub const FEELS: usize = 3 * JOINTS + 6;
 
@@ -54,6 +57,36 @@ pub fn names() -> Vec<String> {
         .iter()
         .map(|joint| joint.name.clone())
         .collect()
+}
+
+/// How far each joint turns, in rad.
+///
+/// # Panics
+///
+/// As [`robot`].
+pub fn ends() -> [[f64; 2]; JOINTS] {
+    let robot = file();
+    core::array::from_fn(|i| robot.joints()[i].ends.expect("the file has them"))
+}
+
+/// Its motors: 80 N m and 8.5 rad/s, as its maker says.
+///
+/// In `tests/reference/anymal.txt`, the real one pushes with up to 88 N m for a moment. Nobody says from which speed on they get weaker. Here, it is a third of the fastest one, and that is a guess.
+pub fn motors() -> [Motor<f64>; JOINTS] {
+    [Motor::new(80.0, 80.0, 8.5 / 3.0, 8.5); JOINTS]
+}
+
+/// It stands on level ground, with its knees to the middle, about as in the recordings.
+pub fn standing<S: Real>() -> State<S, JOINTS> {
+    let bent = [[0.0, 0.5, -1.0], [0.0, -0.5, 1.0]];
+    let mut state = State::<S, JOINTS> {
+        pose: Pose::origin(),
+        positions: SVector::from_fn(|i, _| real(bent[i / 6][i % 3])),
+        speeds: Whole::zeros(),
+    };
+    let foot = feet::<S>()[0];
+    state.pose.place.z = -robot().cast::<S>().point(&state, foot.link, &foot.at).z;
+    state
 }
 
 /// The middles of the balls that are its feet.

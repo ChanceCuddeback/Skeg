@@ -34,7 +34,9 @@ const BEGINS: f32 = 2.0;
 
 fn main() -> anyhow::Result<()> {
     let mut words = std::env::args().skip(1);
-    let robot = words.next().context("which robot? There are go2 and g1")?;
+    let robot = words
+        .next()
+        .context("which robot? There are go2, anymal and g1")?;
     let policy = Policy::load(words.next().context("which policy?")?)?;
     let (mut count, mut seed, mut to) = (100, 1000, None);
     let (mut engine, mut card) = ("cores".to_owned(), "cuda:0".to_owned());
@@ -89,12 +91,13 @@ fn main() -> anyhow::Result<()> {
                 off,
                 fell,
                 edges,
+                hasty,
                 way,
                 saw,
             } = walk(&mut worlds, &policy, told)?;
             let [[a, b, c], [x, y, z], [d, e, f]] = [told, does, off];
             println!(
-                "{name:<12} {a:>6.2} {b:>6.2} {c:>6.2}   {x:>6.2} {y:>6.2} {z:>6.2}   {d:>6.2} {e:>6.2} {f:>6.2}   {fell:>4} of {count}   {edges:>3.0} %"
+                "{name:<12} {a:>6.2} {b:>6.2} {c:>6.2}   {x:>6.2} {y:>6.2} {z:>6.2}   {d:>6.2} {e:>6.2} {f:>6.2}   {fell:>4} of {count}   {edges:>3.0} %    {hasty:>5.2} %"
             );
             lines += &way;
             sights += &saw;
@@ -102,7 +105,7 @@ fn main() -> anyhow::Result<()> {
         Ok(())
     };
     println!(
-        "{:<12} told: ahead, left, turning    does                     off by (RMS)         fell         on edges",
+        "{:<12} told: ahead, left, turning    does                     off by (RMS)         fell         on edges  too fast",
         "ground"
     );
     if place == "level" {
@@ -149,6 +152,8 @@ struct Found {
     fell: usize,
     /// How often a foot that stands does so on an edge, in %.
     edges: f32,
+    /// How often a joint turns faster than its real motor can, in %.
+    hasty: f32,
     /// Where the first one was, one line for each step.
     way: String,
     /// What it saw of the ground, as x, y and z of each point.
@@ -166,6 +171,7 @@ fn walk(worlds: &mut Walk, policy: &Policy, told: Told) -> anyhow::Result<Found>
     let (mut sums, mut squares, mut counts) = ([0.0_f64; 3], [0.0_f64; 3], 0.0);
     let mut fell = vec![false; worlds.count()];
     let mut stands = [0, 0];
+    let mut hasty = 0;
     for k in 0..steps {
         let does: Vec<f32> = seen
             .chunks(worlds.sees())
@@ -179,6 +185,7 @@ fn walk(worlds: &mut Walk, policy: &Policy, told: Told) -> anyhow::Result<Found>
             if k >= begins && !*fell {
                 let now = worlds.edges(i);
                 stands = [stands[0] + now[0], stands[1] + now[1]];
+                hasty += worlds.hasty(i);
                 for (j, goes) in worlds.goes(i).into_iter().enumerate() {
                     sums[j] += f64::from(goes);
                     squares[j] += f64::from(goes - told[j]).powi(2);
@@ -200,6 +207,7 @@ fn walk(worlds: &mut Walk, policy: &Policy, told: Told) -> anyhow::Result<Found>
         does: sums.map(|sum| (sum / counts) as f32),
         off: squares.map(|sum| (sum / counts).sqrt() as f32),
         fell: fell.iter().filter(|fell| **fell).count(),
+        hasty: 100.0 * hasty as f32 / (counts as f32 * worlds.machine().motors as f32),
         edges: 100.0 * stands[1] as f32 / stands[0].max(1) as f32,
         way,
         saw,

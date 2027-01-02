@@ -37,7 +37,7 @@ use skeg_body::{
     stride::Want,
 };
 use ua_legs::{
-    atlas,
+    anymal, atlas,
     carry::{self, Carrier},
     choose::Chooser,
     explore::{Explorer, Limits},
@@ -780,6 +780,31 @@ fn main() -> anyhow::Result<()> {
                 atlas::effort_calm(&believing(&control, friction), &limbs, state, aim)
             },
         );
+    }
+    if what == "anymal" {
+        // No controller here steers it. This is for `py/train_robots.py`, which wants to know what it is like.
+        let at = anymal::inertial::<f64>().pose;
+        let nobody = Eye {
+            link: None,
+            pose: at,
+            noise: [0.0; 2],
+        };
+        let robot = Machine {
+            robot: anymal::robot(),
+            feet: anymal::feet(),
+            radius: anymal::RADIUS,
+            ends: anymal::ends(),
+            start: anymal::standing(),
+            sensor: at.place.into(),
+            sticky: Sticky::Guess(anymal::STICKY),
+            rub: Rub::none(),
+            motors: anymal::motors(),
+            eyes: [nobody; 2],
+            shape: vec![],
+            is_wary: false,
+        };
+        robot.describe();
+        return Ok(());
     }
     if what == "go2" || what == "go2-leap" {
         let robot = Machine {

@@ -321,3 +321,59 @@ fn who_sees_stones_lifts_its_feet_higher() {
         "{level} {stones} {shut}"
     );
 }
+
+#[test]
+#[ignore = "needs Python with mujoco"]
+fn a_heavy_robot_comes_down_on_all_fours() {
+    const COUNT: usize = 64;
+    let ground = Ground::course(1.0, 1);
+    let mut worlds = Walk::new("anymal", COUNT, &Engine::Cores, Some(ground), 1).unwrap();
+    worlds.tell([0.0; 3]);
+    worlds.start().unwrap();
+    let (nothing, mut out) = (vec![0.0; COUNT * worlds.does()], Batch::default());
+    let (mut push, mut count, mut good) = (0.0, 0.0, 0.0);
+    // Later, its knees give way with such a load on it: they are soft, and it has to learn to hold itself.
+    for time in 0..14 {
+        worlds.step(&nothing, &mut out).unwrap();
+        assert!(out.ended.iter().all(|ended| !ended), "one fell");
+        if time >= 5 {
+            push += worlds.moved().feet.iter().sum::<f32>();
+            good += out.rewards.iter().sum::<f32>();
+            count += COUNT as f32;
+        }
+    }
+    // While its legs catch it, they push harder than 57 kg and up to 8 kg on its back.
+    let push = push / count;
+    assert!((500.0..1200.0).contains(&push), "{push}");
+    // Even then, something is left of the 2.25 for each second that there are for who does what it was told. What its motors do must not eat all of it up, as it did before effort counted compared with how strong a robot is.
+    let good = good / count / worlds.machine().step;
+    assert!(good > 0.1, "{good}");
+}
+
+#[test]
+#[ignore = "needs Python with mujoco-warp"]
+fn motors_get_weaker_the_faster_they_turn() {
+    // In both engines, somebody asks all joints of an ANYmal in the air to turn as far as possible. Without the limits of its motors, its shins would be at 72 rad/s at once. With them, they only go beyond 8.5 rad/s because they are so light that one step of the simulation is enough for that.
+    for engine in [Engine::Cores, Engine::Warp("cpu".into())] {
+        let mut robots = Mujoco::new("anymal", 2, &engine, "{}", None, 1).unwrap();
+        let machine = robots.machine().clone();
+        assert_eq!(machine.fastest, [8.5; 12]);
+        let mut place = machine.stands.clone();
+        place[2] = 3.0;
+        let still = vec![0.0; 2 * machine.speeds];
+        robots.put(&[0, 1], &place.repeat(2), &still).unwrap();
+        let goals: Vec<f32> = (0..24)
+            .map(|i| machine.stands[7 + i % 12] + if i % 3 == 2 { 3.0 } else { 0.0 })
+            .collect();
+        let (mut moved, mut most) = (Moved::default(), 0.0_f32);
+        for _ in 0..10 {
+            robots.step(&goals, &mut moved).unwrap();
+            let knees = moved.speeds.chunks(18).flat_map(|row| &row[6..]);
+            most = knees
+                .skip(2)
+                .step_by(3)
+                .fold(most, |most, x| most.max(x.abs()));
+        }
+        assert!((8.5..18.0).contains(&most), "{engine:?}: {most}");
+    }
+}
