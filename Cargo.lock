@@ -8547,6 +8547,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "trajopt-playground"
+version = "0.1.1"
+dependencies = [
+ "eframe",
+ "egui",
+ "egui_plot",
+ "skeg",
+ "skeg-lab-optimal",
+]
+
+[[package]]
 name = "transpose"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
