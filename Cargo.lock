@@ -5074,6 +5074,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mpc-playground"
+version = "0.1.1"
+dependencies = [
+ "eframe",
+ "egui",
+ "egui_plot",
+ "skeg",
+]
+
+[[package]]
 name = "multiversion"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

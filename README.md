@@ -135,6 +135,7 @@ cargo run --release -p ua-legs --bin humanoid              # a recorded walk of 
 cargo run --release -p ua-legs --bin jump                  # two robots jump as they planned, as a figure
 cargo run -p ch08-control --bin lqg_robustness             # how much an LQG can lose against an LQR
 cargo run -p ch08-cartpole-app --release                   # interactive: tune LQR and LQG on a cart-pendulum
+cargo run -p mpc-playground --release                      # interactive: watch an MPC plan, act and plan again
 cargo run --release -p ch07-dynamics --bin sindy_lorenz    # finds the equations of the Lorenz system in data
 ```
 
@@ -193,7 +194,7 @@ package. (The package names have a historical prefix. The [roadmap](ROADMAP.md) 
 | Topic | Packages |
 |---|---|
 | LQR, LQG, PID, frequency response | `ch08-control`, `ua-lqr`, and two interactive apps without a `--bin`: `ch08-cartpole-app` and `ch08-pole-zero-app` |
-| Model predictive control | `ua-mpc` |
+| Model predictive control | `ua-mpc`, and an interactive app with short lessons, without a `--bin`: `mpc-playground` |
 | Swing-up and trajectory optimization | `ua-swing-up`, `ua-trajopt` |
 | Regions of attraction, planning with feedback | `ua-lyapunov`, `ua-feedback-planning` |
 | Robust, adaptive and learned control | `ua-robust`, `ua-policy-search`, `ch10-data-driven-control` |
