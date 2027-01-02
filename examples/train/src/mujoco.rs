@@ -39,6 +39,8 @@ pub struct Machine {
     pub damps: Vec<f32>,
     /// The most that it can do, in N m.
     pub strongest: Vec<f32>,
+    /// How fast each motor can turn its joint at most, in rad/s. The simulation does not know about that.
+    pub fastest: Vec<f32>,
     /// How long a step takes, in s.
     pub step: f32,
     /// Where its lidar is on its base if it stands, in m, and how that is turned, as the rows of a matrix. Nothing if it has none.

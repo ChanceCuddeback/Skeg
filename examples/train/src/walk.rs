@@ -337,6 +337,17 @@ impl Walk {
             .collect()
     }
 
+    /// How many joints of a robot turn faster now than their real motors can.
+    #[must_use]
+    pub fn hasty(&self, i: usize) -> usize {
+        let turns = self.of(i).1[6..].iter();
+        let fastest = &self.machine().fastest;
+        turns
+            .zip(fastest)
+            .filter(|(turn, most)| turn.abs() > **most)
+            .count()
+    }
+
     /// How many flat feet of a robot stand now, and how many of them on an edge: the ground below them is more than 3 cm higher in one corner than in another. On hills of 15°, that is nearly always so.
     #[must_use]
     pub fn edges(&self, i: usize) -> [usize; 2] {
@@ -596,6 +607,11 @@ impl Walk {
                 .clamp(-most, most)
         }));
         let jerks = squares(&mut moves.iter().map(|&k| (turns[k] - pupil.turned[k]) / step));
+        // No real motor turns faster than it can. Close to that, it already costs a bit.
+        let hasty: f32 = moves
+            .iter()
+            .map(|&k| ((turns[k].abs() / machine.fastest[k] - 0.8) / 0.2).clamp(0.0, 2.0))
+            .sum();
         let [did, before] = &pupil.did;
         let changes = squares(&mut did.iter().zip(before).map(|(a, b)| a - b));
         // As if all had twelve joints. Otherwise, who has more to move only gets punished at first, and never learns anything.
@@ -660,6 +676,7 @@ impl Walk {
                 - 1.0 * apart
                 - 0.2 * arms
                 - 2e-5 * torques
+                - 0.2 * hasty
                 - 2.5e-7 * jerks
                 - 0.01 * changes
         } else {
@@ -677,6 +694,7 @@ impl Walk {
                 - 0.05 * rocks
                 - 2.5 * leans
                 - 2e-4 * torques / square(self.manner.strong)
+                - 0.2 * hasty
                 - 2.5e-7 * jerks
                 - 0.01 * changes
                 - if walks { 0.1 } else { 0.5 } * bent

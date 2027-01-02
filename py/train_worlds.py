@@ -177,6 +177,7 @@ def main():
     worlds = (Warp if OPTIONS.engine == "warp" else Cores)(model, count)
     first = dict(places=nq, speeds=nv, motors=nu, feet=int((model.sensor_type == mujoco.mjtSensor.mjSENS_TOUCH).sum()), feels=model.nsensordata, stands=model.key_qpos[0].tolist(), pulls=model.actuator_gainprm[:, 0].tolist(), damps=(-model.actuator_biasprm[:, 2]).tolist(),
                  strongest=model.actuator_forcerange[:, 1].tolist(), step=model.opt.timestep * OPTIONS.steps)
+    first["fastest"] = model.numeric("fastest").data.tolist()
     first["lidar"] = None
     if (lidar := mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, "lidar")) >= 0:
         data = mujoco.MjData(model)

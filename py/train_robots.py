@@ -59,12 +59,12 @@ def write(name, what, gains, high=None, lidar=False):
     xml = describe(robot.links.reshape(-1, 25), robot.base, [0, 0, -9.81], extra=extra, sensors=touch, ends=robot.ends.reshape(-1, 2), sticky=robot.sticky, pairs=robot.pairs,
                    world='<geom name="floor" type="plane" size="0 0 1" friction="0.8 0.005 0.0001"/>',
                    options='timestep="0.005" iterations="10" ls_iterations="20" integrator="implicitfast"')
-    # How strong each motor is while it stands still. That it gets weaker if it turns fast is not in here.
+    # How strong each motor is while it stands still. That it gets weaker if it turns fast is not in here, but how fast it can turn at most: `skeg-train` does not like robots that go beyond that.
     strong = [does(robot.motors, np.full(n, 1e9), np.zeros(n)), does(robot.motors, np.full(n, -1e9), np.zeros(n))]
     most = np.minimum(strong[0], -strong[1])
     pulls = "".join(f'<position name="j{i}" joint="j{i}" kp="{kp}" kv="{kd}" forcelimited="true" forcerange="{text([-f, f])}"/>' for i, (kp, kd, f) in enumerate(zip(*gains, most)))
     q = np.r_[robot.start[:2], robot.start[2] + (0 if high else robot.radius), [1, 0, 0, 0], robot.start[3:]]
-    xml = xml.replace("</mujoco>", f'<actuator>{pulls}</actuator><keyframe><key name="stands" qpos="{text(q)}"/></keyframe></mujoco>')
+    xml = xml.replace("</mujoco>", f'<actuator>{pulls}</actuator><custom><numeric name="fastest" data="{text(robot.motors[:, 3])}"/></custom><keyframe><key name="stands" qpos="{text(q)}"/></keyframe></mujoco>')
     (TO / f"{name}.xml").write_text(f"<!-- `py/train_robots.py` wrote this. -->\n{xml}\n")
     print(name, n, "joints, strongest", np.round(most, 1))
 
